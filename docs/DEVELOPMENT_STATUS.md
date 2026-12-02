@@ -22,6 +22,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Adaptive residency admission | HARDWARE_VALIDATED | Rust rejected admission before fence 1, then selected the unpinned buffer from two resident allocations. Both pinned variants verified 24,576 bytes through eviction, admission and restoration. |
 | Bounded cross-queue execution | HARDWARE_VALIDATED | GTX 1660, copy fence 4 and compute fence 2, two 4,096-byte outputs matching CPU Reference. Rust tests check admission pressure and reject incomplete fence receipts. |
 | Rust dependency graph | HARDWARE_VALIDATED | Rust generates the upload/compute/readback submission order and fence operations. The native worker validates them before submission. Unit tests cover cycles, invalid dependencies and cross-engine fence selection. |
+| Reusable D3D12 queue session | HARDWARE_VALIDATED | One worker reused two sets of buffers and allocators across two batches. Copy fence 8, compute fence 4 and 16,384 verified bytes on GTX 1660 with debug validation. |
 | Calibrated GPU timing and Monitor replay | HARDWARE_VALIDATED | Ten GTX 1660 captures showed no upload/compute overlap in this workload. CPU simulation and a captured hardware report both passed Monitor smoke tests. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |

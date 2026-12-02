@@ -5,7 +5,7 @@ use crate::schedule::{self, Engine, Node};
 use std::{
     io,
     path::Path,
-    sync::{Mutex, TryLockError},
+    sync::{Mutex, MutexGuard, TryLockError},
 };
 use vuma_core::workload::PAYLOAD_BYTES;
 
@@ -63,18 +63,7 @@ impl Queue {
                 "expected one or two GPU jobs",
             ));
         }
-        let _admission = match self.active.try_lock() {
-            Ok(permit) => permit,
-            Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "GPU batch already in flight",
-                ))
-            }
-            Err(TryLockError::Poisoned(_)) => {
-                return Err(io::Error::other("GPU admission lock was poisoned"))
-            }
-        };
+        let _admission = self.admit()?;
         let shader = shader.canonicalize()?;
         let count_arg = count.to_string();
         let plan_arg = workload_plan(count)?;
@@ -86,6 +75,60 @@ impl Queue {
         )?;
         decode(&reply, count)
     }
+
+    /// Reuse native queues, resources and command allocators over two
+    /// sequential batches. One session occupies the same admission slot as a batch.
+    pub fn try_submit_session(
+        &self,
+        worker: &Path,
+        shader: &Path,
+        inputs: &[[[u8; PAYLOAD_BYTES]; MAX_JOBS]; 2],
+    ) -> io::Result<Completed> {
+        let _admission = self.admit()?;
+        let shader = shader.canonicalize()?;
+        let plan = workload_plan(MAX_JOBS)?;
+        let args = [
+            shader.as_os_str(),
+            "2".as_ref(),
+            plan.as_ref(),
+            "2".as_ref(),
+        ];
+        let reply = run_worker(worker, args, inputs.as_flattened().as_flattened())?;
+        decode_session(&reply)
+    }
+
+    fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {
+        self.active.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "GPU batch already in flight")
+            }
+            TryLockError::Poisoned(_) => io::Error::other("GPU admission lock was poisoned"),
+        })
+    }
+}
+
+fn decode_session(reply: &[u8]) -> io::Result<Completed> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid GPU session completion");
+    let body = reply
+        .strip_prefix(b"VUMA-SESSION/1\n")
+        .ok_or_else(invalid)?;
+    let split = body.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
+    let debug_layer = match &body[..split] {
+        b"2 2 8 4 1" => true,
+        b"2 2 8 4 0" => false,
+        _ => return Err(invalid()),
+    };
+    let bytes = &body[split + 1..];
+    if bytes.len() != 4 * PAYLOAD_BYTES {
+        return Err(invalid());
+    }
+    Ok(Completed {
+        debug_layer,
+        copy_fence: 8,
+        compute_fence: 4,
+        outputs: bytes.as_chunks::<PAYLOAD_BYTES>().0.to_vec(),
+        timings: None,
+    })
 }
 
 fn workload_plan(count: usize) -> io::Result<String> {
@@ -244,5 +287,20 @@ mod tests {
     #[test]
     fn encodes_order_and_fences_for_the_native_queue_worker() {
         assert_eq!(workload_plan(2).unwrap(), "010111320422231542");
+    }
+
+    #[test]
+    fn session_requires_accumulated_fences_and_all_four_payloads() {
+        let mut frame = b"VUMA-SESSION/1\n2 2 8 4 1\n".to_vec();
+        frame.extend([42; 4 * PAYLOAD_BYTES - 1]);
+        assert!(decode_session(&frame).is_err());
+        frame.push(42);
+        assert_eq!(
+            decode_session(&frame).unwrap().outputs,
+            vec![[42; PAYLOAD_BYTES]; 4]
+        );
+        let mut stale = b"VUMA-SESSION/1\n2 2 4 2 1\n".to_vec();
+        stale.extend([0; 4 * PAYLOAD_BYTES]);
+        assert!(decode_session(&stale).is_err());
     }
 }

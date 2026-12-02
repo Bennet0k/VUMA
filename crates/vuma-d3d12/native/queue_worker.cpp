@@ -6,6 +6,7 @@
 #include <string_view>
 
 static constexpr unsigned Capacity = 2;
+static constexpr unsigned MaxRounds = 2;
 
 struct Clock {
     UINT64 gpu{};
@@ -108,9 +109,8 @@ struct WorkItem {
     Commands readback;
 };
 
-static WorkItem prepare(ID3D12Device* device, const WorkloadPipeline& program, const Bytes& input,
-                        const Trace& copy, const Trace& compute, UINT job, UINT count) {
-    WorkItem item{
+static WorkItem allocate(ID3D12Device* device, const WorkloadPipeline& program) {
+    return {
         buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE),
         buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
         buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE),
@@ -118,6 +118,20 @@ static WorkItem prepare(ID3D12Device* device, const WorkloadPipeline& program, c
         open(device, D3D12_COMMAND_LIST_TYPE_COMPUTE, program.pipeline.Get()),
         open(device, D3D12_COMMAND_LIST_TYPE_COPY)
     };
+}
+
+static void reset(Commands& commands, ID3D12PipelineState* pipeline = nullptr) {
+    check(commands.allocator->Reset(), "Reset completed allocator");
+    check(commands.list->Reset(commands.allocator.Get(), pipeline), "Reset completed command list");
+}
+
+static void record(WorkItem& item, const WorkloadPipeline& program, const Bytes& input,
+                   const Trace& copy, const Trace& compute, UINT job, UINT count, bool reuse) {
+    if (reuse) {
+        reset(item.upload);
+        reset(item.compute, program.pipeline.Get());
+        reset(item.readback);
+    }
     void* mapped = nullptr;
     const D3D12_RANGE empty{0, 0};
     const D3D12_RANGE payload{0, Payload};
@@ -143,7 +157,6 @@ static WorkItem prepare(ID3D12Device* device, const WorkloadPipeline& program, c
     item.readback.list->CopyBufferRegion(item.output.Get(), 0, item.gpu.Get(), 0, Payload);
     copy.stop(item.readback.list.Get(), count + job);
     check(item.readback.list->Close(), "Close readback");
-    return item;
 }
 
 struct Submission {
@@ -178,7 +191,8 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
     return actions;
 }
 
-static void run(const std::filesystem::path& shader, unsigned count, const std::array<Bytes, Capacity>& input,
+static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds,
+                const std::array<Bytes, Capacity * MaxRounds>& input,
                 const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
@@ -190,7 +204,7 @@ static void run(const std::filesystem::path& shader, unsigned count, const std::
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copied)), "Create copy fence");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&computed)), "Create compute fence");
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 caps{};
-    const bool timestamps = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
+    const bool timestamps = rounds == 1 && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
                             caps.CopyQueueTimestampQueriesSupported;
     Trace copy_trace, compute_trace;
     LARGE_INTEGER cpu_frequency{};
@@ -201,30 +215,56 @@ static void run(const std::filesystem::path& shader, unsigned count, const std::
         compute_trace = trace(device.Get(), compute.Get(), D3D12_QUERY_HEAP_TYPE_TIMESTAMP, count);
     }
     std::array<WorkItem, Capacity> work;
-    for (unsigned i = 0; i < count; ++i)
-        work[i] = prepare(device.Get(), program, input[i], copy_trace, compute_trace, i, count);
+    for (unsigned i = 0; i < count; ++i) work[i] = allocate(device.Get(), program);
 
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
-    check(copied->SetEventOnCompletion(2 * count, event.value), "Register final fence");
-    for (unsigned i = 0; i < count * 3; ++i) {
-        const auto& action = schedule[i];
-        const auto& job = work[action.job];
-        const bool compute_stage = action.stage == 1;
-        auto* current = compute_stage ? compute.Get() : copy.Get();
-        auto* fence = compute_stage ? computed.Get() : copied.Get();
-        auto* other = compute_stage ? copied.Get() : computed.Get();
-        const auto& commands = compute_stage ? job.compute : action.stage == 0 ? job.upload : job.readback;
-        if (action.wait && FAILED(current->Wait(other, action.wait))) abort_submission("Cross-queue wait failed");
-        submit(current, commands, fence, action.signal);
+    std::array<Bytes, Capacity * MaxRounds> output{};
+    const D3D12_RANGE empty{0, 0};
+    const D3D12_RANGE payload{0, Payload};
+    UINT64 copy_completed = 0;
+    UINT64 compute_completed = 0;
+    for (unsigned round = 0; round < rounds; ++round) {
+        for (unsigned i = 0; i < count; ++i)
+            record(work[i], program, input[round * count + i], copy_trace, compute_trace, i, count, round != 0);
+
+        const auto copy_target = copy_completed + 2 * count;
+        const auto compute_target = compute_completed + count;
+        check(copied->SetEventOnCompletion(copy_target, event.value), "Register final fence");
+        for (unsigned i = 0; i < count * 3; ++i) {
+            const auto& action = schedule[i];
+            const auto& job = work[action.job];
+            const bool compute_stage = action.stage == 1;
+            auto* current = compute_stage ? compute.Get() : copy.Get();
+            auto* fence = compute_stage ? computed.Get() : copied.Get();
+            auto* other = compute_stage ? copied.Get() : computed.Get();
+            const auto signal_base = compute_stage ? compute_completed : copy_completed;
+            const auto wait_base = compute_stage ? copy_completed : compute_completed;
+            const auto& commands = compute_stage ? job.compute : action.stage == 0 ? job.upload : job.readback;
+            if (action.wait && FAILED(current->Wait(other, wait_base + action.wait)))
+                abort_submission("Cross-queue wait failed");
+            submit(current, commands, fence, signal_base + action.signal);
+        }
+        if (WaitForSingleObject(event.value, 15000) != WAIT_OBJECT_0 ||
+            copied->GetCompletedValue() != copy_target || computed->GetCompletedValue() != compute_target ||
+            FAILED(device->GetDeviceRemovedReason()))
+            abort_submission("Queue dependencies did not complete");
+        copy_completed = copy_target;
+        compute_completed = compute_target;
+        for (unsigned i = 0; i < count; ++i) {
+            void* mapped = nullptr;
+            check(work[i].output->Map(0, &payload, &mapped), "Map readback");
+            std::memcpy(output[round * count + i].data(), mapped, Payload);
+            work[i].output->Unmap(0, &empty);
+        }
     }
-    if (WaitForSingleObject(event.value, 30000) != WAIT_OBJECT_0 ||
-        copied->GetCompletedValue() != 2 * count || computed->GetCompletedValue() != count ||
-        FAILED(device->GetDeviceRemovedReason()))
-        abort_submission("Queue dependencies did not complete");
 
     if (hardware.debug_layer) validate_debug_messages(device.Get());
-    std::printf("VUMA-QUEUES/2\n%u %u %u %u\n", count, count * 2, count, unsigned(hardware.debug_layer));
+    if (rounds > 1) {
+        std::printf("VUMA-SESSION/1\n%u %u %llu %llu %u\n", rounds, count, copy_completed, compute_completed,
+                    unsigned(hardware.debug_layer));
+    } else {
+    std::printf("VUMA-QUEUES/2\n%u %llu %llu %u\n", count, copy_completed, compute_completed, unsigned(hardware.debug_layer));
     if (timestamps) {
         std::printf("timed");
         const auto origin = copy_trace.clock.cpu;
@@ -237,32 +277,27 @@ static void run(const std::filesystem::path& shader, unsigned count, const std::
     } else {
         std::printf("unavailable\n");
     }
-    const D3D12_RANGE empty{0, 0};
-    const D3D12_RANGE payload{0, Payload};
-    for (unsigned i = 0; i < count; ++i) {
-        void* mapped = nullptr;
-        check(work[i].output->Map(0, &payload, &mapped), "Map readback");
-        const auto written = std::fwrite(mapped, 1, Payload, stdout);
-        work[i].output->Unmap(0, &empty);
-        if (written != Payload) throw std::runtime_error("Cannot write queue result");
     }
-    if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot flush queue result");
+    if (std::fwrite(output.data(), sizeof(Bytes), count * rounds, stdout) != count * rounds ||
+        std::fflush(stdout) != 0) throw std::runtime_error("Cannot write queue result");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 4) throw std::runtime_error("Expected shader, job count and schedule");
+        if (argc != 4 && argc != 5) throw std::runtime_error("Expected shader, job count, schedule and optional rounds");
         const std::wstring_view arg = argv[2];
         if (arg.size() != 1 || arg[0] < L'1' || arg[0] > L'0' + Capacity)
             throw std::runtime_error("Batch exceeds worker capacity");
         const auto count = static_cast<unsigned>(arg[0] - L'0');
         const auto schedule = parse_schedule(argv[3], count);
-        std::array<Bytes, Capacity> input{};
+        if (argc == 5 && std::wstring_view(argv[4]) != L"2") throw std::runtime_error("Expected two rounds");
+        const auto rounds = argc == 5 ? MaxRounds : 1;
+        std::array<Bytes, Capacity * MaxRounds> input{};
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
-            std::fread(input.data(), sizeof(Bytes), count, stdin) != count ||
+            std::fread(input.data(), sizeof(Bytes), count * rounds, stdin) != count * rounds ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, input, schedule);
+        run(argv[1], count, rounds, input, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

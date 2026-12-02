@@ -246,3 +246,20 @@ fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
     }
     writeln!(out, "}}")
 }
+
+pub fn run_queue_session(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let inputs: [[[u8; LEN]; 2]; 2] = [[3, 11], [17, 29]]
+        .map(|batch| batch.map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8)));
+    let completed =
+        vuma_d3d12::queues::Queue::default().try_submit_session(worker, shader, &inputs)?;
+    for (input, output) in inputs.as_flattened().iter().zip(&completed.outputs) {
+        if workload::run_with_input(Backend::Reference, input)?.output != *output {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+    }
+    println!("PASS | batches=2 | reused_slots=2 | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
+        completed.copy_fence, completed.compute_fence, completed.outputs.len() * LEN,
+        if completed.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

@@ -68,7 +68,7 @@ The residency test reports the current DXGI budget, evicts and restores a comple
 .\scripts\test-gpu-adaptive.ps1 -RequireDebugLayer
 ```
 
-The queue test sends two independent buffers through copy and compute queues and checks both readbacks against the CPU reference.
+The queue test sends independent buffers through copy and compute queues. A second check reuses the same queue and buffer resources across two batches. Both checks compare readbacks with the CPU reference.
 
 ```powershell
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer

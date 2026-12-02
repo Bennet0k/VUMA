@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified reuse of D3D12 command allocators and buffer slots across two fence-ordered batches in one queue session.
+
 - Moved the hardware queue schedule into a Rust dependency graph and added validation for cycles and fence dependencies.
 
 - Validated adaptive eviction and restoration across multiple live buffers, with pinned and in-flight resources excluded from victim selection.

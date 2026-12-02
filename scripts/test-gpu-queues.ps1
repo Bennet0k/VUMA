@@ -20,6 +20,12 @@ try {
     }
     if ($RequireDebugLayer -and !($report -match 'debug_layer=enabled')) { throw 'The D3D12 debug layer is required.' }
     $report
+    $session = cargo run --quiet --locked -p vuma-cli -- gpu-queue-session $worker $shader
+    if ($LASTEXITCODE -ne 0 -or !($session -match 'batches=2 \| reused_slots=2 \| copy_fence=8 \| compute_fence=4 \| bytes_verified=16384') -or
+        ($RequireDebugLayer -and !($session -match 'debug_layer=enabled'))) {
+        throw 'Reusable queue session failed verification.'
+    }
+    $session
     if ($ReportPath) {
         $json = cargo run --quiet --locked -p vuma-cli -- gpu-queues $worker $shader --json
         if ($LASTEXITCODE -ne 0) { throw 'Hardware report capture failed.' }
