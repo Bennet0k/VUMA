@@ -1,53 +1,48 @@
 # VUMA
 
-Virtual Unified Memory Architecture · v0.0.1-alpha · Experimental
+**Virtual Unified Memory Architecture** · Windows x64 · v0.0.1-alpha
 
-**Unify the address space, not the hardware.**
+*Unify the address space, not the hardware.*
 
-VUMA explores how a Windows runtime can preserve selected shared-memory semantics on PCs with discrete GPUs. The first prototype models CPU and GPU buffer access using sparse logical pages, explicit reads and writes, and three coherency policies. A separate Direct3D 12 probe validates the same final byte pattern on hardware.
+When the CPU and a discrete GPU each keep a copy of the same buffer, a write can make one copy stale. VUMA is an experimental Rust runtime for that problem. It tracks which copy has the latest data and tries to move only what the next access needs.
 
-## Development progress
+## What works today
 
-**Phase 2 complete: lazy coherency.** The synchronous CPU model tracks copy epochs per physical page and supports interval and 4 KiB bitmap dirty tracking. The Reference, Eager, and Lazy models produced the same 4096-byte output in the synthetic buffer workload. Compared with Eager, Lazy reduced simulated readbacks from two to one and readback bytes from 4096 to 3072. [Roadmap](docs/ROADMAP.md) · [Benchmark results](docs/BENCHMARKING.md)
+You can reserve a range of guest addresses, map it in 64 KiB pages, and read or write the same page through different addresses. The CPU model lets you compare three ways of handling writes. **Reference** keeps one copy, **Eager** synchronizes after each write, and **Lazy** waits until an access needs the latest bytes. The desktop Monitor shows the transfer counts from that comparison.
 
-The standalone D3D12 probe ran on a GTX 1660 and verified all 4096 output bytes after two compute dispatches. A local development run also passed with the D3D12 debug layer enabled. Connecting real GPU transfers and fence completion to the Rust runtime is part of Phase 3.
+In the 4 KiB synthetic workload, all three models returned identical bytes. Lazy needed one readback instead of two and copied 3,072 bytes back instead of 4,096. On the CPU, Lazy still took slightly longer than Eager in that run. [Benchmark results and raw data](docs/BENCHMARKING.md)
 
-## Run on Windows
+A separate D3D12 test ran two compute dispatches on a GTX 1660 and checked all 4,096 output bytes with the debug layer enabled. The next step is to connect real D3D12 transfers and fence completion to the Rust runtime. [Roadmap](docs/ROADMAP.md) · [Hardware test results](docs/research/HARDWARE_COMPATIBILITY.md)
 
-Use the [development setup](docs/DEVELOPMENT_SETUP.md) for the required tools, main entry points, and repository layout.
+## Try it on Windows
 
-From the repository root in PowerShell, with Rust and Cargo available:
+From the repository root in PowerShell, run the synthetic workload or open the Monitor.
 
 ```powershell
-.\scripts\build.ps1
-.\scripts\test.ps1
-cargo run -p vuma-cli -- doctor
-cargo run -p vuma-cli -- info
 cargo run -p vuma-cli -- workload
-.\scripts\benchmark.ps1
 .\scripts\run-monitor.ps1
 ```
 
-The desktop Monitor uses Windows PowerShell 5.1 and Windows Forms. It invokes the Rust CLI and renders the measured transfer counters from the CPU simulation. Run its smoke test with `.\scripts\run-monitor.ps1 -SmokeTest`.
+The Monitor uses Windows PowerShell 5.1 and Windows Forms. VUMA's command-line tools build with Rust and the x64 MSVC toolchain. [Development setup](docs/DEVELOPMENT_SETUP.md)
 
-The hardware probe requires an x64 MSVC toolchain, Windows SDK headers with D3D12 Options16, DXC on PATH, and a hardware D3D12 adapter that supports Shader Model 6.0.
+| To | Run |
+| --- | --- |
+| Build the workspace | `.\scripts\build.ps1` |
+| Run the checks and tests | `.\scripts\test.ps1` |
+| Check the CLI and runtime | `cargo run -p vuma-cli -- doctor` |
+| Print runtime information | `cargo run -p vuma-cli -- info` |
+| Run the synthetic benchmark | `.\scripts\benchmark.ps1` |
+| Compare dirty-tracking policies | `.\scripts\benchmark.ps1 -Dirty` |
+| Check that the Monitor can load and refresh | `.\scripts\run-monitor.ps1 -SmokeTest` |
+
+For the hardware test, use an x64 MSVC toolchain, a Windows SDK with D3D12 Options16 headers, DXC on PATH, and a D3D12 adapter with Shader Model 6.0 support. Install Windows Graphics Tools to run it with the debug layer.
 
 ```powershell
 .\scripts\test-gpu.ps1
 ```
 
-## Current scope
-
-| Component | Available behavior |
-| --- | --- |
-| Address space | 64 KiB logical pages, checked reservations, mappings, aliases, and stale handle checks |
-| CPU model | Reference, eager shadow, and lazy coherency policies with partial writes |
-| Telemetry | Upload/readback operations and bytes, and allocated backing bytes |
-| Monitor | Synthetic workload dashboard with refresh, comparison chart, and counters |
-| GPU | Standalone D3D12 compute probe on one hardware configuration |
-
-See the [memory model](docs/MEMORY_MODEL.md), [known limitations](docs/KNOWN_LIMITATIONS.md), and [development status](docs/DEVELOPMENT_STATUS.md).
+[Memory model](docs/MEMORY_MODEL.md) · [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License
 
-VUMA is licensed under the [Mozilla Public License 2.0](LICENSE). See the [development and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).
+VUMA is available under the [Mozilla Public License 2.0](LICENSE). See the [contribution and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).
