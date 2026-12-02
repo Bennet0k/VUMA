@@ -120,6 +120,18 @@ pub fn run_shared_migration_cycles(
     local_cap: u64,
     initial: &[u8],
     cycles: u8,
+    step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    migrate_shared(worker, names, local_cap, initial, cycles, None, step)
+}
+
+fn migrate_shared(
+    worker: &Path,
+    names: [&str; 3],
+    local_cap: u64,
+    initial: &[u8],
+    cycles: u8,
+    pool: Option<&SharedAllocationPool>,
     mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
     if !(1..=32).contains(&cycles) {
@@ -139,7 +151,12 @@ pub fn run_shared_migration_cycles(
     let cap = local_cap.to_string();
     let size = initial.len().to_string();
     let cycle_arg = cycles.to_string();
-    run_worker_conversation(
+    let mut charged = local_cap;
+    let mut published = false;
+    if let Some(pool) = pool {
+        pool.reserve(charged)?;
+    }
+    let result = run_worker_conversation(
         worker,
         [
             "--allocate-cycle",
@@ -162,6 +179,11 @@ pub fn run_shared_migration_cycles(
             if allocation.allocation_bytes < initial.len() as u64 {
                 return Err(invalid_reply());
             }
+            published = true;
+            if let Some(pool) = pool {
+                pool.release(charged - allocation.allocation_bytes);
+                charged = allocation.allocation_bytes;
+            }
             step(SharedMigration::Ready(&allocation))?;
             for ready in 2..=u64::from(cycles) + 1 {
                 input.write_all(b"E")?;
@@ -174,7 +196,15 @@ pub fn run_shared_migration_cycles(
                     .trim_end()
                     .parse()
                     .map_err(|_| invalid_reply())?;
+                if let Some(pool) = pool {
+                    pool.release(charged);
+                    charged = 0;
+                }
                 step(SharedMigration::Evicted { local_usage })?;
+                if let Some(pool) = pool {
+                    pool.reserve(allocation.allocation_bytes)?;
+                    charged = allocation.allocation_bytes;
+                }
                 input.write_all(b"R")?;
                 input.flush()?;
                 parse_restored(&shared_line(&mut output)?, ready, initial.len())?;
@@ -189,7 +219,13 @@ pub fn run_shared_migration_cycles(
             }
             Ok(())
         },
-    )
+    );
+    if let Some(pool) = pool {
+        if result.is_ok() || !published {
+            pool.release(charged);
+        }
+    }
+    result
 }
 
 fn parse_restored(line: &[u8], ready: u64, size: usize) -> io::Result<u64> {
@@ -330,6 +366,29 @@ impl SharedAllocationPool {
         use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
     ) -> io::Result<T> {
         self.with_buffer_kind(worker, names, allocation_cap, initial, true, use_buffer)
+    }
+
+    /// Share the pool's cap with other buffers, releasing the charge only
+    /// after confirmed eviction and reserving it again before restoration.
+    /// A failed restoration admission ends the cycle with WouldBlock.
+    pub fn migrate_buffer(
+        &self,
+        worker: &Path,
+        names: [&str; 3],
+        allocation_cap: u64,
+        initial: &[u8],
+        cycles: u8,
+        step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+    ) -> io::Result<()> {
+        migrate_shared(
+            worker,
+            names,
+            allocation_cap,
+            initial,
+            cycles,
+            Some(self),
+            step,
+        )
     }
 
     fn with_buffer_kind<T: Send>(
@@ -1929,22 +1988,34 @@ mod tests {
             Ok(())
         };
         let mut order = Vec::new();
-        run_shared_migration(worker, outer_names, 65536, &outer_data, |event| {
+        let pool = SharedAllocationPool::new(65536);
+        pool.migrate_buffer(worker, outer_names, 65536, &outer_data, 1, |event| {
             match event {
                 SharedMigration::Ready(allocation) => {
+                    assert_eq!(pool.used_bytes(), 65536);
+                    let denied =
+                        pool.migrate_buffer(worker, inner_names, 65536, &inner_data, 1, |_| {
+                            panic!("second buffer cannot be admitted while the first is resident")
+                        });
+                    assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::WouldBlock);
                     verify(outer_names, allocation.ready, &outer_data)?;
                     order.push("outer ready");
                 }
                 SharedMigration::Evicted { .. } => {
                     order.push("outer evicted");
-                    run_shared_migration(worker, inner_names, 65536, &inner_data, |event| {
+                    assert_eq!(pool.used_bytes(), 0);
+                    pool.migrate_buffer(worker, inner_names, 65536, &inner_data, 1, |event| {
                         match event {
                             SharedMigration::Ready(allocation) => {
                                 verify(inner_names, allocation.ready, &inner_data)?;
                                 order.push("inner ready");
                             }
-                            SharedMigration::Evicted { .. } => order.push("inner evicted"),
+                            SharedMigration::Evicted { .. } => {
+                                assert_eq!(pool.used_bytes(), 0);
+                                order.push("inner evicted");
+                            }
                             SharedMigration::Restored { ready } => {
+                                assert_eq!(pool.used_bytes(), 65536);
                                 verify(inner_names, ready, &inner_data)?;
                                 order.push("inner restored");
                             }
@@ -1953,6 +2024,7 @@ mod tests {
                     })?;
                 }
                 SharedMigration::Restored { ready } => {
+                    assert_eq!(pool.used_bytes(), 65536);
                     verify(outer_names, ready, &outer_data)?;
                     order.push("outer restored");
                 }
@@ -1960,6 +2032,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        assert_eq!(pool.used_bytes(), 0);
         assert_eq!(
             order,
             [
@@ -1971,7 +2044,7 @@ mod tests {
                 "outer restored",
             ]
         );
-        println!("owned shared migration | buffers=2 | restored_bytes=8192 | overlapping_evictions=verified");
+        println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");
     }
 
     #[test]
