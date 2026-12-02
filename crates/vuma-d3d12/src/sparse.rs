@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::run_worker;
+use crate::{run_worker, run_worker_with_reply_limit};
 use std::{io, path::Path};
 use vuma_core::{workload::PAYLOAD_BYTES, PAGE_SIZE};
 
@@ -140,9 +140,165 @@ fn parse(reply: &[u8]) -> io::Result<Completed> {
     })
 }
 
+const SESSION_RESOURCES: u8 = 3;
+const MAX_STAGES: usize = 16;
+
+pub struct TileAccess<'a> {
+    pub resource: u8,
+    pub tile: u8,
+    pub upload: Option<&'a [u8; PAYLOAD_BYTES]>,
+}
+
+pub struct Session {
+    pub adapter: String,
+    pub debug_layer: bool,
+    pub mode: Mode,
+    pub completed_fence: usize,
+    pub allocated_bytes: u64,
+    pub mapping_calls: usize,
+    pub verified_bytes: usize,
+}
+
+/// Run a bounded session with two backing slots and up to three live buffers.
+/// Each stage uses both slots. A new mapping requires an upload, and a retained
+/// mapping must read back the bytes from its most recent upload.
+pub fn execute_session(
+    worker: &Path,
+    stages: &[[TileAccess<'_>; 2]],
+    force_committed: bool,
+) -> io::Result<Session> {
+    let EncodedSession {
+        plan,
+        data,
+        expected,
+        mapping_calls,
+    } = encode_session(stages)?;
+    let args = [
+        if force_committed {
+            "--committed"
+        } else {
+            "--auto"
+        },
+        &plan,
+    ];
+    let reply = run_worker_with_reply_limit(worker, args, &data, expected.len() as u64 + 1024)?;
+    let mut fields = reply.splitn(4, |&byte| byte == b'\n');
+    if fields.next() != Some(b"VUMA-SPARSE-SESSION/1".as_slice()) {
+        return Err(invalid());
+    }
+    let adapter = std::str::from_utf8(fields.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    if adapter.is_empty() || adapter.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let line = std::str::from_utf8(fields.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    let parts: Vec<_> = line.split_ascii_whitespace().collect();
+    let [mode, debug, fence, maps, allocated] = parts.as_slice() else {
+        return Err(invalid());
+    };
+    let (mode, tiles, expected_maps) = match *mode {
+        "reserved" if !force_committed => (Mode::Reserved, POOL_TILES, mapping_calls),
+        "committed" => (
+            Mode::Committed,
+            u32::from(SESSION_RESOURCES) * VIRTUAL_TILES,
+            0,
+        ),
+        _ => return Err(invalid()),
+    };
+    let debug_layer = match *debug {
+        "0" => false,
+        "1" => true,
+        _ => return Err(invalid()),
+    };
+    let allocated_bytes = u64::from(tiles) * PAGE_SIZE as u64;
+    let completed_fence = stages.len();
+    if fence.parse::<usize>().ok() != Some(completed_fence)
+        || maps.parse::<usize>().ok() != Some(expected_maps)
+        || allocated.parse::<u64>().ok() != Some(allocated_bytes)
+        || fields.next() != Some(expected.as_slice())
+    {
+        return Err(invalid());
+    }
+    Ok(Session {
+        adapter: adapter.to_owned(),
+        debug_layer,
+        mode,
+        allocated_bytes,
+        completed_fence,
+        mapping_calls: expected_maps,
+        verified_bytes: expected.len(),
+    })
+}
+
+struct EncodedSession {
+    plan: String,
+    data: Vec<u8>,
+    expected: Vec<u8>,
+    mapping_calls: usize,
+}
+
+fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> {
+    let invalid_plan = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sparse stage");
+    if !(2..=MAX_STAGES).contains(&stages.len()) {
+        return Err(invalid_plan());
+    }
+    let mut plan = String::new();
+    let mut data = Vec::new();
+    let mut expected = Vec::new();
+    let mut mapping_calls = 0;
+    let mut owners = [None; 2];
+    let zeros = [0; PAYLOAD_BYTES];
+    for stage in stages {
+        if stage[0].resource == stage[1].resource {
+            return Err(invalid_plan());
+        }
+        for (access, owner) in stage.iter().zip(&mut owners) {
+            let location = (access.resource, access.tile);
+            if access.resource >= SESSION_RESOURCES || u32::from(access.tile) >= VIRTUAL_TILES {
+                return Err(invalid_plan());
+            }
+            let retained = owner.is_some_and(|(previous, _)| previous == location);
+            match (access.upload, retained) {
+                (Some(bytes), false) => {
+                    mapping_calls += 1 + usize::from(owner.is_some());
+                    *owner = Some((location, bytes));
+                    data.extend_from_slice(bytes);
+                }
+                (None, true) => data.extend_from_slice(&zeros),
+                _ => return Err(invalid_plan()),
+            }
+            expected.extend_from_slice(owner.expect("stage assigns both slots").1);
+            plan.extend([
+                char::from(b'0' + access.resource),
+                char::from(b'0' + access.tile),
+                if access.upload.is_some() { '1' } else { '0' },
+            ]);
+        }
+    }
+    Ok(EncodedSession {
+        plan,
+        data,
+        expected,
+        mapping_calls,
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_reads_without_a_retained_mapping() {
+        let bytes = [17; PAYLOAD_BYTES];
+        let access = |resource, tile, upload| TileAccess {
+            resource,
+            tile,
+            upload,
+        };
+        let invalid = [
+            [access(0, 0, Some(&bytes)), access(1, 0, Some(&bytes))],
+            [access(2, 0, None), access(1, 0, None)],
+        ];
+        assert!(encode_session(&invalid).is_err());
+    }
+
     #[test]
     fn rejects_retirement_before_the_first_fence_and_incomplete_output() {
         for (fence, len) in [(0, 4 * PAYLOAD_BYTES), (1, 4 * PAYLOAD_BYTES - 1)] {

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a Rust-planned sparse session that rotates two hardware tile slots across three live buffers and checks data retained between stages.
+
 - Added a local Windows x64 package build with SHA-256 verification and smoke tests against extracted binaries.
 
 - Extended queue sessions to 32 batches and added a hardware stress check for fence-ordered reuse.

@@ -61,6 +61,8 @@ The Rust-driven sparse test keeps two buffers alive in one tile heap and verifie
 .\scripts\test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse
 ```
 
+The same sparse test also rotates two physical slots among three live buffers over four stages and checks both the sparse and committed results.
+
 The residency test reports the current DXGI budget, evicts and restores a completed buffer, and checks a staged copy under an artificial local cap.
 
 ```powershell

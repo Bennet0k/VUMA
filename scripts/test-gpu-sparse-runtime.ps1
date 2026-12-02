@@ -24,4 +24,20 @@ try {
     }
     $auto
     $committed
+    foreach ($force in @($false, $true)) {
+        $arguments = @('run', '--quiet', '--locked', '-p', 'vuma-cli', '--', 'gpu-sparse-session', $worker)
+        if ($force) { $arguments += '--committed' }
+        $session = cargo @arguments
+        $code = $LASTEXITCODE
+        $reserved = ($session -match 'mode=Reserved \| fence=4') -and
+            ($session -match 'allocated_bytes=131072 \| mapping_calls=8 \| bytes_verified=32768')
+        $fallback = ($session -match 'mode=Committed \| fence=4') -and
+            ($session -match 'allocated_bytes=786432 \| mapping_calls=0 \| bytes_verified=32768')
+        if ($code -ne 0 -or ($force -and !$fallback) -or
+            (!$force -and !$reserved -and ($RequireSparse -or !$fallback)) -or
+            ($RequireDebugLayer -and !($session -match 'debug_layer=enabled'))) {
+            throw 'Sparse pool session failed verification.'
+        }
+        $session
+    }
 } finally { Pop-Location }

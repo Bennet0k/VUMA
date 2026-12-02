@@ -118,6 +118,43 @@ pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Er
     Ok(())
 }
 
+pub fn run_sparse_session(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::sparse::{execute_session, TileAccess};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let inputs: [[u8; LEN]; 5] =
+        [13, 31, 47, 53, 71].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let access = |resource, tile, upload| TileAccess {
+        resource,
+        tile,
+        upload,
+    };
+    let stages = [
+        [
+            access(0, 1, Some(&inputs[0])),
+            access(1, 2, Some(&inputs[1])),
+        ],
+        [access(2, 0, Some(&inputs[2])), access(1, 2, None)],
+        [access(2, 0, None), access(0, 3, Some(&inputs[3]))],
+        [access(1, 0, Some(&inputs[4])), access(0, 3, None)],
+    ];
+    let report = execute_session(worker, &stages, force_committed)?;
+    println!(
+        "Hardware sparse session | adapter={} | debug_layer={} | mode={:?} | fence={}",
+        report.adapter,
+        if report.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        },
+        report.mode,
+        report.completed_fence
+    );
+    println!(
+        "PASS | live_allocations=3 | allocated_bytes={} | mapping_calls={} | bytes_verified={}",
+        report.allocated_bytes, report.mapping_calls, report.verified_bytes
+    );
+    Ok(())
+}
 pub fn run_residency(worker: &Path, cap: u64) -> Result<(), Box<dyn Error>> {
     use vuma_d3d12::residency::{self, Placement};
     let budget = residency::budget(worker)?;

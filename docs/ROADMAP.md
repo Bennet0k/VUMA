@@ -63,7 +63,9 @@ The hardware path covers one synchronous committed-buffer workload. The workspac
 - [x] Run a Rust-owned tile layout with two live allocations and publish the host remapping after both fences and readbacks are verified. Preserve the committed path.
 - [x] Verify two shared heap slots, reusing one after fence 1 while the other allocation stays live and retains its data.
 
-The verified workload is synchronous and uses a fixed two-stage plan. A general persistent tile allocator and cross-vendor validation remain open.
+- [x] Keep one tile heap across four Rust-planned stages. Rotate two physical slots among three live buffers and validate retained data at every stage.
+
+The worker still uses a bounded synchronous session. A general tile allocator that persists between sessions and cross-vendor validation remain open.
 
 ## Phase 5 · Placement and residency
 
