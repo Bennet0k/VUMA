@@ -26,9 +26,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, shader] if cmd == "gpu-workload" => {
             hardware::run(worker.as_ref(), shader.as_ref())?
         }
+        [cmd, worker] if cmd == "gpu-sparse" => hardware::run_sparse(worker.as_ref(), false)?,
+        [cmd, worker, flag] if cmd == "gpu-sparse" && flag == "--committed" => {
+            hardware::run_sparse(worker.as_ref(), true)?
+        }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader>]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed]]"
                 .into(),
         ),
     }

@@ -3,16 +3,18 @@
 #![forbid(unsafe_code)]
 
 use std::{
+    ffi::OsStr,
     io::{self, Read, Write},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
+pub mod sparse;
 use vuma_core::workload::PAYLOAD_BYTES;
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(45);
-const MAX_REPLY: u64 = 16 * 1024;
+const MAX_REPLY: u64 = 32 * 1024;
 const COMPLETION_VALUE: u64 = 1;
 
 #[derive(Debug)]
@@ -46,8 +48,18 @@ pub fn execute(worker: &Path, shader: &Path, staging: &mut [u8]) -> io::Result<C
         ));
     }
 
+    let shader = shader.canonicalize()?;
+    let reply = run_worker(worker, [shader.as_os_str()], staging)?;
+    publish(&reply, staging)
+}
+
+fn run_worker(
+    worker: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    data: &[u8],
+) -> io::Result<Vec<u8>> {
     let mut child = Command::new(worker.canonicalize()?)
-        .arg(shader.canonicalize()?)
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -55,8 +67,7 @@ pub fn execute(worker: &Path, shader: &Path, staging: &mut [u8]) -> io::Result<C
     let mut input = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let reply = thread::scope(|scope| {
-        let data: &[u8] = staging;
+    thread::scope(|scope| {
         let writer = scope.spawn(move || input.write_all(data));
         let reader = scope.spawn(move || read_pipe(stdout));
         let diagnostics = scope.spawn(move || read_pipe(stderr));
@@ -78,8 +89,7 @@ pub fn execute(worker: &Path, shader: &Path, staging: &mut [u8]) -> io::Result<C
         }
         write?;
         Ok(stdout)
-    })?;
-    publish(&reply, staging)
+    })
 }
 
 fn read_pipe(reader: impl Read) -> io::Result<Vec<u8>> {

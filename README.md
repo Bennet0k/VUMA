@@ -55,6 +55,12 @@ The standalone sparse probe compares a committed buffer with a reserved buffer t
 .\scripts\test-gpu-sparse.ps1 -RequireDebugLayer -RequireSparse
 ```
 
+The Rust-driven sparse test keeps two buffers alive in one tile heap and verifies both after remapping one of them.
+
+```powershell
+.\scripts\test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse
+```
+
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License

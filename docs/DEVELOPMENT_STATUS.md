@@ -17,6 +17,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | D3D12 runtime attachment | HARDWARE_VALIDATED | GTX 1660, debug layer enabled, fence 1, 4,096 correct bytes, host epoch 1 → 2 |
 | Unconfirmed D3D12 completion | HARDWARE_VALIDATED | An unsignaled fence on the GTX 1660 preserved the page and epochs in the Rust runtime. A new worker completed a retry on the same host page. |
 | Standalone sparse D3D12 probe | HARDWARE_VALIDATED | GTX 1660, 262,144-byte reserved buffer backed by one 65,536-byte heap tile, three mapping calls, and 8,192 checked bytes |
+| Rust-driven sparse pool | HARDWARE_VALIDATED | Two live buffers, two heap tiles, fences 1 and 2, four mapping operations and 16,384 checked bytes. Committed control passed. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
 
@@ -36,4 +37,4 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
-The main Rust path still uses committed resources. Phase 4 continues with integration and resource lifetimes across multiple allocations. Additional hardware vendors and live adapters remain unvalidated. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+The Rust sparse path covers the fixed synchronous two-allocation workload. The original compute workload uses committed resources. Additional hardware vendors and live adapters remain unvalidated. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).

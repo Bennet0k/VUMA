@@ -6,7 +6,7 @@
 | 1 · 0.1 | CPU runtime | Buffer/page milestone tested. Separate resource registry remains open. |
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
-| 4 · 0.4 | Sparse UMA | Started. A standalone reserved buffer passed a partial mapping and fence-safe tile reuse test. Rust runtime integration remains open. |
+| 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | Measure budget pressure, eviction, migration, and staged fallback. |
 | 6 · 0.6 | Asynchronous execution | Validate dependency graph, overlapping queues, and backpressure. |
 | 7 · 0.7 | Monitor | Synthetic dashboard available. Live telemetry, replay, and diagnostic views pending. |
@@ -60,5 +60,7 @@ The hardware path covers one synchronous committed-buffer workload. The workspac
 - [x] Query tiled-resource support and validate a four-tile reserved buffer using one backing tile.
 - [x] Wait for the first fence before moving the physical tile to a different virtual offset. Verify each readback with a different payload.
 - [x] Pass the committed-buffer control using the same two offsets and payloads.
-- [ ] Integrate reserved-buffer mappings and their lifetimes with the Rust runtime. Keep the committed path available for unsupported hardware.
-- [ ] Verify tile-pool reuse and memory accounting for more than one live allocation.
+- [x] Run a Rust-owned tile layout with two live allocations and publish the host remapping after both fences and readbacks are verified. Preserve the committed path.
+- [x] Verify two shared heap slots, reusing one after fence 1 while the other allocation stays live and retains its data.
+
+The verified workload is synchronous and uses a fixed two-stage plan. A general persistent tile allocator and cross-vendor validation remain open.

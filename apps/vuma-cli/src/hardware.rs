@@ -53,3 +53,67 @@ pub fn run(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::sparse::{self, Layout};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    const PAGE: u64 = PAGE_SIZE as u64;
+    let layout = Layout {
+        first_a: 1,
+        live_b: 2,
+        remapped_a: 3,
+    };
+    let offsets =
+        [layout.first_a, layout.live_b, layout.remapped_a].map(|tile| u64::from(tile) * PAGE);
+    let inputs: [[u8; LEN]; 3] =
+        [13, 31, 47].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+
+    let mut runtime = Runtime::new(Backend::Lazy);
+    let a = runtime.reserve(4 * PAGE, PAGE)?;
+    let b = runtime.reserve(4 * PAGE, PAGE)?;
+    let a_page = runtime.create_page()?;
+    let b_page = runtime.create_page()?;
+    runtime.map(a, offsets[0], a_page, Access::ReadWrite)?;
+    runtime.map(b, offsets[1], b_page, Access::ReadWrite)?;
+    for (allocation, offset, input) in [(a, offsets[0], &inputs[0]), (b, offsets[1], &inputs[1])] {
+        runtime.write(Side::Cpu, allocation, offset, input)?;
+    }
+    let mut staged = [[0; LEN]; 2];
+    runtime.read(Side::Cpu, a, offsets[0], &mut staged[0])?;
+    runtime.read(Side::Cpu, b, offsets[1], &mut staged[1])?;
+    let result = sparse::execute(
+        worker,
+        layout,
+        force_committed,
+        [&staged[0], &staged[1], &inputs[2]],
+    )?;
+    if result.outputs != [inputs[0], inputs[1], inputs[2], inputs[1]] {
+        return Err(
+            io::Error::other("sparse readback or pinned allocation differs from expected").into(),
+        );
+    }
+    // Both completion fences and all readbacks have been checked. The host may
+    // retire its old mapping, then publish the verified bytes at the new offset.
+    runtime.unmap(a, offsets[0])?;
+    runtime.map(a, offsets[2], a_page, Access::ReadWrite)?;
+    runtime.write(Side::Cpu, a, offsets[2], &result.outputs[2])?;
+    runtime.read(Side::Cpu, a, offsets[2], &mut staged[0])?;
+    runtime.read(Side::Cpu, b, offsets[1], &mut staged[1])?;
+    if staged != [inputs[2], inputs[1]] {
+        return Err(vuma_core::Error::VerificationFailed.into());
+    }
+    println!(
+        "Hardware sparse workload | adapter={} | debug_layer={} | mode={:?} | fences={:?}",
+        result.adapter,
+        if result.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        },
+        result.mode,
+        result.fences
+    );
+    println!("PASS | live_allocations=2 | virtual_bytes={} | allocated_bytes={} | mapping_calls={} | bytes_verified={}",
+        8 * PAGE, result.allocated_bytes, result.mapping_calls, 4 * LEN);
+    Ok(())
+}
