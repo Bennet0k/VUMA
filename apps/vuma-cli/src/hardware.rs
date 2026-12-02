@@ -247,10 +247,24 @@ fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
     writeln!(out, "}}")
 }
 
-pub fn run_queue_session(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+pub fn run_queue_session(
+    worker: &Path,
+    shader: &Path,
+    batches: usize,
+) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::queues::{MAX_BATCHES, MAX_JOBS};
     const LEN: usize = workload::PAYLOAD_BYTES;
-    let inputs: [[[u8; LEN]; 2]; 2] = [[3, 11], [17, 29]]
-        .map(|batch| batch.map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8)));
+    if !(2..=MAX_BATCHES).contains(&batches) {
+        return Err("expected 2 to 32 GPU batches".into());
+    }
+    let inputs: Vec<[[u8; LEN]; MAX_JOBS]> = (0..batches)
+        .map(|batch| {
+            std::array::from_fn(|job| {
+                let seed = 1 + MAX_JOBS * batch + job;
+                std::array::from_fn(|i| ((i * seed + seed) % 251) as u8)
+            })
+        })
+        .collect();
     let completed =
         vuma_d3d12::queues::Queue::default().try_submit_session(worker, shader, &inputs)?;
     for (input, output) in inputs.as_flattened().iter().zip(&completed.outputs) {
@@ -258,7 +272,7 @@ pub fn run_queue_session(worker: &Path, shader: &Path) -> Result<(), Box<dyn Err
             return Err(vuma_core::Error::VerificationFailed.into());
         }
     }
-    println!("PASS | batches=2 | reused_slots=2 | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
+    println!("PASS | batches={batches} | reused_slots=2 | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
         completed.copy_fence, completed.compute_fence, completed.outputs.len() * LEN,
         if completed.debug_layer { "enabled" } else { "unavailable" });
     Ok(())

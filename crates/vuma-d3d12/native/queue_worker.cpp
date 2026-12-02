@@ -4,9 +4,10 @@
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
+#include <vector>
 
 static constexpr unsigned Capacity = 2;
-static constexpr unsigned MaxRounds = 2;
+static constexpr unsigned MaxRounds = 32;
 
 struct Clock {
     UINT64 gpu{};
@@ -192,7 +193,7 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
 }
 
 static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds,
-                const std::array<Bytes, Capacity * MaxRounds>& input,
+                const std::vector<Bytes>& input,
                 const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
@@ -219,7 +220,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
 
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
-    std::array<Bytes, Capacity * MaxRounds> output{};
+    std::vector<Bytes> output(input.size());
     const D3D12_RANGE empty{0, 0};
     const D3D12_RANGE payload{0, Payload};
     UINT64 copy_completed = 0;
@@ -290,9 +291,18 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Batch exceeds worker capacity");
         const auto count = static_cast<unsigned>(arg[0] - L'0');
         const auto schedule = parse_schedule(argv[3], count);
-        if (argc == 5 && std::wstring_view(argv[4]) != L"2") throw std::runtime_error("Expected two rounds");
-        const auto rounds = argc == 5 ? MaxRounds : 1;
-        std::array<Bytes, Capacity * MaxRounds> input{};
+        unsigned rounds = 1;
+        if (argc == 5) {
+            const std::wstring_view text = argv[4];
+            if (text.empty() || text.size() > 2) throw std::runtime_error("Invalid round count");
+            rounds = 0;
+            for (const auto digit : text) {
+                if (digit < L'0' || digit > L'9') throw std::runtime_error("Invalid round count");
+                rounds = rounds * 10 + static_cast<unsigned>(digit - L'0');
+            }
+            if (rounds < 2 || rounds > MaxRounds) throw std::runtime_error("Session exceeds round capacity");
+        }
+        std::vector<Bytes> input(count * rounds);
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
             std::fread(input.data(), sizeof(Bytes), count * rounds, stdin) != count * rounds ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))

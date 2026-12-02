@@ -101,6 +101,6 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 ## Phase 9 · Stabilization
 
 - [x] Run six hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
-- [ ] Stress resource reuse within a longer worker session.
+- [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [ ] Verify on additional GPU vendors and record the driver matrix.
 - [ ] Package and verify a local Windows build.

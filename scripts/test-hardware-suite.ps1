@@ -28,6 +28,7 @@ for ($pass = 1; $pass -le $Passes; $pass++) {
         if ($RequireSparse -and $name -eq 'test-gpu-sparse-runtime') {
             $arguments += '-RequireSparse'
         }
+        if ($name -eq 'test-gpu-queues') { $arguments += '-Stress' }
         $stopwatch = [Diagnostics.Stopwatch]::StartNew()
         $previousErrorPreference = $ErrorActionPreference
         try {

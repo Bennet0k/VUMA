@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Extended queue sessions to 32 batches and added a hardware stress check for fence-ordered reuse.
+
 - Added a repeatable Windows hardware suite with isolated checks, per-check logs, and a local JSON report.
 
 - Added a Windows x64 C ABI proof of concept with validated D3D12 output and caller-controlled CPU fallback.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::run_worker;
 use crate::schedule::{self, Engine, Node};
+use crate::{run_worker, run_worker_with_reply_limit};
 use std::{
     io,
     path::Path,
@@ -10,6 +10,7 @@ use std::{
 use vuma_core::workload::PAYLOAD_BYTES;
 
 pub const MAX_JOBS: usize = 2;
+pub const MAX_BATCHES: usize = 32;
 
 #[derive(Default)]
 pub struct Queue {
@@ -76,25 +77,34 @@ impl Queue {
         decode(&reply, count)
     }
 
-    /// Reuse native queues, resources and command allocators over two
+    /// Reuse native queues, resources and command allocators over
     /// sequential batches. One session occupies the same admission slot as a batch.
     pub fn try_submit_session(
         &self,
         worker: &Path,
         shader: &Path,
-        inputs: &[[[u8; PAYLOAD_BYTES]; MAX_JOBS]; 2],
+        inputs: &[[[u8; PAYLOAD_BYTES]; MAX_JOBS]],
     ) -> io::Result<Completed> {
+        let batches = inputs.len();
+        if !(2..=MAX_BATCHES).contains(&batches) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected 2 to 32 GPU batches",
+            ));
+        }
         let _admission = self.admit()?;
         let shader = shader.canonicalize()?;
         let plan = workload_plan(MAX_JOBS)?;
+        let batch_arg = batches.to_string();
         let args = [
             shader.as_os_str(),
             "2".as_ref(),
             plan.as_ref(),
-            "2".as_ref(),
+            batch_arg.as_ref(),
         ];
-        let reply = run_worker(worker, args, inputs.as_flattened().as_flattened())?;
-        decode_session(&reply)
+        let data = inputs.as_flattened().as_flattened();
+        let reply = run_worker_with_reply_limit(worker, args, data, data.len() as u64 + 64)?;
+        decode_session(&reply, batches)
     }
 
     fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {
@@ -107,25 +117,28 @@ impl Queue {
     }
 }
 
-fn decode_session(reply: &[u8]) -> io::Result<Completed> {
+fn decode_session(reply: &[u8], batches: usize) -> io::Result<Completed> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid GPU session completion");
     let body = reply
         .strip_prefix(b"VUMA-SESSION/1\n")
         .ok_or_else(invalid)?;
     let split = body.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
-    let debug_layer = match &body[..split] {
-        b"2 2 8 4 1" => true,
-        b"2 2 8 4 0" => false,
+    let jobs = batches * MAX_JOBS;
+    let copy_fence = jobs * 2;
+    let header = format!("{batches} {MAX_JOBS} {copy_fence} {jobs} ");
+    let debug_layer = match body[..split].strip_prefix(header.as_bytes()) {
+        Some(b"1") => true,
+        Some(b"0") => false,
         _ => return Err(invalid()),
     };
     let bytes = &body[split + 1..];
-    if bytes.len() != 4 * PAYLOAD_BYTES {
+    if bytes.len() != jobs * PAYLOAD_BYTES {
         return Err(invalid());
     }
     Ok(Completed {
         debug_layer,
-        copy_fence: 8,
-        compute_fence: 4,
+        copy_fence,
+        compute_fence: jobs,
         outputs: bytes.as_chunks::<PAYLOAD_BYTES>().0.to_vec(),
         timings: None,
     })
@@ -293,14 +306,14 @@ mod tests {
     fn session_requires_accumulated_fences_and_all_four_payloads() {
         let mut frame = b"VUMA-SESSION/1\n2 2 8 4 1\n".to_vec();
         frame.extend([42; 4 * PAYLOAD_BYTES - 1]);
-        assert!(decode_session(&frame).is_err());
+        assert!(decode_session(&frame, 2).is_err());
         frame.push(42);
         assert_eq!(
-            decode_session(&frame).unwrap().outputs,
+            decode_session(&frame, 2).unwrap().outputs,
             vec![[42; PAYLOAD_BYTES]; 4]
         );
         let mut stale = b"VUMA-SESSION/1\n2 2 4 2 1\n".to_vec();
         stale.extend([0; 4 * PAYLOAD_BYTES]);
-        assert!(decode_session(&stale).is_err());
+        assert!(decode_session(&stale, 2).is_err());
     }
 }

@@ -2,6 +2,7 @@
 
 param(
     [switch]$RequireDebugLayer,
+    [switch]$Stress,
     [string]$ReportPath,
     [ValidateRange(1, 120)][int]$Captures = 1,
     [ValidateRange(250, 60000)][int]$IntervalMilliseconds = 1000
@@ -32,6 +33,14 @@ try {
         throw 'Reusable queue session failed verification.'
     }
     $session
+    if ($Stress) {
+        $stressResult = cargo run --quiet --locked -p vuma-cli -- gpu-queue-session $worker $shader 32
+        if ($LASTEXITCODE -ne 0 -or !($stressResult -match 'batches=32 \| reused_slots=2 \| copy_fence=128 \| compute_fence=64 \| bytes_verified=262144') -or
+            ($RequireDebugLayer -and !($stressResult -match 'debug_layer=enabled'))) {
+            throw 'Queue session stress check failed verification.'
+        }
+        $stressResult
+    }
     if ($ReportPath) {
         for ($index = 1; $index -le $Captures; $index++) {
             $json = cargo run --quiet --locked -p vuma-cli -- gpu-queues $worker $shader --json

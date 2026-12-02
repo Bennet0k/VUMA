@@ -61,6 +61,15 @@ fn run_worker(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     data: &[u8],
 ) -> io::Result<Vec<u8>> {
+    run_worker_with_reply_limit(worker, args, data, MAX_REPLY)
+}
+
+fn run_worker_with_reply_limit(
+    worker: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    data: &[u8],
+    reply_limit: u64,
+) -> io::Result<Vec<u8>> {
     if !cfg!(target_os = "windows") {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -78,8 +87,8 @@ fn run_worker(
     let stderr = child.stderr.take().expect("piped stderr");
     thread::scope(|scope| {
         let writer = scope.spawn(move || input.write_all(data));
-        let reader = scope.spawn(move || read_pipe(stdout));
-        let diagnostics = scope.spawn(move || read_pipe(stderr));
+        let reader = scope.spawn(move || read_pipe(stdout, reply_limit));
+        let diagnostics = scope.spawn(move || read_pipe(stderr, MAX_REPLY));
         let status = wait_bounded(&mut child);
         if status.is_err() {
             let _ = child.kill();
@@ -101,10 +110,10 @@ fn run_worker(
     })
 }
 
-fn read_pipe(reader: impl Read) -> io::Result<Vec<u8>> {
+fn read_pipe(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
-    reader.take(MAX_REPLY + 1).read_to_end(&mut result)?;
-    if result.len() as u64 > MAX_REPLY {
+    reader.take(limit + 1).read_to_end(&mut result)?;
+    if result.len() as u64 > limit {
         return Err(invalid_reply());
     }
     Ok(result)
