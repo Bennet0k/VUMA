@@ -4,7 +4,7 @@ The current workspace version is `0.0.1-alpha`. This page records the environmen
 
 | Environment | Verified scope | Reproduction |
 | --- | --- | --- |
-| Windows 11 Pro x64, build 26200, NVIDIA GeForce GTX 1660, driver 32.0.16.2140 | D3D12 debug-layer compute and retry, sparse and committed controls, DXGI residency, queue sessions and stress, native C ABI, and RGBA8 copy | `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` |
+| Windows 11 Pro x64, build 26200, NVIDIA GeForce GTX 1660, driver 32.0.16.2140 | D3D12 debug-layer compute and retry, sparse and committed controls, DXGI residency, queue sessions and stress, native C ABI, and RGBA8 and BC1 copies | `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` |
 | Windows 11 Pro x64, Microsoft Basic Render Driver via WARP | Standalone software D3D12 compute, 4,096 checked bytes | `scripts/test-gpu.ps1 -Warp -RequireDebugLayer` |
 | GitHub-hosted Windows Server 2025 and Ubuntu 24.04 x64 | Formatting, Rust workspace checks, unit and integration tests, Clippy, and Rustdoc | `scripts/test.ps1` |
 | Windows 11 Pro x64, extracted local archive | Manifest verification, CPU CLI smoke test, two-dispatch D3D12 workload, and native client using the packaged DLL | `scripts/package-windows.ps1 -RequireDebugLayer` |
@@ -23,4 +23,4 @@ The local ZIP contains the x64 CLI, adapter DLL, compute and queue workers, DXIL
 
 ## Open coverage
 
-Additional physical GPU vendors, external runtime resource ownership, texture formats beyond linear RGBA8, and public API stability remain open. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)
+Additional physical GPU vendors, external runtime resource ownership, additional texture formats and layouts, and public API stability remain open. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)
