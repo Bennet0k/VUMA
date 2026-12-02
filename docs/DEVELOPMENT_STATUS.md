@@ -1,5 +1,9 @@
 # Development status · 2026-12-02
 
+Phase 2 is complete for the synchronous CPU model. Explicit CPU/GPU epochs and both dirty trackers are tested. The standalone Phase 3 probe is hardware-validated. The dedicated resource registry from Phase 1 remains open.
+
+The owner selected [MPL-2.0](../LICENSE). The license is recorded in source notices and Cargo metadata.
+
 | Component | Status | Evidence |
 | --- | --- | --- |
 | Cargo workspace | COMPILED | Rust x64 debug and benchmark release builds |
@@ -7,6 +11,7 @@
 | Reference, eager, and lazy models | TESTED | Reference equality, fixed-seed mixed operations, exact transfer counters |
 | CLI and telemetry | TESTED | doctor, info, workload, JSON Monitor consumer |
 | CPU benchmark | TESTED | 600 measured samples, each checked against reference |
+| Copy epochs and dirty tracking | TESTED | Two added integration tests, fixed-seed comparisons, 360 runtime samples and 120 isolated metadata samples |
 | Windows Forms Monitor | TESTED | Two workload refreshes, table and chart checks, visual PNG inspection |
 | Standalone D3D12 compute probe | HARDWARE_VALIDATED | GTX 1660, 4096 validated output bytes |
 | D3D12 runtime attachment | DESIGNED | [Runtime RFC](RFC/0001-vuma-architecture.md) |
@@ -18,13 +23,13 @@
 - Documented the verified Windows toolchain, main CLI entry point, and repository layout in [Development setup](DEVELOPMENT_SETUP.md).
 
 - `scripts/build.ps1` built the Cargo workspace.
-- `scripts/test.ps1` checked formatting, Cargo check, seven Rust tests, Clippy with warnings denied, and Rustdoc.
+- `scripts/test.ps1` checked formatting, Cargo check, nine Rust tests, Clippy with warnings denied, and Rustdoc. The ignored profiling test was executed separately in release mode.
 - `scripts/run-monitor.ps1 -SmokeTest -Screenshot target/monitor.png` verified chart data, table values, and repeat refresh.
 - `scripts/benchmark.ps1 -Raw` produced 200 observations per backend after 20 warm-ups per backend.
-- `scripts/test-gpu.ps1` built HLSL with DXC and the probe with MSVC, then validated GPU results.
+- `scripts/test-gpu.ps1` built HLSL with DXC and the probe with MSVC, then validated GPU results. With Windows Graphics Tools installed, the first debug-layer run flagged the DEFAULT buffer's initial state. The probe now starts that buffer in COMMON, explicitly transitions it to COPY_DEST, and passes debug-layer validation.
 
 During development, Clippy flagged alignment syntax and a deprecated atomic method. Both were corrected. The Monitor smoke test initially hit an ambiguous Windows Forms font constructor. Explicit argument types fixed the failure. The captured dashboard was inspected after forcing visible layout for screenshot capture.
 
 ## Boundaries and next checkpoint
 
-D3D12 debug-layer messages, reserved resources, additional hardware vendors, and live adapters remain unvalidated. Wire one committed D3D12 buffer and its completion token into the Rust runtime as the next execution milestone. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+Reserved resources, additional hardware vendors, and live adapters remain unvalidated. Wire one committed D3D12 buffer and its completion token into the Rust runtime as the next execution milestone. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).

@@ -1,16 +1,22 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use std::{env, error::Error, hint::black_box, time::Instant};
 use vuma_core::{workload, Backend};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
+    let dirty = args.next_if(|argument| argument == "dirty").is_some();
     let iterations: usize = args.next().as_deref().unwrap_or("200").parse()?;
     let raw = match args.next().as_deref() {
         None => false,
         Some("--raw") if args.next().is_none() => true,
-        _ => return Err("Usage: vuma-benchmark [iterations [--raw]]".into()),
+        _ => return Err("Usage: vuma-benchmark [dirty] [iterations [--raw]]".into()),
     };
-    if iterations == 0 {
-        return Err("iterations must be greater than zero".into());
+    if !(1..=1_000_000).contains(&iterations) {
+        return Err("iterations must be between 1 and 1000000".into());
+    }
+    if dirty {
+        return dirty::run(iterations, raw);
     }
     let verified = workload::compare()?;
     if raw {
@@ -68,3 +74,4 @@ fn measure(
     }
     Ok(times)
 }
+mod dirty;

@@ -18,3 +18,27 @@ The Git repository had no commit at measurement time. The [source hash manifest]
 ```
 
 A separate [hardware probe](research/HARDWARE_COMPATIBILITY.md) validated the equivalent final buffer pattern with two real compute dispatches. The hardware probe reads the full buffer once and reports no GPU performance timing.
+
+## Dirty tracking comparison
+
+Measured in release mode on the same host class and Rust 1.100.1. Each batch did two 64-byte CPU writes per page across 128 pre-backed pages, then a 1-byte simulated GPU read per page to trigger synchronization. The nearby writes start at offsets 0 and 128. The disjoint writes touch opposite ends of each page. The alias case issues the second write through another mapping of the same physical page. A full GPU-side read through the alias verifies every page after timing. Each combination ran 10 warm-up batches and 60 measured batches.
+
+| Writes | Tracker | Write median / P95 (ns/page) | Sync median / P95 (ns/page) | Uploads/batch | Bytes/batch |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Nearby | Interval | 333 / 368 | 210 / 252 | 128 | 24,576 |
+| Nearby | Bitmap 4 KiB | 339 / 364 | 609 / 786 | 128 | 524,288 |
+| Disjoint | Interval | 326 / 352 | 6,292 / 7,941 | 128 | 8,388,608 |
+| Disjoint | Bitmap 4 KiB | 322 / 345 | 1,071 / 1,541 | 256 | 1,048,576 |
+| Disjoint through alias | Interval | 327 / 410 | 6,352 / 9,120 | 128 | 8,388,608 |
+| Disjoint through alias | Bitmap 4 KiB | 322 / 437 | 998 / 1,582 | 256 | 1,048,576 |
+
+The bitmap copied 87.5% fewer bytes for disjoint writes and doubled the copy-run count. For the nearby writes it copied about 21 times as many bytes. Keep intervals as the default and opt in to bitmap mode for experiments with widely separated writes. Host CPU memcpy timing does not establish GPU queue or PCIe performance.
+
+The separate metadata microbenchmark made 200,000 pairs of marks per sample, with optimizer barriers around inputs and outputs, one warm-up and 30 measured samples per combination. Median per mark was 1.29 ns for interval and 1.68–1.69 ns for bitmap. This diagnostic includes loop and optimizer-barrier effects. The timed runtime write path additionally includes lookups, validation, epochs and the 64-byte host write.
+
+Reproduce the two measurements with the following commands. [Runtime CSV](benchmarks/dirty-tracking.csv) · [Metadata CSV](benchmarks/dirty-marks.csv)
+
+```powershell
+./scripts/benchmark.ps1 -Dirty -Iterations 60 -Raw
+cargo test --locked --release -p vuma-core profile_dirty_marks -- --ignored --nocapture
+```

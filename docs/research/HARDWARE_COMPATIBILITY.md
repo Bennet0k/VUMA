@@ -12,6 +12,6 @@
 | DXC | 1.9.0.5512 |
 | Device capabilities | Tiled resources enum value 4, UMA false, CacheCoherentUMA false, GPUUploadHeapSupported false |
 | Compute test | 4096 correct bytes, two dispatches, one 4096-byte upload, one 4096-byte final readback |
-| Debug layer | Unavailable |
+| Debug layer | Enabled through Windows Graphics Tools. The final probe passed with zero warnings or errors. |
 
 The tiled-resources value comes from the device capability query. Reserved resources, tile mappings, and platform-specific fallbacks require separate tests. AMD, Intel Arc, integrated UMA, and Windows 10 are unvalidated targets.

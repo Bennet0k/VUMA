@@ -2,10 +2,10 @@
 
 | Phase | Intended result | Current checkpoint |
 | --- | --- | --- |
-| 0 · 0.0.1-alpha | Research and foundation | Foundation verified. Final license decision remains open. |
+| 0 · 0.0.1-alpha | Research and foundation | Foundation verified. MPL-2.0 selected and recorded. |
 | 1 · 0.1 | CPU runtime | Buffer/page milestone tested. Separate resource registry remains open. |
-| 2 · 0.2 | Lazy proof of concept | Current phase. Synthetic correctness and transfer savings verified. Dirty-tracking profiling and epochs remain open. |
-| 3 · 0.3 | Real GPU backend | Standalone GTX 1660 compute probe passed. Next, connect buffer transfers and completion tokens to the Rust runtime. |
+| 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
+| 3 · 0.3 | Real GPU backend | Next phase. Standalone GTX 1660 compute probe passed. Connecting buffer transfers and completion tokens to the Rust runtime remains open. |
 | 4 · 0.4 | Sparse UMA | Validate one reserved buffer, sparse mapping, and fence-safe tile reuse. |
 | 5 · 0.5 | Placement and residency | Measure budget pressure, eviction, migration, and staged fallback. |
 | 6 · 0.6 | Asynchronous execution | Validate dependency graph, overlapping queues, and backpressure. |
@@ -19,7 +19,7 @@
 - [x] Verify Rust, MSVC, Windows SDK, DXC, and the D3D12 debug layer.
 - [x] Build the Cargo workspace and add scripts for builds, tests, and hardware checks.
 - [x] Document the memory model, architecture, development rules, and platform constraints.
-- [ ] Select the final project license after reviewing integration requirements.
+- [x] Select and record the project license, MPL-2.0.
 
 The foundation supports daily development and verification.
 
@@ -40,7 +40,7 @@ The CPU buffer milestone is tested. The resource registry remains an open Phase 
 - [x] Synchronize ranges on demand and preserve unaffected bytes on partial writes.
 - [x] Compare Reference, Eager, and Lazy on a deterministic workload and fixed-seed mixed operations with aliases.
 - [x] Report upload/readback counts and bytes in CLI, benchmark, and Monitor. The synthetic workload cut readbacks from two to one and readback bytes from 4096 to 3072.
-- [ ] Profile dirty-tracking overhead. Compare the current interval against a 4 KiB bitmap on disjoint writes within a 64 KiB page and on writes through aliases.
-- [ ] Add explicit CPU/GPU epochs and test when a transferred copy becomes current. The current proof of concept executes synchronously.
+- [x] Profile interval and 4 KiB bitmap tracking on disjoint writes, alias writes, and nearby writes. Measure metadata updates separately from synchronization. [Benchmark report](BENCHMARKING.md#dirty-tracking-comparison)
+- [x] Track explicit CPU/GPU epochs per physical page. Verify that aliases share epochs and that a destination advances only after the synchronous transfer completes.
 
-**Current work is Phase 2.** Its base correctness and transfer-reduction milestone passed. The Phase 3 D3D12 probe ran ahead on a GTX 1660 with the debug layer enabled. Connecting real GPU transfers and fence completion to the Rust runtime remains a Phase 3 deliverable. The workspace version is still `0.0.1-alpha`.
+**Phase 2 is complete for the synchronous CPU proof of concept.** Phase 3 begins with connecting real GPU transfers and fence completion to the Rust runtime. The workspace version is still `0.0.1-alpha`.

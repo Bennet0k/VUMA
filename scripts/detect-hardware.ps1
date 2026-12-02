@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+
 $ErrorActionPreference = 'Stop'
 $system = Get-CimInstance Win32_OperatingSystem
 $cpu = Get-CimInstance Win32_Processor

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use crate::{Access, Backend, Error, Runtime, Side, Transfers, PAGE_SIZE};
 
 pub const PAYLOAD_BYTES: usize = 4096;

@@ -2,6 +2,14 @@
 
 ## 0.0.1-alpha
 
+- Adopted the Mozilla Public License 2.0 for VUMA.
+
+- Added physical-page CPU/GPU epochs, opt-in 4 KiB bitmap dirty tracking, and reproducible comparisons with the interval tracker.
+
+- Broke the first three roadmap phases into verified milestones and open tasks.
+
+- Fixed the D3D12 probe's initial DEFAULT buffer state and validated the explicit copy transition with the Windows debug layer.
+
 - Documented the Windows development toolchain, application entry points, and repository layout. Added the VS Code Rust extension recommendation.
 
 - Added the sparse CPU buffer runtime with reference, eager shadow, and lazy coherency policies.

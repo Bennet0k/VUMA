@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <d3d12.h>
@@ -113,7 +115,7 @@ static void run(const char* shader_path) {
                  FAILED(upload_cap) ? L"unreported" : options16.GPUUploadHeapSupported ? L"supported" : L"unsupported");
 
     const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
-    const auto data = buffer(device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const auto data = buffer(device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
 
     void* mapped = nullptr;
@@ -155,6 +157,7 @@ static void run(const char* shader_path) {
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
 
+    transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->CopyBufferRegion(data.Get(), 0, upload.Get(), 0, Payload);
     transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     list->SetComputeRootSignature(root.Get());

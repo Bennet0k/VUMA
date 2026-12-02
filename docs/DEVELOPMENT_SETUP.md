@@ -13,7 +13,7 @@ is included in the repository. [Rust in VS Code](https://code.visualstudio.com/d
 | Repository | Git | Installed |
 | Desktop Monitor | Windows PowerShell 5.1 and Windows Forms | Available, Monitor smoke test passed |
 | Hardware probe | DXC on PATH and a D3D12 hardware adapter with Shader Model 6.0 | DXC 1.9.0.5512 from an existing Vulkan SDK installation, GTX 1660 |
-| GPU diagnostics | Windows Graphics Tools for the D3D12 debug layer, PIX for captures and profiling | Debug layer unavailable during the hardware probe |
+| GPU diagnostics | Windows Graphics Tools for the D3D12 debug layer, PIX for captures and profiling | Windows Graphics Tools installed and the probe passed with the debug layer enabled |
 
 Visual Studio Build Tools provide the native compiler and linker. The full
 Visual Studio IDE and Vulkan SDK are optional. A standalone DXC or the

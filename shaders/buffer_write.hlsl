@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 RWByteAddressBuffer Data : register(u0);
 
 cbuffer Parameters : register(b0)

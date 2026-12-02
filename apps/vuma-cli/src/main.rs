@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use std::{env, error::Error, process::ExitCode};
 use vuma_core::{workload, PAGE_SIZE};
 

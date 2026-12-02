@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 #![forbid(unsafe_code)]
 
 mod address;
@@ -5,7 +7,7 @@ mod coherency;
 pub mod workload;
 
 pub use address::{Access, Allocation, GuestAddress, PhysicalPageId, Translation, PAGE_SIZE};
-pub use coherency::{Backend, Side, Transfers};
+pub use coherency::{Backend, DirtyTracking, PageEpochs, Side, Transfers};
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -34,21 +36,27 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 pub struct Runtime {
-    backend: Backend,
+    policy: coherency::Policy,
     space: address::AddressSpace,
     pages: BTreeMap<PhysicalPageId, coherency::Page>,
 
     transfers: Transfers,
+    epoch: u64,
 }
 
 impl Runtime {
     pub fn new(backend: Backend) -> Self {
+        Self::with_dirty_tracking(backend, DirtyTracking::default())
+    }
+
+    pub fn with_dirty_tracking(backend: Backend, tracking: DirtyTracking) -> Self {
         Self {
-            backend,
+            policy: coherency::Policy { backend, tracking },
             space: address::AddressSpace::default(),
             pages: BTreeMap::new(),
 
             transfers: Transfers::default(),
+            epoch: 0,
         }
     }
 
@@ -128,7 +136,7 @@ impl Runtime {
         for (page, range) in spans {
             let end = cursor + range.len();
             self.pages.get_mut(&page).expect("mapped page exists").read(
-                self.backend,
+                self.policy.backend,
                 side,
                 range,
                 &mut output[cursor..end],
@@ -147,17 +155,23 @@ impl Runtime {
         data: &[u8],
     ) -> Result<(), Error> {
         let spans = self.space.spans(allocation, offset, data.len(), true)?;
+        // Reserve every epoch before applying any write, even if a span aliases an earlier page.
+        self.epoch
+            .checked_add(spans.len() as u64)
+            .ok_or(Error::Overflow)?;
         let mut cursor = 0;
         for (page, range) in spans {
             let end = cursor + range.len();
+            self.epoch += 1;
             self.pages
                 .get_mut(&page)
                 .expect("mapped page exists")
                 .write(
-                    self.backend,
+                    self.policy,
                     side,
                     range,
                     &data[cursor..end],
+                    self.epoch,
                     &mut self.transfers,
                 );
             cursor = end;
@@ -167,6 +181,14 @@ impl Runtime {
 
     pub fn transfers(&self) -> Transfers {
         self.transfers
+    }
+
+    /// Observe copy freshness without synchronizing. All aliases share these epochs.
+    pub fn page_epochs(&self, page: PhysicalPageId) -> Result<PageEpochs, Error> {
+        self.pages
+            .get(&page)
+            .map(|p| p.epochs)
+            .ok_or(Error::UnknownPage)
     }
 
     pub fn committed_bytes(&self) -> usize {

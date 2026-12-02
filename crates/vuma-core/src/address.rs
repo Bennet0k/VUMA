@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use crate::Error;
 use std::{collections::BTreeMap, ops::Range};
 

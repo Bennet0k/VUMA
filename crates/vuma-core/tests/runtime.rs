@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use vuma_core::{workload, Access, Backend, Error, Runtime, Side, Transfers, PAGE_SIZE};
 
 const PAGE: u64 = PAGE_SIZE as u64;
@@ -109,7 +111,12 @@ fn overwriting_the_full_dirty_interval_skips_copy() {
 
 #[test]
 fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
-    let mut runtimes = [Backend::Reference, Backend::Eager, Backend::Lazy].map(Runtime::new);
+    let mut runtimes = [
+        Runtime::new(Backend::Reference),
+        Runtime::new(Backend::Eager),
+        Runtime::new(Backend::Lazy),
+        Runtime::with_dirty_tracking(Backend::Lazy, vuma_core::DirtyTracking::Bitmap4KiB),
+    ];
     let allocations = runtimes.each_mut().map(|runtime| {
         let a = runtime.reserve(2 * PAGE, PAGE).unwrap();
         let alias = runtime.reserve(PAGE, PAGE).unwrap();
@@ -155,6 +162,7 @@ fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
                 .collect::<Vec<_>>();
             assert_eq!(outputs[0], outputs[1]);
             assert_eq!(outputs[0], outputs[2]);
+            assert_eq!(outputs[0], outputs[3]);
         }
     }
     let final_outputs = runtimes
@@ -169,6 +177,89 @@ fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
         .collect::<Vec<_>>();
     assert_eq!(final_outputs[0], final_outputs[1]);
     assert_eq!(final_outputs[0], final_outputs[2]);
+    assert_eq!(final_outputs[0], final_outputs[3]);
+}
+
+#[test]
+fn disjoint_alias_writes_publish_the_gpu_epoch_after_all_copy_runs() {
+    use vuma_core::{DirtyTracking, PageEpochs};
+    for (tracking, copies, bytes) in [
+        (DirtyTracking::Interval, 1, PAGE),
+        (DirtyTracking::Bitmap4KiB, 2, 8192),
+    ] {
+        let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, tracking);
+        let page = runtime.create_page().unwrap();
+        let primary = runtime.reserve(PAGE, PAGE).unwrap();
+        let alias = runtime.reserve(PAGE, PAGE).unwrap();
+        runtime.map(primary, 0, page, Access::ReadWrite).unwrap();
+        runtime.map(alias, 0, page, Access::ReadWrite).unwrap();
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 0, gpu: 0 }
+        );
+        runtime.write(Side::Cpu, primary, 0, &[1]).unwrap();
+        runtime.write(Side::Cpu, alias, PAGE - 1, &[2]).unwrap();
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 2, gpu: 0 }
+        );
+        assert_eq!(
+            runtime.write(Side::Gpu, alias, PAGE, &[9]),
+            Err(Error::OutOfBounds)
+        );
+        let mut data = vec![0; PAGE_SIZE];
+        runtime.read(Side::Gpu, alias, 0, &mut data).unwrap();
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 2, gpu: 2 }
+        );
+        assert_eq!((data[0], data[PAGE_SIZE - 1]), (1, 2));
+        assert!(data[1..PAGE_SIZE - 1].iter().all(|&byte| byte == 0));
+        assert_eq!(runtime.transfers().uploads, copies);
+        assert_eq!(runtime.transfers().upload_bytes, bytes);
+        runtime.write(Side::Gpu, alias, 4095, &[3, 4]).unwrap();
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 2, gpu: 3 }
+        );
+        runtime.write(Side::Cpu, primary, 4095, &[5]).unwrap();
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 4, gpu: 3 }
+        );
+        runtime
+            .read(Side::Gpu, alias, 4095, &mut data[..2])
+            .unwrap();
+        assert_eq!(&data[..2], &[5, 4]);
+        assert_eq!(
+            runtime.page_epochs(page).unwrap(),
+            PageEpochs { cpu: 4, gpu: 4 }
+        );
+    }
+}
+
+#[test]
+fn eager_repeated_page_within_one_write_publishes_each_span() {
+    let mut runtime = Runtime::new(Backend::Eager);
+    let allocation = runtime.reserve(2 * PAGE, PAGE).unwrap();
+    let page = runtime.create_page().unwrap();
+    runtime.map(allocation, 0, page, Access::ReadWrite).unwrap();
+    runtime
+        .map(allocation, PAGE, page, Access::ReadWrite)
+        .unwrap();
+    runtime
+        .write(Side::Cpu, allocation, PAGE - 1, &[9, 7])
+        .unwrap();
+    assert_eq!(
+        runtime.page_epochs(page).unwrap(),
+        vuma_core::PageEpochs { cpu: 2, gpu: 2 }
+    );
+    let mut result = [0; 2];
+    runtime
+        .read(Side::Gpu, allocation, PAGE - 1, &mut result)
+        .unwrap();
+    assert_eq!(result, [9, 7]);
+    assert_eq!(runtime.transfers().uploads, 2);
 }
 
 #[test]

@@ -6,7 +6,7 @@ Suppress intermediate copies while preserving CPU and GPU observations.
 
 ## Proposed solution
 
-Track one writer and a dirty interval per page in the prototype. Add explicit epochs when operations can be in flight.
+Use copy epochs to identify the authoritative side and publish freshness upon completion. Track dirty ranges with a bounding interval or an optional 4 KiB bitmap.
 
 ## Alternatives and trade-offs
 
@@ -18,7 +18,7 @@ A partial write must preserve bytes outside the written range. Host synchronizat
 
 ## Implementation plan
 
-Profile dirty tracking before choosing bitmap or interval lists for the real backend.
+Use the synchronous model's profiling results to choose how to plan transfers for the real backend. Keep the interval as the default in the current API.
 
 ## Test plan
 
@@ -26,4 +26,4 @@ Compare every modeled observation against reference with mixed writes and aliase
 
 ## Status
 
-Software interval model implemented and tested.
+Synchronous epochs, interval and bitmap policies, and profiling are implemented and tested. Real GPU completion remains in Phase 3.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MPL-2.0
+
 use crate::PAGE_SIZE;
 use std::ops::Range;
 
@@ -24,6 +26,15 @@ pub enum Side {
     Gpu,
 }
 
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Cpu => Self::Gpu,
+            Self::Gpu => Self::Cpu,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Transfers {
     pub uploads: u64,
@@ -32,11 +43,105 @@ pub struct Transfers {
     pub readback_bytes: u64,
 }
 
+/// Dirty representation for the two shadow backends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DirtyTracking {
+    #[default]
+    Interval,
+    Bitmap4KiB,
+}
+
+const CHUNK: usize = 4096;
+const _: () = assert!(PAGE_SIZE == 16 * CHUNK);
+
+enum Dirty {
+    Interval(Range<usize>),
+    Bitmap(u16),
+}
+
+impl Dirty {
+    fn mark(tracking: DirtyTracking, previous: Option<Self>, range: Range<usize>) -> Self {
+        match (tracking, previous) {
+            (DirtyTracking::Interval, Some(Self::Interval(old))) => {
+                Self::Interval(old.start.min(range.start)..old.end.max(range.end))
+            }
+            (DirtyTracking::Interval, None) => Self::Interval(range),
+            (DirtyTracking::Bitmap4KiB, previous) => {
+                let old = match previous {
+                    Some(Self::Bitmap(bits)) => bits,
+                    None => 0,
+                    _ => unreachable!("tracking policy is fixed for the runtime"),
+                };
+                let first = range.start / CHUNK;
+                let last = (range.end - 1) / CHUNK;
+                let mask = ((1u32 << (last - first + 1)) - 1) << first;
+                Self::Bitmap(old | mask as u16)
+            }
+            _ => unreachable!("tracking policy is fixed for the runtime"),
+        }
+    }
+
+    fn covered_by(&self, range: &Range<usize>) -> bool {
+        let (start, end) = match self {
+            Self::Interval(dirty) => (dirty.start, dirty.end),
+            Self::Bitmap(bits) => (
+                bits.trailing_zeros() as usize * CHUNK,
+                (u16::BITS - bits.leading_zeros()) as usize * CHUNK,
+            ),
+        };
+        range.start <= start && end <= range.end
+    }
+
+    fn copy_runs(self, mut copy: impl FnMut(Range<usize>)) {
+        match self {
+            Self::Interval(range) => copy(range),
+            Self::Bitmap(mut bits) => {
+                while bits != 0 {
+                    let first = bits.trailing_zeros();
+                    let end = first + (bits >> first).trailing_ones();
+                    copy(first as usize * CHUNK..end as usize * CHUNK);
+                    bits &= !(((1u32 << end) - 1) as u16);
+                }
+            }
+        }
+    }
+}
+
+/// Latest completed write represented in full by each copy of a physical page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageEpochs {
+    pub cpu: u64,
+    pub gpu: u64,
+}
+
+impl PageEpochs {
+    fn get(self, side: Side) -> u64 {
+        match side {
+            Side::Cpu => self.cpu,
+            Side::Gpu => self.gpu,
+        }
+    }
+
+    fn set(&mut self, side: Side, epoch: u64) {
+        match side {
+            Side::Cpu => self.cpu = epoch,
+            Side::Gpu => self.gpu = epoch,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Policy {
+    pub backend: Backend,
+    pub tracking: DirtyTracking,
+}
+
 #[derive(Default)]
 pub(crate) struct Page {
     cpu: Option<Box<[u8]>>,
     gpu: Option<Box<[u8]>>,
-    dirty: Option<(Side, Range<usize>)>,
+    dirty: Option<Dirty>,
+    pub epochs: PageEpochs,
     pub mappings: usize,
 }
 
@@ -59,65 +164,63 @@ impl Page {
 
     pub fn write(
         &mut self,
-        backend: Backend,
+        policy: Policy,
         side: Side,
         range: Range<usize>,
         bytes: &[u8],
+        epoch: u64,
         counters: &mut Transfers,
     ) {
-        let side = canonical_side(backend, side);
-        if let Some((owner, dirty)) = &self.dirty {
-            if *owner != side {
-                if range.start <= dirty.start && range.end >= dirty.end {
-                    self.dirty = None;
-                } else {
-                    self.sync_to(side, counters);
-                }
+        let side = canonical_side(policy.backend, side);
+        if self.epochs.get(side) < self.epochs.get(side.other()) {
+            let dirty = self.dirty.as_ref().expect("stale copy has dirty runs");
+            if dirty.covered_by(&range) {
+                self.dirty = None;
+            } else {
+                self.sync_to(side, counters);
             }
         }
         storage(self.data_mut(side))[range.clone()].copy_from_slice(bytes);
-        if backend == Backend::Reference {
+        self.epochs.set(side, epoch);
+        if policy.backend == Backend::Reference {
+            self.epochs.set(side.other(), epoch);
             return;
         }
 
-        let dirty = match self.dirty.take() {
-            Some((_, previous)) => previous.start.min(range.start)..previous.end.max(range.end),
-            None => range,
-        };
-        self.dirty = Some((side, dirty));
-        if backend == Backend::Eager {
-            let other = if side == Side::Cpu {
-                Side::Gpu
-            } else {
-                Side::Cpu
-            };
-            self.sync_to(other, counters);
+        self.dirty = Some(Dirty::mark(policy.tracking, self.dirty.take(), range));
+        if policy.backend == Backend::Eager {
+            self.sync_to(side.other(), counters);
         }
     }
 
     fn sync_to(&mut self, side: Side, counters: &mut Transfers) {
-        let Some((owner, range)) = &self.dirty else {
+        let epoch = self.epochs.get(side.other());
+        if self.epochs.get(side) >= epoch {
             return;
+        }
+        let dirty = self.dirty.take().expect("stale copy has dirty runs");
+        let (source, destination, count, bytes) = match side {
+            Side::Cpu => (
+                &self.gpu,
+                &mut self.cpu,
+                &mut counters.readbacks,
+                &mut counters.readback_bytes,
+            ),
+            Side::Gpu => (
+                &self.cpu,
+                &mut self.gpu,
+                &mut counters.uploads,
+                &mut counters.upload_bytes,
+            ),
         };
-        if *owner == side {
-            return;
-        }
-        let bytes = range.len() as u64;
-        match side {
-            Side::Cpu => {
-                let source = self.gpu.as_ref().expect("dirty source exists");
-                storage(&mut self.cpu)[range.clone()].copy_from_slice(&source[range.clone()]);
-                counters.readbacks += 1;
-                counters.readback_bytes += bytes;
-            }
-            Side::Gpu => {
-                let source = self.cpu.as_ref().expect("dirty source exists");
-                storage(&mut self.gpu)[range.clone()].copy_from_slice(&source[range.clone()]);
-                counters.uploads += 1;
-                counters.upload_bytes += bytes;
-            }
-        }
-        self.dirty = None;
+        let source = source.as_ref().expect("dirty source exists");
+        let destination = storage(destination);
+        dirty.copy_runs(|range| {
+            destination[range.clone()].copy_from_slice(&source[range.clone()]);
+            *count += 1;
+            *bytes += range.len() as u64;
+        });
+        self.epochs.set(side, epoch);
     }
 
     fn data(&self, side: Side) -> Option<&[u8]> {
@@ -149,4 +252,39 @@ fn canonical_side(backend: Backend, side: Side) -> Side {
 
 fn storage(data: &mut Option<Box<[u8]>>) -> &mut [u8] {
     data.get_or_insert_with(|| vec![0; PAGE_SIZE].into_boxed_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    #[ignore = "release microbenchmark; run explicitly outside the normal test suite"]
+    fn profile_dirty_marks() {
+        const PAIRS: usize = 200_000;
+        println!("workload,tracking,iteration,pairs,elapsed_ns");
+        for (workload, second) in [("contiguous", 128), ("disjoint", PAGE_SIZE - 64)] {
+            for (name, policy) in [
+                ("interval", DirtyTracking::Interval),
+                ("bitmap4k", DirtyTracking::Bitmap4KiB),
+            ] {
+                for iteration in 0..=30 {
+                    let start = Instant::now();
+                    for _ in 0..PAIRS {
+                        let first = Dirty::mark(black_box(policy), None, black_box(0..64));
+                        black_box(Dirty::mark(
+                            black_box(policy),
+                            Some(first),
+                            black_box(second..second + 64),
+                        ));
+                    }
+                    let nanos = start.elapsed().as_nanos();
+                    if iteration != 0 {
+                        println!("{workload},{name},{iteration},{PAIRS},{nanos}");
+                    }
+                }
+            }
+        }
+    }
 }

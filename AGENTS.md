@@ -24,7 +24,7 @@
 22. Record skipped GPU tests separately.
 23. Label simulated backends and mock behavior explicitly.
 24. Avoid destructive Git operations.
-25. Obtain owner authorization before publishing or pushing.
+25. The owner authorizes publishing major verified VUMA changes to GitHub. Obtain owner authorization for publication outside that scope.
 26. Obtain separate authorization before installing drivers or changing Windows system configuration.
 27. Use a verifiable reference backend when hardware is unavailable.
 28. Use fixed seeds for reproducibility.
