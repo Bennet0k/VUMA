@@ -89,6 +89,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Apply a common resident-byte cap to shared migration and verify that eviction makes room for a different allocation.
 - [x] Confirm retirement of evicted shared allocations without requiring space to restore them.
 - [x] Drive alternating shared-buffer residency from workload requests under a one-buffer cap.
+- [x] Serve arbitrary shared-buffer requests under a one-buffer cap and reuse residency across consecutive requests to the same slot.
 - [ ] Select eviction victims automatically across shared buffers and coordinate restoration requests.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 

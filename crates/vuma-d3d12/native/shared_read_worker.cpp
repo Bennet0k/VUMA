@@ -265,8 +265,16 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     for (UINT64 round = 0; round < cycles; ++round) {
         const auto evict = std::fgetc(stdin);
         if (evict == EOF && !std::ferror(stdin)) break;
-        if (evict != 'E' || consumer->GetCompletedValue() != retire_at)
-            throw std::runtime_error("Shared eviction requires a completed consumer fence");
+        if (consumer->GetCompletedValue() != retire_at)
+            throw std::runtime_error("Shared eviction or reuse requires a completed consumer fence");
+        if (evict == 'H') {
+            ++retire_at;
+            check(fence->Signal(retire_at), "Publish resident allocation fence");
+            if (std::printf("reused %llu\n", retire_at) < 0 || std::fflush(stdout) != 0)
+                throw std::runtime_error("Report resident allocation reuse");
+            continue;
+        }
+        if (evict != 'E') throw std::runtime_error("Invalid shared residence command");
         ID3D12Pageable* pages[]{resource.Get()};
         check(device->Evict(1, pages), "Evict VUMA-owned shared buffer");
         const auto evicted = query(adapter.Get());
