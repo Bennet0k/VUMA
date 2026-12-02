@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- `scripts/package-windows.ps1 -RequireDebugLayer` passed on GTX 1660. The archive was extracted, the manifest hashes matched, and the packaged CLI and adapter verified 4,096 hardware bytes each.
+
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer -Stress` checked a 32-batch session on GTX 1660. It verified 262,144 bytes with copy fence 128 and compute fence 64.
 
 - `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` runs the Rust GPU workload and timeout retry, sparse pool and committed control, both residency checks, queue execution and reuse, and native adapter. Its logs and JSON report stay local.

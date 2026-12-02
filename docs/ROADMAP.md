@@ -11,7 +11,7 @@
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Larger overlap workloads and cross-session resource pooling remain open. |
 | 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. Playback history and broader views remain open. |
 | 8 · 0.8 | Compatibility integration | Verified the synchronous C ABI with a native client. External runtime integration remains open. |
-| 9 · 0.9-beta | Stabilization | Repeatable hardware suite is available. Cross-vendor tests, longer stress tests, more profiling, and packaging remain open. |
+| 9 · 0.9-beta | Stabilization | The hardware suite, 32-batch queue stress, and local Windows package passed on GTX 1660. Cross-vendor tests and broader profiling remain open. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
 
 ## Phase 0 · Research and foundation
@@ -103,4 +103,4 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Run six hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [ ] Verify on additional GPU vendors and record the driver matrix.
-- [ ] Package and verify a local Windows build.
+- [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.

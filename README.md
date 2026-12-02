@@ -90,6 +90,14 @@ The native adapter test checks a caller-owned buffer through the C ABI, includin
 
 The suite requires the D3D12 debug layer and writes individual logs and a JSON report under `target/hardware-suite`. Omit `-RequireSparse` to allow a verified committed fallback if the adapter lacks sparse resources.
 
+## Build a local Windows archive
+
+```powershell
+.\scripts\package-windows.ps1 -RequireDebugLayer
+```
+
+The script packages the x64 CLI, adapter DLL and C header, worker, shader, and license. It checks the extracted files against the SHA-256 manifest and exercises both the CLI and the native client from binaries in the extracted archive.
+
 ## License
 
 VUMA is available under the [Mozilla Public License 2.0](LICENSE). See the [contribution and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a local Windows x64 package build with SHA-256 verification and smoke tests against extracted binaries.
+
 - Extended queue sessions to 32 batches and added a hardware stress check for fence-ordered reuse.
 
 - Added a repeatable Windows hardware suite with isolated checks, per-check logs, and a local JSON report.
