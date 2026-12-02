@@ -36,6 +36,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, flag] if cmd == "gpu-sparse-session" && flag == "--committed" => {
             hardware::run_sparse_session(worker.as_ref(), true)?
         }
+        [cmd, worker] if cmd == "gpu-residency-session" => {
+            hardware::run_residency_session(worker.as_ref())?
+        }
         [cmd, worker, cap] if cmd == "gpu-residency" => {
             hardware::run_residency(worker.as_ref(), cap.parse()?)?
         }
@@ -57,7 +60,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

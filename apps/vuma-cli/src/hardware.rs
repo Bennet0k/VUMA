@@ -314,3 +314,15 @@ pub fn run_queue_session(
         if completed.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_residency_session(worker: &Path) -> Result<(), Box<dyn Error>> {
+    let report = vuma_d3d12::residency::exercise_session(worker)?;
+    for (index, (snapshot, placement)) in report.steps.iter().enumerate() {
+        println!("Step {} | placement={placement:?} | local_budget={} | local_usage={} | non_local_budget={} | non_local_usage={}",
+            index + 1, snapshot.local.bytes, snapshot.local.usage, snapshot.non_local.bytes, snapshot.non_local.usage);
+    }
+    println!("PASS | steps={} | fence={} | evictions={} | restorations={} | bytes_verified={} | debug_layer={}",
+        report.steps.len(), report.fence, report.evictions, report.restorations, report.bytes_verified,
+        if report.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

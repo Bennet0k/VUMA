@@ -24,4 +24,10 @@ try {
     }
     $resident
     $staged
+    $session = cargo run --quiet --locked -p vuma-cli -- gpu-residency-session $worker
+    if ($LASTEXITCODE -ne 0 -or !($session -match 'steps=5 \| fence=7 \| evictions=2 \| restorations=2 \| bytes_verified=28672') -or
+        ($RequireDebugLayer -and !($session -match 'debug_layer=enabled'))) {
+        throw 'Repeated residency decisions failed verification.'
+    }
+    $session
 } finally { Pop-Location }

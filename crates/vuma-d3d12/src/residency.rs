@@ -215,6 +215,92 @@ pub fn exercise_admission(worker: &Path, pinned: u64) -> io::Result<(u64, bool)>
     Ok((victim, debug))
 }
 
+pub struct Session {
+    pub debug_layer: bool,
+    pub steps: Vec<(Snapshot, Placement)>,
+    pub fence: usize,
+    pub evictions: usize,
+    pub restorations: usize,
+    pub bytes_verified: usize,
+}
+
+/// Audit repeated native placement decisions against the Rust policy and verify
+/// outputs from both new writes and reads after residency is restored.
+pub fn exercise_session(worker: &Path) -> io::Result<Session> {
+    let inputs: [[u8; PAYLOAD_BYTES]; 5] =
+        [3, 5, 11, 17, 29].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let reply = run_worker(worker, ["--session"], inputs.as_flattened())?;
+    parse_session(&reply, &inputs)
+}
+
+fn parse_session(reply: &[u8], inputs: &[[u8; PAYLOAD_BYTES]; 5]) -> io::Result<Session> {
+    let body = reply
+        .strip_prefix(b"VUMA-RESIDENCY-SESSION/1\n")
+        .ok_or_else(invalid)?;
+    let mut fields = body.splitn(12, |&byte| byte == b'\n');
+    let debug_layer = match fields.next() {
+        Some(b"0") => false,
+        Some(b"1") => true,
+        _ => return Err(invalid()),
+    };
+    let caps = [
+        LOCAL_ALLOCATION_BYTES,
+        0,
+        LOCAL_ALLOCATION_BYTES,
+        0,
+        LOCAL_ALLOCATION_BYTES,
+    ];
+    let mut steps = Vec::new();
+    let mut expected = Vec::new();
+    let mut local_payload = None;
+    let mut active = false;
+    let mut evictions = 0;
+    let mut restorations = 0;
+    for (cap, input) in caps.into_iter().zip(inputs) {
+        let snapshot = snapshot(fields.next().ok_or_else(invalid)?)?;
+        let placement = choose(snapshot.local, cap);
+        let (label, action) = match placement {
+            Placement::Resident => {
+                let action = match (active, local_payload) {
+                    (false, None) => "create",
+                    (false, Some(previous)) => {
+                        restorations += 1;
+                        expected.push(previous);
+                        "restore"
+                    }
+                    (true, _) => "none",
+                };
+                local_payload = Some(*input);
+                active = true;
+                ("resident", action)
+            }
+            Placement::Staged if active => {
+                active = false;
+                evictions += 1;
+                ("staged", "evict")
+            }
+            Placement::Staged => ("staged", "none"),
+        };
+        expected.push(*input);
+        let receipt = format!("{label} {action} {}", expected.len());
+        if fields.next() != Some(receipt.as_bytes()) {
+            return Err(invalid());
+        }
+        steps.push((snapshot, placement));
+    }
+    let payload = expected.as_flattened();
+    if fields.next() != Some(payload) {
+        return Err(invalid());
+    }
+    Ok(Session {
+        debug_layer,
+        steps,
+        fence: expected.len(),
+        evictions,
+        restorations,
+        bytes_verified: payload.len(),
+    })
+}
 fn snapshot(fields: &[u8]) -> io::Result<Snapshot> {
     let line = std::str::from_utf8(fields).map_err(|_| invalid())?;
     let numbers = line

@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The repeated DXGI residency session alternated local and staged placements over five observations. Rust checked the decisions and 28,672 bytes, including data verified immediately after each of two restorations.
+
 - The sparse session passed four fence-ordered stages on GTX 1660 with the debug layer. The two-tile heap backed three live buffers and verified 32,768 bytes. The forced committed control verified the same bytes.
 
 - `scripts/package-windows.ps1 -RequireDebugLayer` passed on GTX 1660. The archive was extracted, the manifest hashes matched, and the packaged CLI and adapter verified 4,096 hardware bytes each.
