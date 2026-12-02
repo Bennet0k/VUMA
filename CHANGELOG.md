@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added same-adapter shared buffers for shader writes and verified one in an external runtime's existing compute workload.
+
 - Exposed fenced VUMA-owned shared allocations through an optional native DLL entry point.
 
 - Return shared memory budget after confirmed GPU retirement even when the client reports an application error.

@@ -185,7 +185,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size) {
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false) {
     if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
     std::vector<unsigned char> expected(static_cast<size_t>(size));
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
@@ -193,7 +193,7 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     const auto& device = hardware.device;
     ComPtr<IDXGIAdapter3> adapter;
     check(hardware.dxgi.As(&adapter), "Query allocation adapter");
-    const auto desc = buffer_desc(size, D3D12_RESOURCE_FLAG_NONE);
+    const auto desc = buffer_desc(size, unordered_access ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
     const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
     const auto budget = query(adapter.Get());
     if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
@@ -267,11 +267,12 @@ int wmain(int argc, wchar_t** argv) {
                             argc == 6 ? argv[5] : nullptr, Payload);
             return 0;
         }
-        if (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized") {
+        const bool uav_allocation = argc == 7 && std::wstring_view(argv[1]) == L"--allocate-uav";
+        if (uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set sized allocation streams binary");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
-                            argv[6], fence_value(std::wstring_view(argv[5])));
+                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation);
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";

@@ -82,7 +82,13 @@ pub fn with_allocated_shared_buffer<T: Send>(
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<T> {
     allocate_shared(
-        worker, resource, fence, None, local_cap, initial, use_buffer,
+        worker,
+        resource,
+        fence,
+        AllocationOptions::default(),
+        local_cap,
+        initial,
+        use_buffer,
     )?
     .into_result()
 }
@@ -103,7 +109,37 @@ pub fn with_fenced_shared_buffer<T: Send>(
         worker,
         resource,
         fence,
-        Some(consumer_fence),
+        AllocationOptions {
+            consumer_fence: Some(consumer_fence),
+            unordered_access: false,
+        },
+        local_cap,
+        initial,
+        use_buffer,
+    )?
+    .into_result()
+}
+
+/// Allocate a shared buffer that a same-adapter D3D12 consumer can bind as
+/// unordered-access shader memory. The consumer must return it to COMMON and
+/// signal the consumer fence after completing its GPU work.
+pub fn with_fenced_shared_uav_buffer<T: Send>(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    consumer_fence: &str,
+    local_cap: u64,
+    initial: &[u8],
+    use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    allocate_shared(
+        worker,
+        resource,
+        fence,
+        AllocationOptions {
+            consumer_fence: Some(consumer_fence),
+            unordered_access: true,
+        },
         local_cap,
         initial,
         use_buffer,
@@ -150,7 +186,10 @@ impl SharedAllocationPool {
             worker,
             resource,
             producer,
-            Some(consumer),
+            AllocationOptions {
+                consumer_fence: Some(consumer),
+                unordered_access: false,
+            },
             allocation_cap,
             initial,
             |allocation| {
@@ -201,15 +240,25 @@ impl<T> AllocationOutcome<T> {
     }
 }
 
+#[derive(Default)]
+struct AllocationOptions<'a> {
+    consumer_fence: Option<&'a str>,
+    unordered_access: bool,
+}
+
 fn allocate_shared<T: Send>(
     worker: &Path,
     resource: &str,
     fence: &str,
-    consumer_fence: Option<&str>,
+    options: AllocationOptions<'_>,
     local_cap: u64,
     initial: &[u8],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<AllocationOutcome<T>> {
+    let AllocationOptions {
+        consumer_fence,
+        unordered_access,
+    } = options;
     if let Some(consumer_fence) = consumer_fence {
         validate_write_handoff(resource, fence, consumer_fence, 1)?;
     } else {
@@ -223,7 +272,9 @@ fn allocate_shared<T: Send>(
         ));
     }
     let size = initial.len().to_string();
-    let mut args = if initial.len() == PAYLOAD_BYTES {
+    let mut args = if unordered_access {
+        vec!["--allocate-uav", resource, fence, &cap, &size]
+    } else if initial.len() == PAYLOAD_BYTES {
         vec!["--allocate", resource, fence, &cap]
     } else {
         vec!["--allocate-sized", resource, fence, &cap, &size]
@@ -1442,8 +1493,45 @@ mod tests {
             },
         )
         .unwrap();
+        with_fenced_shared_uav_buffer(
+            worker,
+            &resource,
+            &fence,
+            &done,
+            65536,
+            &initial,
+            |allocation| {
+                let replaced = [0x93; PAYLOAD_BYTES];
+                let verified = replace_shared_buffer(
+                    worker,
+                    &resource,
+                    &fence,
+                    &done,
+                    allocation.ready,
+                    &initial,
+                    &replaced,
+                )?;
+                assert_eq!(verified.bytes_verified, PAYLOAD_BYTES);
+                Ok(())
+            },
+        )
+        .unwrap();
         println!("sized VUMA allocation | logical_bytes=98304 | allocated_bytes=131072 | first_and_last_windows_verified | retirement=verified");
         println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified | missing_consumer_fence=rejected | fenced_release=verified");
+    }
+
+    #[test]
+    fn uav_allocation_rejects_small_payload_before_worker_start() {
+        let result = with_fenced_shared_uav_buffer(
+            Path::new("missing-worker"),
+            "buffer",
+            "ready",
+            "done",
+            65536,
+            &[1, 2],
+            |_| Ok(()),
+        );
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
     }
 
     #[test]

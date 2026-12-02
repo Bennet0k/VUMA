@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- An existing compute test in a separately built Windows runtime ran on GTX 1660 with its shader-writable memory allocated by VUMA. All 6,400 output bytes matched the original allocator run. The runtime submitted its own work and signaled retirement. Other allocations in that workload still used the runtime allocator.
+
 - A native C++ client loaded the shared allocation export from the VUMA DLL, verified 4,096 bytes using D3D12, and exercised budget denial and a missing consumer signal.
 
 - The shared pool test on GTX 1660 confirmed that a consumer error after its final signal returns the 64 KiB charge. With the signal missing, the pool still retained the charge.
