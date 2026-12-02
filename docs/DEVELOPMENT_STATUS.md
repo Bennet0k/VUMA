@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The caller-driven D3D12 residency test used eight distinct requests, verified 40,960 bytes across ten completed transfers, and exercised two evictions and two restorations. A separate one-request session verified clean shutdown. Both passed on GTX 1660 with the debug layer.
+
 - The first stable compatibility policy defines the proposed Windows x64 C interface, package pairing, output preservation, handle lifetime, and rules for ABI changes. The current release remains alpha.
 
 - The registered DXGI budget event signaled once during a five-step residency run. Four waits timed out and used fresh direct queries. The session verified 28,672 bytes and completed both eviction and restoration cycles.

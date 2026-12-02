@@ -377,6 +377,35 @@ pub fn exercise_watched_session(worker: &Path) -> io::Result<Session> {
     session(worker, true)
 }
 
+/// One caller-owned payload and the maximum local allocation allowed for its transfer.
+pub struct Request {
+    pub local_cap: u64,
+    pub bytes: [u8; PAYLOAD_BYTES],
+}
+
+pub const MAX_REQUESTS: usize = 32;
+
+/// Process 1 to 32 ordered requests in the same worker, using a fresh DXGI
+/// budget before each placement decision. The cap applies to this worker only.
+/// Returns the report after every readback and completion fence is verified.
+pub fn run_requests(worker: &Path, requests: &[Request], watched: bool) -> io::Result<Session> {
+    if !(1..=MAX_REQUESTS).contains(&requests.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 residency requests",
+        ));
+    }
+    let mode = if watched {
+        "--watch-session"
+    } else {
+        "--session"
+    };
+    let count = requests.len().to_string();
+    run_worker_conversation(worker, [mode, count.as_str()], |input, output| {
+        exchange_session(input, BufReader::new(output), requests, watched)
+    })
+}
+
 fn session(worker: &Path, watched: bool) -> io::Result<Session> {
     let inputs: [[u8; PAYLOAD_BYTES]; 5] =
         [3, 5, 11, 17, 29].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
@@ -385,15 +414,27 @@ fn session(worker: &Path, watched: bool) -> io::Result<Session> {
     } else {
         "--session"
     };
+    let requests = inputs.map(|bytes| Request {
+        local_cap: 0,
+        bytes,
+    });
+    let requests = requests_with_demo_caps(requests);
     run_worker_conversation(worker, [mode], |input, output| {
-        exchange_session(input, BufReader::new(output), &inputs, watched)
+        exchange_session(input, BufReader::new(output), &requests, watched)
     })
+}
+
+fn requests_with_demo_caps(mut requests: [Request; 5]) -> [Request; 5] {
+    for index in [0, 2, 4] {
+        requests[index].local_cap = LOCAL_ALLOCATION_BYTES;
+    }
+    requests
 }
 
 fn exchange_session(
     mut commands: impl Write,
     mut output: impl BufRead,
-    inputs: &[[u8; PAYLOAD_BYTES]; 5],
+    requests: &[Request],
     watched: bool,
 ) -> io::Result<Session> {
     if frame_line(&mut output)? != b"VUMA-RESIDENCY-SESSION/2" {
@@ -404,13 +445,6 @@ fn exchange_session(
         b"1" => true,
         _ => return Err(invalid()),
     };
-    let caps = [
-        LOCAL_ALLOCATION_BYTES,
-        0,
-        LOCAL_ALLOCATION_BYTES,
-        0,
-        LOCAL_ALLOCATION_BYTES,
-    ];
     let mut steps = Vec::new();
     let mut wakeups = Vec::new();
     let mut local_payload = None;
@@ -418,7 +452,11 @@ fn exchange_session(
     let mut evictions = 0;
     let mut restorations = 0;
     let mut fence = 0;
-    for (cap, input) in caps.into_iter().zip(inputs) {
+    for Request {
+        local_cap,
+        bytes: input,
+    } in requests
+    {
         if watched {
             wakeups.push(match frame_line(&mut output)?.as_slice() {
                 b"notification" => BudgetWake::Notification,
@@ -427,7 +465,7 @@ fn exchange_session(
             });
         }
         let snapshot = snapshot(&frame_line(&mut output)?)?;
-        let placement = choose(snapshot.local, cap);
+        let placement = choose(snapshot.local, *local_cap);
         let (command, label, action, restored) = match placement {
             Placement::Resident => {
                 let (action, restored) = match (active, local_payload) {
@@ -521,6 +559,114 @@ fn invalid() -> io::Error {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "requires a native residency worker and a hardware adapter"]
+    fn caller_requests_use_real_residency_worker() {
+        let worker = std::env::var_os("VUMA_RESIDENCY_WORKER").expect("residency worker path");
+        let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+        let requests = [
+            0,
+            LOCAL_ALLOCATION_BYTES,
+            LOCAL_ALLOCATION_BYTES,
+            0,
+            LOCAL_ALLOCATION_BYTES,
+            0,
+            0,
+            LOCAL_ALLOCATION_BYTES,
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, &local_cap)| Request {
+            local_cap,
+            bytes: std::array::from_fn(|i| ((i * (index + 2) + index) % 251) as u8),
+        })
+        .collect::<Vec<_>>();
+        let single = run_requests(Path::new(&worker), &requests[..1], false).unwrap();
+        assert_eq!(
+            (single.steps.len(), single.fence, single.bytes_verified),
+            (1, 1, PAYLOAD_BYTES)
+        );
+        let report = run_requests(Path::new(&worker), &requests, true).unwrap();
+        assert!(!require_debug || (single.debug_layer && report.debug_layer));
+        assert_eq!(report.steps.len(), requests.len());
+        assert_eq!(report.wakeups.len(), requests.len());
+        assert_eq!(
+            (report.evictions, report.restorations, report.fence),
+            (2, 2, 10)
+        );
+        assert_eq!(report.bytes_verified, 10 * PAYLOAD_BYTES);
+        let full: Vec<_> = (0..MAX_REQUESTS)
+            .map(|i| Request {
+                local_cap: 0,
+                bytes: [i as u8; PAYLOAD_BYTES],
+            })
+            .collect();
+        let capped = run_requests(Path::new(&worker), &full, false).unwrap();
+        assert_eq!(capped.fence, MAX_REQUESTS);
+        assert_eq!(capped.bytes_verified, MAX_REQUESTS * PAYLOAD_BYTES);
+        assert!(capped
+            .steps
+            .iter()
+            .all(|(_, placement)| *placement == Placement::Staged));
+        println!(
+            "caller residency | requests=8 | fences=10 | bytes_verified={} | debug_layer={}",
+            report.bytes_verified, report.debug_layer
+        );
+    }
+
+    #[test]
+    fn accepts_caller_requests_with_distinct_limits_and_payloads() {
+        let requests = [
+            Request {
+                local_cap: LOCAL_ALLOCATION_BYTES,
+                bytes: [9; PAYLOAD_BYTES],
+            },
+            Request {
+                local_cap: 0,
+                bytes: [4; PAYLOAD_BYTES],
+            },
+            Request {
+                local_cap: LOCAL_ALLOCATION_BYTES,
+                bytes: [7; PAYLOAD_BYTES],
+            },
+        ];
+        let mut reply = b"VUMA-RESIDENCY-SESSION/2\n1\n".to_vec();
+        for (index, label) in ["resident create 1", "staged evict 2", "resident restore 4"]
+            .into_iter()
+            .enumerate()
+        {
+            reply.extend(format!("67108864 0 0 0\n{label}\n").bytes());
+            if index == 2 {
+                reply.extend_from_slice(&requests[0].bytes);
+            }
+            reply.extend_from_slice(&requests[index].bytes);
+        }
+        let mut commands = Vec::new();
+        let report = exchange_session(&mut commands, reply.as_slice(), &requests, false).unwrap();
+        assert_eq!(
+            (
+                report.steps.len(),
+                report.fence,
+                report.evictions,
+                report.restorations
+            ),
+            (3, 4, 1, 1)
+        );
+        for (index, code) in b"RSR".iter().enumerate() {
+            let at = index * (PAYLOAD_BYTES + 1);
+            assert_eq!(commands[at], *code);
+            assert_eq!(
+                commands[at + 1..at + 1 + PAYLOAD_BYTES],
+                requests[index].bytes
+            );
+        }
+        let missing = Path::new("missing-worker-for-input-validation");
+        assert_eq!(
+            run_requests(missing, &[], false).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
     fn chooses_from_each_observed_budget_and_checks_restored_bytes() {
         let inputs = [
             [1; PAYLOAD_BYTES],
@@ -544,8 +690,12 @@ mod tests {
             }
             reply.extend_from_slice(&inputs[index]);
         }
+        let requests = requests_with_demo_caps(inputs.map(|bytes| Request {
+            local_cap: 0,
+            bytes,
+        }));
         let mut commands = Vec::new();
-        let report = exchange_session(&mut commands, reply.as_slice(), &inputs, false).unwrap();
+        let report = exchange_session(&mut commands, reply.as_slice(), &requests, false).unwrap();
         let observed: Vec<_> = commands
             .as_chunks::<{ PAYLOAD_BYTES + 1 }>()
             .0
@@ -558,7 +708,7 @@ mod tests {
             (6, 1, 1)
         );
         reply.push(0);
-        assert!(exchange_session(io::sink(), reply.as_slice(), &inputs, false).is_err());
+        assert!(exchange_session(io::sink(), reply.as_slice(), &requests, false).is_err());
     }
 
     #[test]

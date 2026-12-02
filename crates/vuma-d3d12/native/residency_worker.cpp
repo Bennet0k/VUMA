@@ -97,7 +97,7 @@ static void run(const Hardware& hardware, IDXGIAdapter3* adapter, bool resident,
 }
 
 
-static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool watch) {
+static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool watch, unsigned requests) {
     const auto& device = hardware.device;
     Transfer transfer(device.Get());
     ComPtr<ID3D12Resource> local;
@@ -106,7 +106,7 @@ static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool w
     std::optional<BudgetObserver> observer;
     if (watch) observer.emplace(adapter);
     std::printf("VUMA-RESIDENCY-SESSION/2\n%u\n", unsigned(hardware.debug_layer));
-    for (unsigned step = 0; step < 5; ++step) {
+    for (unsigned step = 0; step < requests; ++step) {
         if (observer) std::printf("%s\n", observer->wait(150));
         print_budget(query(adapter));
         if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report DXGI budget");
@@ -149,8 +149,22 @@ static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool w
 }
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 2) throw std::runtime_error("Expected --query, --resident, --staged, --session or --watch-session");
+        if (argc < 2 || argc > 3) throw std::runtime_error("Expected a residency mode and optional session length");
         const std::wstring_view mode = argv[1];
+        const bool session = mode == L"--session" || mode == L"--watch-session";
+        unsigned requests = 5;
+        if (argc == 3) {
+            unsigned count = 0;
+            const std::wstring_view length = argv[2];
+            if (!session || length.empty() || length.size() > 2)
+                throw std::runtime_error("Invalid residency session length");
+            for (const auto digit : length) {
+                if (digit < L'0' || digit > L'9') throw std::runtime_error("Invalid residency session length");
+                count = count * 10 + unsigned(digit - L'0');
+            }
+            if (!count || count > 32) throw std::runtime_error("Invalid residency session length");
+            requests = count;
+        }
         const auto hardware = select_hardware();
         ComPtr<IDXGIAdapter3> adapter;
         check(hardware.dxgi.As(&adapter), "Query IDXGIAdapter3");
@@ -158,9 +172,9 @@ int wmain(int argc, wchar_t** argv) {
         if (mode == L"--query") {
             std::printf("VUMA-BUDGET/1\n");
             print_budget(query(adapter.Get()));
-        } else if (mode == L"--session" || mode == L"--watch-session") {
+        } else if (session) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0) throw std::runtime_error("Cannot configure stdin");
-            run_session(hardware, adapter.Get(), mode == L"--watch-session");
+            run_session(hardware, adapter.Get(), mode == L"--watch-session", requests);
         } else {
             if (mode != L"--staged" && mode != L"--resident") throw std::runtime_error("Invalid residency mode");
             Bytes input{};

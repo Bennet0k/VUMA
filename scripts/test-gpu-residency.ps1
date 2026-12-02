@@ -40,6 +40,17 @@ try {
         throw 'DXGI budget notification session failed verification.'
     }
     $watched
+    $previousWorker = $env:VUMA_RESIDENCY_WORKER
+    $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
+    try {
+        $env:VUMA_RESIDENCY_WORKER = $worker
+        $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
+        cargo test --quiet --locked -p vuma-d3d12 --lib residency::tests::caller_requests_use_real_residency_worker -- --ignored --exact --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Caller-driven residency requests failed verification.' }
+    } finally {
+        $env:VUMA_RESIDENCY_WORKER = $previousWorker
+        $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+    }
     $captures = @(
         @{ Path = $ReportPath; Command = 'gpu-residency-session'; Waits = 0 },
         @{ Path = $WatchReportPath; Command = 'gpu-residency-watch'; Waits = 5 }

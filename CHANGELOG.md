@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added bounded D3D12 residency sessions that accept a caller's ordered payloads and per-request local limits.
+
 - Defined the Windows x64 C interface and compatibility policy planned for the first stable release.
 
 - Added BC1 mip-chain copies and isolated replacement of a 1 × 1 level, including validation of complete blocks at the mip tail.

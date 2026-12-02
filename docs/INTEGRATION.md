@@ -22,6 +22,10 @@ Use `vuma_d3d12::queues::SessionPool` to hold one native worker for an executabl
 ```
 
 
+## Caller-driven residency
+
+Rust callers can use `vuma_d3d12::residency::run_requests` with 1 to 32 ordered requests. Each request supplies a 4 KiB payload and a local allocation limit. The worker queries DXGI before each request. VUMA uses the latest budget and the request limit to choose local or staged memory. It verifies all readback bytes, including data restored after eviction, before returning the session report. Use the same residency worker for all requests in the call. The worker owns its local buffer, and the limit applies only to its placement decisions.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.
