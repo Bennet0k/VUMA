@@ -4,15 +4,17 @@
 
 *Unify the address space, not the hardware.*
 
-When the CPU and a discrete GPU each keep a copy of the same buffer, a write can make one copy stale. VUMA is an experimental Rust runtime for that problem. It tracks which copy has the latest data and tries to move only what the next access needs.
+VUMA is an early Rust project for Windows. It asks a practical question: if the CPU and GPU each have a copy of a buffer, how often do we actually need to copy data between them? VUMA tracks what changed and waits to copy it until the other side needs a current copy.
 
 ## What works today
 
-You can reserve a range of guest addresses, map it in 64 KiB pages, and read or write the same page through different addresses. The CPU model lets you compare three ways of handling writes. **Reference** keeps one copy, **Eager** synchronizes after each write, and **Lazy** waits until an access needs the latest bytes. The desktop Monitor shows the transfer counts from that comparison.
+The prototype runs both sides of the comparison on the CPU. **Reference** keeps one copy. **Eager** updates the other copy after every write. **Lazy** waits until the other side needs to catch up. The Monitor shows how many transfers each approach makes and how many bytes it copies.
 
-In the 4 KiB synthetic workload, all three models returned identical bytes. Lazy needed one readback instead of two and copied 3,072 bytes back instead of 4,096. On the CPU, Lazy still took slightly longer than Eager in that run. [Benchmark results and raw data](docs/BENCHMARKING.md)
+The runtime maps guest addresses in 64 KiB pages. Two guest addresses can point to the same page and see the same data. The [memory model](docs/MEMORY_MODEL.md) covers the mapping and synchronization rules.
 
-A separate D3D12 test ran two compute dispatches on a GTX 1660 and checked all 4,096 output bytes with the debug layer enabled. The next step is to connect real D3D12 transfers and fence completion to the Rust runtime. [Roadmap](docs/ROADMAP.md) · [Hardware test results](docs/research/HARDWARE_COMPATIBILITY.md)
+All three approaches returned the same 4,096 bytes in the synthetic buffer test. Lazy copied data back once and moved 3,072 bytes. Eager copied back twice and moved 4,096 bytes. Eager was slightly faster in that CPU run. [Benchmark results and raw data](docs/BENCHMARKING.md)
+
+The separate hardware test ran two D3D12 compute dispatches on a GTX 1660 with the debug layer enabled. Every output byte matched. Next, the Rust runtime needs to submit those transfers itself and know when the GPU has finished. [Roadmap](docs/ROADMAP.md) · [Hardware test results](docs/research/HARDWARE_COMPATIBILITY.md)
 
 ## Try it on Windows
 
@@ -41,7 +43,7 @@ For the hardware test, use an x64 MSVC toolchain, a Windows SDK with D3D12 Optio
 .\scripts\test-gpu.ps1
 ```
 
-[Memory model](docs/MEMORY_MODEL.md) · [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+[Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License
 
