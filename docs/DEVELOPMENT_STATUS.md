@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- On GTX 1660 with the D3D12 debug layer, VUMA ran two cycles without recreating the shared buffer. It verified 8,192 bytes across both restores and an independent GPU process verified another 8,192 bytes across the two eviction windows. Coordinating simultaneous eviction across multiple shared buffers remains open.
 - VUMA evicted a shared allocation on GTX 1660 after the first consumer signal. An independent allocation completed and verified 4,096 bytes while it was evicted. VUMA restored and verified the original 4,096 bytes before the next handoff. A missing first consumer signal prevented eviction.
 
 - On GTX 1660, one readback verified all 8,192 bytes of the external compute allocation, including output and padding. The shared-buffer test also verified 98,304 bytes in one read, a 9,602-byte interior range, and rejection of an out-of-bounds read.

@@ -107,8 +107,27 @@ pub fn run_shared_migration(
     names: [&str; 3],
     local_cap: u64,
     initial: &[u8],
+    step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    run_shared_migration_cycles(worker, names, local_cap, initial, 1, step)
+}
+
+/// Repeat eviction and restoration in the same allocation. After each restored
+/// handoff the consumer signals the reported ready value and drops its imports.
+pub fn run_shared_migration_cycles(
+    worker: &Path,
+    names: [&str; 3],
+    local_cap: u64,
+    initial: &[u8],
+    cycles: u8,
     mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
+    if !(1..=32).contains(&cycles) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 migration cycles",
+        ));
+    }
     let [resource, producer, consumer] = names;
     validate_write_handoff(resource, producer, consumer, 1)?;
     if !(PAYLOAD_BYTES..=1024 * 1024).contains(&initial.len()) {
@@ -119,6 +138,7 @@ pub fn run_shared_migration(
     }
     let cap = local_cap.to_string();
     let size = initial.len().to_string();
+    let cycle_arg = cycles.to_string();
     run_worker_conversation(
         worker,
         [
@@ -128,6 +148,7 @@ pub fn run_shared_migration(
             &cap,
             &size,
             consumer,
+            &cycle_arg,
         ],
         |mut input, output| {
             let mut output = BufReader::new(output);
@@ -142,23 +163,28 @@ pub fn run_shared_migration(
                 return Err(invalid_reply());
             }
             step(SharedMigration::Ready(&allocation))?;
-            input.write_all(b"E")?;
-            input.flush()?;
-            let line = shared_line(&mut output)?;
-            let local_usage = std::str::from_utf8(&line)
-                .map_err(|_| invalid_reply())?
-                .strip_prefix("evicted ")
-                .ok_or_else(invalid_reply)?
-                .trim_end()
-                .parse()
-                .map_err(|_| invalid_reply())?;
-            step(SharedMigration::Evicted { local_usage })?;
-            input.write_all(b"R")?;
-            input.flush()?;
-            let ready = parse_restored(&shared_line(&mut output)?, initial.len())?;
-            step(SharedMigration::Restored { ready })?;
+            for ready in 2..=u64::from(cycles) + 1 {
+                input.write_all(b"E")?;
+                input.flush()?;
+                let line = shared_line(&mut output)?;
+                let local_usage = std::str::from_utf8(&line)
+                    .map_err(|_| invalid_reply())?
+                    .strip_prefix("evicted ")
+                    .ok_or_else(invalid_reply)?
+                    .trim_end()
+                    .parse()
+                    .map_err(|_| invalid_reply())?;
+                step(SharedMigration::Evicted { local_usage })?;
+                input.write_all(b"R")?;
+                input.flush()?;
+                parse_restored(&shared_line(&mut output)?, ready, initial.len())?;
+                step(SharedMigration::Restored { ready })?;
+            }
             drop(input);
-            if shared_line(&mut output)? != b"retired 2\n" || !output.fill_buf()?.is_empty() {
+            if shared_line(&mut output)?
+                != format!("retired {}\n", u64::from(cycles) + 1).as_bytes()
+                || !output.fill_buf()?.is_empty()
+            {
                 return Err(invalid_reply());
             }
             Ok(())
@@ -166,9 +192,9 @@ pub fn run_shared_migration(
     )
 }
 
-fn parse_restored(line: &[u8], size: usize) -> io::Result<u64> {
-    if line == format!("restored 2 {size}\n").as_bytes() {
-        Ok(2)
+fn parse_restored(line: &[u8], ready: u64, size: usize) -> io::Result<u64> {
+    if line == format!("restored {ready} {size}\n").as_bytes() {
+        Ok(ready)
     } else {
         Err(invalid_reply())
     }
@@ -1794,11 +1820,12 @@ mod tests {
         let original = std::array::from_fn(|i| ((i * 13 + 19) % 251) as u8);
         let unrelated = [0x93; PAYLOAD_BYTES];
         let mut steps = 0;
-        run_shared_migration(
+        run_shared_migration_cycles(
             worker,
             [buffer, producer, consumer],
             65536,
             &original,
+            2,
             |event| {
                 match event {
                     SharedMigration::Ready(allocation) => {
@@ -1811,7 +1838,7 @@ mod tests {
                         }
                     }
                     SharedMigration::Evicted { local_usage } => {
-                        assert_eq!(steps, 1);
+                        assert!(matches!(steps, 1 | 3));
                         println!("evicted buffer | reported_local_usage={local_usage}");
                         with_fenced_shared_buffer(
                             worker,
@@ -1836,7 +1863,7 @@ mod tests {
                         )?;
                     }
                     SharedMigration::Restored { ready } => {
-                        assert_eq!((steps, ready), (2, 2));
+                        assert!(matches!((steps, ready), (2, 2) | (4, 3)));
                         let receipt = replace_shared_buffer(
                             worker, buffer, producer, consumer, ready, &original, &original,
                         )?;
@@ -1848,7 +1875,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(steps, 3);
+        assert_eq!(steps, 5);
 
         let missing = run_shared_migration(
             worker,
@@ -1868,14 +1895,14 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("completed consumer fence"));
-        println!("owned shared migration | evictions=1 | restored_bytes=4096 | independent_bytes=4096 | unconfirmed_eviction=rejected");
+        println!("owned shared migration | evictions=2 | restored_bytes=8192 | independent_bytes=8192 | unconfirmed_eviction=rejected");
     }
 
     #[test]
     fn migration_requires_verified_restoration_before_second_handoff() {
-        assert_eq!(parse_restored(b"restored 2 4096\n", 4096).unwrap(), 2);
-        assert!(parse_restored(b"restored 1 4096\n", 4096).is_err());
-        assert!(parse_restored(b"restored 2 4095\n", 4096).is_err());
+        assert_eq!(parse_restored(b"restored 2 4096\n", 2, 4096).unwrap(), 2);
+        assert!(parse_restored(b"restored 1 4096\n", 2, 4096).is_err());
+        assert!(parse_restored(b"restored 2 4095\n", 2, 4096).is_err());
     }
 
     #[test]

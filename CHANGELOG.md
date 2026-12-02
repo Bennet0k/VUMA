@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Support up to 32 eviction and restoration cycles for one shared allocation, with a new consumer fence value required at each handoff.
 - Verified eviction and restoration of a VUMA-owned shared allocation around independent GPU work.
 
 - Added bounded shared-buffer reads of up to 1 MiB in one verified transfer.
