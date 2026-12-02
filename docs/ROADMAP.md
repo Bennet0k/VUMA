@@ -122,6 +122,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Open a caller-owned D3D12 buffer on the same adapter. Verify producer fences, byte-exact readback, and reuse by the owner from a separate process.
 - [x] Verify guarded writeback to a caller-owned buffer and a separate return fence. Reject an update with stale input or an already completed fence.
 - [x] Verify a 4 KiB fenced writeback using the allocator and command queue of a separately built external Windows runtime.
+- [x] Apply two disjoint patches to an external runtime's shared buffer, report actual GPU write bytes, and preserve the rest of the buffer.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads.
 
 

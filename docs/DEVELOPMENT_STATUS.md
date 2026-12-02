@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The shared-buffer patch copied 48 bytes in two ranges on GTX 1660, then verified the entire 4 KiB buffer. The independent owner and a local external-runtime allocator test both confirmed that untouched bytes stayed intact. The before/after GPU readbacks still cover the whole buffer.
+
 - A separately built external Windows runtime allocated a shared 4 KiB buffer through its own allocation path, uploaded data on its queue, and read the replacement back from that same allocation after the VUMA return fence. All three tests in the local allocator suite passed. The external test source stays in its own local checkout. The repository's independent owner test also verifies that a new reader cannot reopen the handed-off fence after the owner has exited.
 
 - An independent D3D12 owner verified a guarded 4 KiB writeback on GTX 1660. The return fence confirmed when the owner could reuse the allocation. A stale input left the original bytes intact and a repeated write to a completed handoff was rejected.

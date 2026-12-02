@@ -40,6 +40,8 @@ Use `vuma_d3d12::shared::verify_shared_buffer` with the native shared-read worke
 
 Use `vuma_d3d12::shared::replace_shared_buffer` to write the same shared resource. Supply the expected old contents, replacement bytes, and a distinct return fence. Its value must be below the owner handoff value. The worker rejects stale contents without writing or signaling. It signals the return fence to the handoff value after checking the new contents and restoring COMMON state. The owner checks that signal before reusing the buffer. After closing the named handles and releasing the objects, any new reader needs a new handoff. The local external-runtime allocator test used its own GPU queue for the upload and final read and confirmed the bytes on the original resource.
 
+Use `vuma_d3d12::shared::patch_shared_buffer` when only parts of the buffer change. It accepts up to eight ordered ranges and rejects a list that omits a changed byte. VUMA writes just those ranges and verifies the entire buffer before and after the write. The report gives the number of GPU write bytes and ranges.
+
 Reproduce with `scripts/test-gpu-shared.ps1 -RequireDebugLayer`. The external owner runs in a separate process and reuses the same allocation for a second payload after the first readback. [D3D12 shared handles](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createsharedhandle)
 
 ## Native queue handles

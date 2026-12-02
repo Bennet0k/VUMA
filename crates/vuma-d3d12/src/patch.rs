@@ -51,7 +51,7 @@ pub fn execute(
     })
 }
 
-fn encode(
+pub(crate) fn encode(
     fresh: &[u8; PAYLOAD_BYTES],
     runs: &[Range<usize>],
 ) -> io::Result<(Vec<String>, Vec<u8>)> {

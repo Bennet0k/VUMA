@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Copy only selected byte ranges when patching a caller-owned D3D12 buffer, with full-buffer verification and an exact write-byte count.
+
 - Verified guarded writeback through an external runtime's own GPU allocation and queue, and added a regression check for fence closure after owner exit.
 
 - Added guarded writes to a caller-owned D3D12 buffer with a separate return fence. The Windows archive includes the shared-buffer worker.

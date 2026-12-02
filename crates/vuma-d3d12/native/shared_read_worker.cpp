@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "direct_batch.hpp"
+#include "patch_plan.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
@@ -54,14 +55,23 @@ static void no_data(const char* protocol, const char* status) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 4 && argc != 5) throw std::runtime_error("Expected resource, owner fence, value and optional return fence");
-        const bool write = argc == 5;
-        const char* protocol = write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1";
+        if (argc < 4 || argc > 5 + int(MaxRuns))
+            throw std::runtime_error("Expected resource, owner fence, value, optional return fence and byte ranges");
+        const bool write = argc >= 5;
+        const bool patch = argc > 5;
+        const char* protocol = patch ? "VUMA-SHARED-PATCH/1" : (write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1");
         const auto ready = fence_value(argv[3]);
-        Bytes expected{}, replacement{};
+        PatchPlan plan;
+        if (patch) {
+            for (int i = 5; i < argc; ++i) plan.add(std::wstring_view(argv[i]));
+        } else if (write) {
+            plan.runs.push_back({0, Payload});
+            plan.bytes = Payload;
+        }
+        Bytes expected{}, upload_bytes{};
         if (write && (_setmode(_fileno(stdin), _O_BINARY) < 0 ||
             std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() ||
-            std::fread(replacement.data(), 1, replacement.size(), stdin) != replacement.size() ||
+            std::fread(upload_bytes.data(), 1, plan.bytes, stdin) != plan.bytes ||
             std::fgetc(stdin) != EOF || std::ferror(stdin)))
             throw std::runtime_error("Invalid shared update payload");
         if (_setmode(_fileno(stdout), _O_BINARY) < 0) throw std::runtime_error("Set stdout binary");
@@ -106,16 +116,22 @@ int wmain(int argc, wchar_t** argv) {
         if (write) {
             const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                        D3D12_RESOURCE_FLAG_NONE);
-            const D3D12_RANGE span{0, Payload}, empty{0, 0};
+            const D3D12_RANGE span{0, plan.bytes}, empty{0, 0};
             void* ptr = nullptr;
             check(upload->Map(0, &empty, &ptr), "Map shared replacement");
-            std::memcpy(ptr, replacement.data(), replacement.size());
+            std::memcpy(ptr, upload_bytes.data(), plan.bytes);
             upload->Unmap(0, &span);
 
             batch.reopen();
             auto* list = batch.commands();
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyBufferRegion(source.Get(), 0, upload.Get(), 0, Payload);
+            auto replacement = bytes;
+            UINT offset = 0;
+            for (const auto& range : plan.runs) {
+                list->CopyBufferRegion(source.Get(), range.start, upload.Get(), offset, range.length);
+                std::memcpy(replacement.data() + range.start, upload_bytes.data() + offset, range.length);
+                offset += range.length;
+            }
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             record_read(list, source.Get(), destination.Get());
             batch.finish();
@@ -126,7 +142,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (std::printf("%s\n%u %llu %llu", protocol, unsigned(hardware.debug_layer),
                         completed, batch.last_fence()) < 0 ||
-            (write && std::printf(" %llu", ready) < 0) || std::putchar('\n') == EOF ||
+            (write && std::printf(" %llu", ready) < 0) ||
+            (patch && std::printf(" %u %zu", plan.bytes, plan.runs.size()) < 0) || std::putchar('\n') == EOF ||
             std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size() || std::fflush(stdout) != 0)
             throw std::runtime_error("Report shared readback");
         return 0;

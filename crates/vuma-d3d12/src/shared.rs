@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{invalid_reply, run_worker};
-use std::{io, path::Path};
+use std::{io, ops::Range, path::Path};
 use vuma_core::workload::PAYLOAD_BYTES;
 
 pub struct SharedRead {
@@ -69,13 +69,7 @@ pub fn replace_shared_buffer(
     expected: &[u8; PAYLOAD_BYTES],
     replacement: &[u8; PAYLOAD_BYTES],
 ) -> io::Result<SharedWrite> {
-    validate_handoff(resource, owner_fence, ready)?;
-    if !valid_name(return_fence) || return_fence == resource || return_fence == owner_fence {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid shared return fence name",
-        ));
-    }
+    validate_write_handoff(resource, owner_fence, return_fence, ready)?;
     let payload = [expected.as_slice(), replacement.as_slice()].concat();
     let ready_arg = ready.to_string();
     let reply = run_worker(
@@ -86,12 +80,107 @@ pub fn replace_shared_buffer(
     verify_write_reply(&reply, ready, replacement)
 }
 
+fn validate_write_handoff(
+    resource: &str,
+    owner_fence: &str,
+    return_fence: &str,
+    ready: u64,
+) -> io::Result<()> {
+    validate_handoff(resource, owner_fence, ready)?;
+    if !valid_name(return_fence) || return_fence == resource || return_fence == owner_fence {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid shared return fence name",
+        ));
+    }
+    Ok(())
+}
+
+pub struct SharedHandoff<'a> {
+    pub resource: &'a str,
+    pub owner_fence: &'a str,
+    pub return_fence: &'a str,
+    pub ready: u64,
+}
+
+pub struct SharedPatch {
+    pub completion: SharedWrite,
+    pub copied_bytes: usize,
+    pub runs: usize,
+}
+
+/// Update only the given ordered byte ranges of the shared buffer. The same
+/// ownership and fencing requirements as [replace_shared_buffer] apply.
+/// The ranges must cover every difference between the two supplied payloads.
+pub fn patch_shared_buffer(
+    worker: &Path,
+    handoff: SharedHandoff<'_>,
+    expected: &[u8; PAYLOAD_BYTES],
+    replacement: &[u8; PAYLOAD_BYTES],
+    ranges: &[Range<usize>],
+) -> io::Result<SharedPatch> {
+    let SharedHandoff {
+        resource,
+        owner_fence,
+        return_fence,
+        ready,
+    } = handoff;
+    validate_write_handoff(resource, owner_fence, return_fence, ready)?;
+    let (encoded, patch) = encode_shared_patch(expected, replacement, ranges)?;
+    let ready_arg = ready.to_string();
+    let mut args = vec![resource, owner_fence, &ready_arg, return_fence];
+    args.extend(encoded.iter().map(String::as_str));
+    let payload = [expected.as_slice(), patch.as_slice()].concat();
+    let reply = run_worker(worker, args, &payload)?;
+    let (header, bytes) = shared_reply(&reply, b"VUMA-SHARED-PATCH/1")?;
+    let suffix = format!(" {} {}", patch.len(), ranges.len());
+    let header = if header == "mismatch" {
+        header
+    } else {
+        header.strip_suffix(&suffix).ok_or_else(invalid_reply)?
+    };
+    let completion = check_write_receipt(header, bytes, ready, replacement)?;
+    Ok(SharedPatch {
+        completion,
+        copied_bytes: patch.len(),
+        runs: ranges.len(),
+    })
+}
+
+fn encode_shared_patch(
+    expected: &[u8; PAYLOAD_BYTES],
+    replacement: &[u8; PAYLOAD_BYTES],
+    ranges: &[Range<usize>],
+) -> io::Result<(Vec<String>, Vec<u8>)> {
+    let encoded = crate::patch::encode(replacement, ranges)?;
+    let mut reconstructed = *expected;
+    for range in ranges {
+        reconstructed[range.clone()].copy_from_slice(&replacement[range.clone()]);
+    }
+    if reconstructed != *replacement {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "shared patch omits changed bytes",
+        ));
+    }
+    Ok(encoded)
+}
+
 fn verify_write_reply(
     reply: &[u8],
     ready: u64,
     replacement: &[u8; PAYLOAD_BYTES],
 ) -> io::Result<SharedWrite> {
     let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-WRITE/1")?;
+    check_write_receipt(header, bytes, ready, replacement)
+}
+
+fn check_write_receipt(
+    header: &str,
+    bytes: &[u8],
+    ready: u64,
+    replacement: &[u8; PAYLOAD_BYTES],
+) -> io::Result<SharedWrite> {
     if header == "mismatch" && bytes.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -186,7 +275,7 @@ mod tests {
                 let mut reader = BufReader::new(output);
                 let mut line = String::new();
                 let mut names = None;
-                for (index, seed) in [13, 7].into_iter().enumerate() {
+                for (index, seed) in [13, 7, 7].into_iter().enumerate() {
                     line.clear();
                     reader.read_line(&mut line)?;
                     let fields: Vec<_> = line.split_ascii_whitespace().collect();
@@ -216,7 +305,7 @@ mod tests {
                     assert!(!require_debug || report.debug_layer);
                     let acknowledgement = if index == 0 {
                         b"V"
-                    } else {
+                    } else if index == 1 {
                         let replacement = std::array::from_fn(|i| ((i * 29 + 19) % 251) as u8);
                         let wrong = [0; PAYLOAD_BYTES];
                         let refused = replace_shared_buffer(
@@ -264,6 +353,32 @@ mod tests {
                         );
                         assert!(repeated.is_err());
                         b"W"
+                    } else {
+                        let mut replacement = bytes;
+                        replacement[16..48].fill(0x7f);
+                        replacement[2048..2064].fill(0xb5);
+                        let report = patch_shared_buffer(
+                            Path::new(&worker),
+                            SharedHandoff {
+                                resource,
+                                owner_fence: fence,
+                                return_fence: returned,
+                                ready,
+                            },
+                            &bytes,
+                            &replacement,
+                            &[16..48, 2048..2064],
+                        )?;
+                        assert!(!require_debug || report.completion.debug_layer);
+                        assert_eq!(
+                            (
+                                report.completion.return_fence,
+                                report.completion.bytes_verified
+                            ),
+                            (ready, PAYLOAD_BYTES)
+                        );
+                        assert_eq!((report.copied_bytes, report.runs), (48, 2));
+                        b"P"
                     };
                     commands.write_all(acknowledgement)?;
                     commands.flush()?;
@@ -284,14 +399,29 @@ mod tests {
             Path::new(&worker),
             &resource,
             &owner_fence,
-            2,
+            3,
             &[0; PAYLOAD_BYTES],
         );
         let error = closed
             .err()
             .expect("owner handles must close on process exit");
         assert!(error.to_string().contains("Open named D3D12 handle"));
-        println!("shared D3D12 | owner_rounds=2 | bytes_verified=8192 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected | owner_exit=closed");
+        println!("shared D3D12 | owner_rounds=3 | bytes_verified=12288 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected | owner_exit=closed | patch_bytes=48 | patch_runs=2");
+    }
+
+    #[test]
+    fn shared_patch_covers_each_changed_byte_before_sending() {
+        let expected = [17; PAYLOAD_BYTES];
+        let mut replacement = expected;
+        replacement[16..20].fill(42);
+        replacement[64..67].fill(23);
+        assert!(
+            encode_shared_patch(&expected, &replacement, std::slice::from_ref(&(16..20))).is_err()
+        );
+        let (ranges, data) =
+            encode_shared_patch(&expected, &replacement, &[16..20, 64..67]).unwrap();
+        assert_eq!(ranges, ["16:4", "64:3"]);
+        assert_eq!(data, [42, 42, 42, 42, 23, 23, 23]);
     }
 
     #[test]

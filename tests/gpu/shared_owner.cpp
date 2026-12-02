@@ -49,7 +49,7 @@ int main() {
                                      D3D12_RESOURCE_FLAG_NONE);
         const D3D12_RANGE span{0, Payload}, empty{0, 0};
         DirectBatch batch(device.Get());
-        for (unsigned round = 1; round <= 2; ++round) {
+        for (unsigned round = 1; round <= 3; ++round) {
             const auto expected = pattern(round == 1 ? 13 : 7);
             void* ptr = nullptr;
             check(upload->Map(0, &empty, &ptr), "Map caller upload");
@@ -65,10 +65,15 @@ int main() {
             if (std::printf("%ls %ls %ls %u\n", resource_name.c_str(), fence_name.c_str(), return_name.c_str(),
                             round) < 0 || std::fflush(stdout) != 0) throw std::runtime_error("Report owner names");
             const int ack = std::fgetc(stdin);
-            if (ack != 'V' && ack != 'W') throw std::runtime_error("Missing transfer acknowledgement");
-            if (returned->GetCompletedValue() != (ack == 'W' ? round : 0))
+            if (ack != 'V' && ack != 'W' && ack != 'P')
+                throw std::runtime_error("Missing transfer acknowledgement");
+            if (returned->GetCompletedValue() != (ack != 'V' ? round : 0))
                 throw std::runtime_error("Owner did not observe the expected return fence");
-            const auto result = ack == 'W' ? pattern(29) : expected;
+            auto result = ack == 'W' ? pattern(29) : expected;
+            if (ack == 'P') {
+                std::memset(result.data() + 16, 0x7f, 32);
+                std::memset(result.data() + 2048, 0xb5, 16);
+            }
             batch.reopen();
             list = batch.commands();
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
