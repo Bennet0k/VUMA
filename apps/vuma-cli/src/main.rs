@@ -55,6 +55,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, shader, blocks] if cmd == "gpu-queue-wide" => {
             hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?)?
         }
+        [cmd, worker, shader] if cmd == "gpu-queue-live" => {
+            hardware::run_queue_live(worker.as_ref(), shader.as_ref())?
+        }
         [cmd, worker, shader] if cmd == "gpu-queue-session" => {
             hardware::run_queue_session(worker.as_ref(), shader.as_ref(), 2)?
         }
@@ -63,7 +66,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-wide <worker> <blocks> | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

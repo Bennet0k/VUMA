@@ -10,6 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod queue_session;
 pub mod queues;
 pub mod residency;
 pub mod schedule;

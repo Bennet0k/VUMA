@@ -195,7 +195,7 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
 }
 
 static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds, UINT blocks,
-                const std::vector<unsigned char>& input,
+                std::vector<unsigned char>& input, bool interactive,
                 const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
@@ -207,7 +207,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copied)), "Create copy fence");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&computed)), "Create compute fence");
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 caps{};
-    const bool timestamps = rounds == 1 && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
+    const bool timestamps = !interactive && rounds == 1 && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
                             caps.CopyQueueTimestampQueriesSupported;
     Trace copy_trace, compute_trace;
     LARGE_INTEGER cpu_frequency{};
@@ -228,9 +228,20 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
     const D3D12_RANGE payload{0, bytes};
     UINT64 copy_completed = 0;
     UINT64 compute_completed = 0;
+    if (interactive) {
+        std::printf("VUMA-QUEUE-OPEN/1 %u\n", unsigned(hardware.debug_layer));
+        if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report worker readiness");
+    }
     for (unsigned round = 0; round < rounds; ++round) {
+        const auto offset = interactive ? 0u : round * count * bytes;
+        if (interactive) {
+            const auto received = std::fread(input.data(), 1, input.size(), stdin);
+            if (received == 0 && std::feof(stdin) && !std::ferror(stdin)) return;
+            if (received != input.size() || std::ferror(stdin))
+                throw std::runtime_error("Incomplete interactive batch");
+        }
         for (unsigned i = 0; i < count; ++i)
-            record(work[i], program, input.data() + (round * count + i) * bytes, blocks, copy_trace, compute_trace, i, count, round != 0);
+            record(work[i], program, input.data() + offset + i * bytes, blocks, copy_trace, compute_trace, i, count, round != 0);
 
         const auto copy_target = copy_completed + 2 * count;
         const auto compute_target = compute_completed + count;
@@ -258,9 +269,23 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         for (unsigned i = 0; i < count; ++i) {
             void* mapped = nullptr;
             check(work[i].output->Map(0, &payload, &mapped), "Map readback");
-            std::memcpy(output.data() + (round * count + i) * bytes, mapped, bytes);
+            std::memcpy(output.data() + offset + i * bytes, mapped, bytes);
             work[i].output->Unmap(0, &empty);
         }
+        if (interactive) {
+            if (hardware.debug_layer) validate_debug_messages(device.Get());
+#ifdef VUMA_TEST_UNSIGNALED_FENCE
+            if (round == 1) abort_submission("Test worker exits before publishing its second receipt");
+#endif
+            if (std::printf("VUMA-QUEUE-REPLY/1 %u %llu %llu\n", round + 1, copy_completed, compute_completed) < 0 ||
+                std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) != 0)
+                throw std::runtime_error("Cannot publish interactive completion");
+        }
+    }
+    if (interactive) {
+        if (std::fgetc(stdin) != EOF || std::ferror(stdin))
+            throw std::runtime_error("Interactive session exceeded batch limit");
+        return;
     }
 
     if (hardware.debug_layer) validate_debug_messages(device.Get());
@@ -296,7 +321,11 @@ int wmain(int argc, wchar_t** argv) {
         const auto schedule = parse_schedule(argv[3], count);
         unsigned rounds = 1;
         UINT blocks = 1;
-        if (argc == 5) {
+        const bool interactive = argc == 5 && std::wstring_view(argv[4]) == L"--interactive";
+        if (interactive) {
+            if (count != Capacity) throw std::runtime_error("Interactive sessions require two jobs per batch");
+            rounds = MaxRounds;
+        } else if (argc == 5) {
             std::wstring_view text = argv[4];
             const bool wide = text.substr(0, 7) == L"--wide=";
             if (wide) text.remove_prefix(7);
@@ -311,12 +340,13 @@ int wmain(int argc, wchar_t** argv) {
             if (wide) blocks = size;
             else rounds = size;
         }
-        std::vector<unsigned char> input(size_t{count} * rounds * blocks * Payload);
-        if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
-            std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
-            std::fgetc(stdin) != EOF || std::ferror(stdin))
+        std::vector<unsigned char> input(size_t{count} * (interactive ? 1 : rounds) * blocks * Payload);
+        if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
+            throw std::runtime_error("Cannot configure worker pipes");
+        if (!interactive && (std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
+            std::fgetc(stdin) != EOF || std::ferror(stdin)))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, rounds, blocks, input, schedule);
+        run(argv[1], count, rounds, blocks, input, interactive, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

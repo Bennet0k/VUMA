@@ -378,3 +378,29 @@ pub fn run_residency_session(worker: &Path) -> Result<(), Box<dyn Error>> {
         if report.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_queue_live(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let queue = vuma_d3d12::queues::Queue::default();
+    let mut session = queue.try_open(worker, shader)?;
+    let mut batch: [[u8; LEN]; 2] =
+        [13, 23].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let mut last = None;
+    for _ in 0..3 {
+        let receipt = session.submit(&batch)?;
+        for (input, output) in batch.iter().zip(&receipt.outputs) {
+            if workload::run_with_input(Backend::Reference, input)?.output != *output {
+                return Err(vuma_core::Error::VerificationFailed.into());
+            }
+        }
+        // Supply the next batch only after checking the previous GPU results.
+        batch.copy_from_slice(&receipt.outputs);
+        last = Some(receipt);
+    }
+    session.finish()?;
+    let receipt = last.expect("three batches completed");
+    println!("PASS | independent_batches=3 | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
+        receipt.copy_fence, receipt.compute_fence, 6 * LEN,
+        if receipt.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

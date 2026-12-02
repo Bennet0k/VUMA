@@ -35,6 +35,12 @@ try {
         throw 'Reusable queue session failed verification.'
     }
     $session
+    $live = cargo run --quiet --locked -p vuma-cli -- gpu-queue-live $worker $shader
+    if ($LASTEXITCODE -ne 0 -or !($live -match 'independent_batches=3 \| copy_fence=12 \| compute_fence=6 \| bytes_verified=24576') -or
+        ($RequireDebugLayer -and !($live -match 'debug_layer=enabled'))) {
+        throw 'Interactive GPU session failed verification.'
+    }
+    $live
     if ($Stress) {
         $stressResult = cargo run --quiet --locked -p vuma-cli -- gpu-queue-session $worker $shader 32
         if ($LASTEXITCODE -ne 0 -or !($stressResult -match 'batches=32 \| reused_slots=2 \| copy_fence=128 \| compute_fence=64 \| bytes_verified=262144') -or
@@ -42,6 +48,26 @@ try {
             throw 'Queue session stress check failed verification.'
         }
         $stressResult
+        $failureWorker = Join-Path $out 'worker-interrupt-test.exe'
+        Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $failureWorker -UnsignaledFenceTest
+        $fixtures = @{
+            VUMA_D3D12_TEST_QUEUE_FAILURE = $failureWorker
+            VUMA_D3D12_TEST_QUEUE_WORKER = $worker
+            VUMA_D3D12_TEST_QUEUE_SHADER = $shader
+        }
+        $original = @{}
+        try {
+            foreach ($name in $fixtures.Keys) {
+                $original[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                [Environment]::SetEnvironmentVariable($name, $fixtures[$name], 'Process')
+            }
+            cargo test --quiet --locked -p vuma-d3d12 --test hardware interactive_queue_discards_a_failed_worker_and_reopens -- --ignored
+            if ($LASTEXITCODE -ne 0) { throw 'Interactive worker failure recovery was not verified.' }
+        } finally {
+            foreach ($name in $original.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process')
+            }
+        }
     }
     if ($OverlapReport) {
         $rows = foreach ($blocks in 16,256,2048) {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+pub use crate::queue_session::Session;
 use crate::schedule::{self, Engine, Node};
 use crate::{run_worker, run_worker_with_reply_limit};
 use std::{
@@ -147,6 +148,12 @@ impl Queue {
             timings: receipt.timings,
             outputs: receipt.payload.to_vec(),
         })
+    }
+
+    /// Open a session for separately submitted batches using the same native resources.
+    pub fn try_open(&self, worker: &Path, shader: &Path) -> io::Result<Session<'_>> {
+        let admission = self.admit()?;
+        Session::start(worker, shader, &workload_plan(MAX_JOBS)?, admission)
     }
 
     fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {

@@ -6,7 +6,7 @@ use vuma_core::{workload, Access, Backend, ExternalError, Runtime, Side, PAGE_SI
 fn artifact(variable: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("run scripts/test-gpu-runtime.ps1 to prepare {variable}"))
+        .unwrap_or_else(|| panic!("run the hardware script for {variable}"))
 }
 
 #[test]
@@ -67,4 +67,40 @@ fn hardware_timeout_preserves_page_before_successful_retry() {
     );
     runtime.read(Side::Cpu, allocation, 0, &mut output).unwrap();
     assert_eq!(output, reference.output);
+}
+
+#[test]
+#[ignore = "requires normal and failure-injecting queue workers and a hardware adapter"]
+fn interactive_queue_discards_a_failed_worker_and_reopens() {
+    let bad_worker = artifact("VUMA_D3D12_TEST_QUEUE_FAILURE");
+    let worker = artifact("VUMA_D3D12_TEST_QUEUE_WORKER");
+    let shader = artifact("VUMA_D3D12_TEST_QUEUE_SHADER");
+    let queue = vuma_d3d12::queues::Queue::default();
+    let batch = [[37; workload::PAYLOAD_BYTES], [83; workload::PAYLOAD_BYTES]];
+    let verify = |receipt: vuma_d3d12::queues::Completed| {
+        assert_eq!((receipt.copy_fence, receipt.compute_fence), (4, 2));
+        for (input, output) in batch.iter().zip(receipt.outputs) {
+            assert_eq!(
+                workload::run_with_input(Backend::Reference, input)
+                    .unwrap()
+                    .output,
+                output
+            );
+        }
+    };
+    let mut session = queue.try_open(&bad_worker, &shader).unwrap();
+    assert!(
+        matches!(queue.try_open(&worker, &shader), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+    );
+    verify(session.submit(&batch).unwrap());
+    assert!(session.submit(&batch).is_err());
+    assert_eq!(
+        session.submit(&batch).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    drop(session);
+
+    let mut replacement = queue.try_open(&worker, &shader).unwrap();
+    verify(replacement.submit(&batch).unwrap());
+    replacement.finish().unwrap();
 }

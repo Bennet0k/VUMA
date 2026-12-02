@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The interactive queue session verified three independently supplied batches on GTX 1660. The host used each verified output in the next request. Copy fence 12, compute fence 6, and 24,576 bytes passed validation. A worker that exited before its second receipt was discarded, and the same Rust queue started a replacement.
+
 - Monitor smoke tests passed for simulation, file replay, and live capture history. The history test kept a selected capture during a new arrival and returned to the newest report on request.
 
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer -OverlapReport target/queue-wide.csv` checked 15 wide-batch samples at three sizes on GTX 1660. The estimated interval intersection was zero in every sample. [Wide overlap data](benchmarks/queue-overlap-wide.csv)

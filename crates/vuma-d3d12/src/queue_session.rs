@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use crate::{
+    invalid_reply,
+    queues::{Completed, MAX_BATCHES, MAX_JOBS},
+    wait_bounded, WORKER_TIMEOUT,
+};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    path::Path,
+    process::{Child, Command, Stdio},
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+        MutexGuard,
+    },
+    thread,
+};
+use vuma_core::workload::PAYLOAD_BYTES;
+
+type Batch = [[u8; PAYLOAD_BYTES]; MAX_JOBS];
+
+enum Reply {
+    Open(bool),
+    Batch(Vec<[u8; PAYLOAD_BYTES]>),
+}
+
+/// An isolated GPU worker that retains resources between separately supplied
+/// batches. The session holds its queue's admission slot until it is dropped.
+pub struct Session<'a> {
+    child: Child,
+    input: Option<SyncSender<Batch>>,
+    replies: Receiver<io::Result<Reply>>,
+    debug_layer: bool,
+    completed: usize,
+    _admission: MutexGuard<'a, ()>,
+}
+
+impl<'a> Session<'a> {
+    pub(crate) fn start(
+        worker: &Path,
+        shader: &Path,
+        plan: &str,
+        admission: MutexGuard<'a, ()>,
+    ) -> io::Result<Self> {
+        if !cfg!(target_os = "windows") {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "D3D12 requires Windows",
+            ));
+        }
+        let mut child = Command::new(worker.canonicalize()?)
+            .arg(shader.canonicalize()?)
+            .args(["2", plan, "--interactive"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let (input, batches) = mpsc::sync_channel(1);
+        let (results, replies) = mpsc::channel();
+        if let Err(error) = thread::Builder::new()
+            .name("vuma-queue-pipes".into())
+            .spawn(move || {
+                if let Err(error) = exchange(stdin, BufReader::new(stdout), &batches, &results) {
+                    let _ = results.send(Err(error));
+                }
+            })
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        let mut session = Self {
+            child,
+            input: Some(input),
+            replies,
+            debug_layer: false,
+            completed: 0,
+            _admission: admission,
+        };
+        match receive(&session.replies)? {
+            Reply::Open(debug) => session.debug_layer = debug,
+            Reply::Batch(_) => return Err(invalid_reply()),
+        }
+        Ok(session)
+    }
+
+    /// Submit one independent batch and wait for both completion fences.
+    /// A failed exchange invalidates the session and terminates the worker.
+    pub fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
+        if self.completed == MAX_BATCHES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "GPU session is full",
+            ));
+        }
+        let Some(input) = &self.input else {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "GPU session is closed",
+            ));
+        };
+        let response = input
+            .try_send(*batch)
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "GPU worker stopped accepting batches",
+                )
+            })
+            .and_then(|()| receive(&self.replies));
+        let outputs = match response {
+            Ok(Reply::Batch(outputs)) => outputs,
+            result => {
+                self.abort();
+                return Err(result.err().unwrap_or_else(invalid_reply));
+            }
+        };
+        self.completed += 1;
+        Ok(Completed {
+            debug_layer: self.debug_layer,
+            copy_fence: self.completed * MAX_JOBS * 2,
+            compute_fence: self.completed * MAX_JOBS,
+            outputs,
+            timings: None,
+        })
+    }
+
+    /// Close the request stream and verify that the worker exited successfully.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.input.take();
+        if wait_bounded(&mut self.child)?.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other("GPU worker did not exit successfully"))
+        }
+    }
+
+    fn abort(&mut self) {
+        self.input.take();
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+impl Drop for Session<'_> {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+fn receive(replies: &Receiver<io::Result<Reply>>) -> io::Result<Reply> {
+    replies
+        .recv_timeout(WORKER_TIMEOUT)
+        .map_err(|error| match error {
+            RecvTimeoutError::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, "GPU session timed out")
+            }
+            RecvTimeoutError::Disconnected => {
+                io::Error::new(io::ErrorKind::BrokenPipe, "GPU session worker disconnected")
+            }
+        })?
+}
+
+fn exchange(
+    mut input: impl Write,
+    mut output: impl BufRead,
+    batches: &Receiver<Batch>,
+    replies: &mpsc::Sender<io::Result<Reply>>,
+) -> io::Result<()> {
+    let debug = match read_header(&mut output)?.as_slice() {
+        b"VUMA-QUEUE-OPEN/1 1\n" => true,
+        b"VUMA-QUEUE-OPEN/1 0\n" => false,
+        _ => return Err(invalid_reply()),
+    };
+    if replies.send(Ok(Reply::Open(debug))).is_err() {
+        return Ok(());
+    }
+    for (index, batch) in batches.iter().enumerate() {
+        input.write_all(batch.as_flattened())?;
+        let sequence = index + 1;
+        let outputs = read_batch(&mut output, sequence)?;
+        if replies.send(Ok(Reply::Batch(outputs))).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn read_header(mut reader: impl BufRead) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    reader.by_ref().take(128).read_until(b'\n', &mut line)?;
+    Ok(line)
+}
+
+fn read_batch(mut reader: impl BufRead, sequence: usize) -> io::Result<Vec<[u8; PAYLOAD_BYTES]>> {
+    let copy = sequence * MAX_JOBS * 2;
+    let compute = sequence * MAX_JOBS;
+    let header = format!("VUMA-QUEUE-REPLY/1 {sequence} {copy} {compute}\n");
+    if read_header(&mut reader)? != header.as_bytes() {
+        return Err(invalid_reply());
+    }
+    let mut outputs = vec![[0; PAYLOAD_BYTES]; MAX_JOBS];
+    reader.read_exact(outputs.as_flattened_mut())?;
+    Ok(outputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_stale_receipts_and_partial_batches() {
+        let mut frame = b"VUMA-QUEUE-REPLY/1 2 8 4\n".to_vec();
+        frame.extend([8; MAX_JOBS * PAYLOAD_BYTES - 1]);
+        assert!(read_batch(frame.as_slice(), 1).is_err());
+        assert!(read_batch(frame.as_slice(), 2).is_err());
+        frame.push(8);
+        assert_eq!(
+            read_batch(frame.as_slice(), 2).unwrap(),
+            vec![[8; PAYLOAD_BYTES]; MAX_JOBS]
+        );
+    }
+}

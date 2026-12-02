@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a live D3D12 queue session with bounded admission, incremental requests, and verified recovery after a worker exits before publishing its receipt.
+
 - Added a history selector for the 30 most recent reports observed by the live Monitor.
 
 - Added verified two-queue workloads up to 8 MiB per job and recorded 15 calibrated overlap measurements.
