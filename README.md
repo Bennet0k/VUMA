@@ -6,6 +6,12 @@ Virtual Unified Memory Architecture · v0.0.1-alpha · Experimental
 
 VUMA explores how a Windows runtime can preserve selected shared-memory semantics on PCs with discrete GPUs. The first prototype models CPU and GPU buffer access using sparse logical pages, explicit reads and writes, and three coherency policies. A separate Direct3D 12 probe validates the same final byte pattern on hardware.
 
+## Development progress
+
+**Current phase: Phase 2, lazy coherency.** The Reference, Eager, and Lazy models produced the same 4096-byte output in the synthetic buffer workload. Compared with Eager, Lazy reduced simulated readbacks from two to one and readback bytes from 4096 to 3072. Profiling dirty tracking on disjoint writes and adding CPU/GPU epochs are the next Phase 2 tasks. [Roadmap](docs/ROADMAP.md) · [Benchmark results](docs/BENCHMARKING.md)
+
+The standalone D3D12 probe ran on a GTX 1660 and verified all 4096 output bytes after two compute dispatches. A local development run also passed with the D3D12 debug layer enabled. Connecting real GPU transfers and fence completion to the Rust runtime is part of Phase 3.
+
 ## Run on Windows
 
 Use the [development setup](docs/DEVELOPMENT_SETUP.md) for the required tools, main entry points, and repository layout.
@@ -40,4 +46,4 @@ The hardware probe requires an x64 MSVC toolchain, Windows SDK headers with D3D1
 | Monitor | Synthetic workload dashboard with refresh, comparison chart, and counters |
 | GPU | Standalone D3D12 compute probe on one hardware configuration |
 
-See the [memory model](docs/MEMORY_MODEL.md), [benchmark report](docs/BENCHMARKING.md), [roadmap](docs/ROADMAP.md), [known limitations](docs/KNOWN_LIMITATIONS.md), and [development status](docs/DEVELOPMENT_STATUS.md). The project license is pending review. [Development and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).
+See the [memory model](docs/MEMORY_MODEL.md), [known limitations](docs/KNOWN_LIMITATIONS.md), and [development status](docs/DEVELOPMENT_STATUS.md). The project license is pending review. [Development and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).
