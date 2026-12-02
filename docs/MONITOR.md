@@ -43,3 +43,13 @@ The chart shows reported local and non-local memory usage in MiB. The table show
 ```
 
 The chart shows mapping calls and uploads by completed fence. The table shows which buffer and virtual tile each stage accessed. The footer shows virtual, allocated, and verified bytes. A capture from the committed control shows zero mapping calls.
+
+
+## Queue session replay
+
+```powershell
+.\scripts\test-gpu-queues.ps1 -RequireDebugLayer -SessionReport target/queue-session.json
+.\scripts\run-monitor.ps1 -QueueReport target/queue-session.json
+```
+
+The example saves ten batches from the same worker. Select any batch to see its stage intervals and cumulative fences. Each batch uses its own clock calibration. Adapters without copy queue timestamp support still report fences and verified bytes.

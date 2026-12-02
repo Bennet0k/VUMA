@@ -93,7 +93,8 @@ $toolbar.Controls.Add($status)
 
 $script:captures = [Collections.Generic.List[object]]::new()
 $script:updatingHistory = $false
-if ($Follow) {
+$script:sessionImported = $false
+if ($QueueReport) {
     $history = [Windows.Forms.ComboBox]::new()
     $history.Location = [Drawing.Point]::new(0, 40)
     $history.Size = [Drawing.Size]::new(330, 28)
@@ -103,6 +104,7 @@ if ($Follow) {
     $history.ForeColor = $primary
     [void]$history.Items.Add('Follow latest capture')
     $history.SelectedIndex = 0
+    $history.Visible = [bool]$Follow
     $toolbar.Controls.Add($history)
 }
 
@@ -179,19 +181,21 @@ function Read-CaptureText($path) {
     } finally { $stream.Dispose() }
 }
 
-function Read-QueueCapture {
-    $content = Read-CaptureText $QueueReport
-    $report = $content | ConvertFrom-Json
+function Convert-QueueCapture($report, $content, [int]$batch = 0) {
+    $sequence = [Math]::Max(1, $batch)
     if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queues' -or
         $report.correct -isnot [bool] -or !$report.correct -or
-        $report.jobs -notin 1, 2 -or $report.compute_fence -ne $report.jobs -or
-        $report.copy_fence -ne (2 * $report.jobs) -or $report.bytes_verified -ne (4096 * $report.jobs)) {
+        $report.jobs -notin 1, 2 -or $report.compute_fence -ne ($sequence * $report.jobs) -or
+        $report.copy_fence -ne ($sequence * 2 * $report.jobs) -or $report.bytes_verified -ne (4096 * $report.jobs)) {
         throw 'This capture is not a verified VUMA hardware queue report.'
     }
 
     $summary = 'Copy fence {0}  /  Compute fence {1}  /  {2:N0} verified bytes' -f $report.copy_fence, $report.compute_fence, $report.bytes_verified
     $label = 'Capture at {0:HH:mm:ss.fff}' -f (Get-Date)
-    if (($report.capture_index -is [int] -or $report.capture_index -is [long]) -and $report.capture_index -ge 1) {
+    if ($batch -gt 0) {
+        $summary += '  /  Batch {0}' -f $batch
+        $label = 'Batch {0}' -f $batch
+    } elseif (($report.capture_index -is [int] -or $report.capture_index -is [long]) -and $report.capture_index -ge 1) {
         $summary += '  /  Capture {0}' -f $report.capture_index
         $label = 'Capture {0} at {1:HH:mm:ss.fff}' -f $report.capture_index, (Get-Date)
     }
@@ -342,6 +346,25 @@ function Show-SelectedCapture {
     Show-QueueCapture $script:captures[$index]
 }
 
+function Import-QueueSession($report) {
+    if ($report.schema -ne 1 -or $report.correct -isnot [bool] -or !$report.correct -or
+        $report.captures.Count -lt 1 -or $report.captures.Count -gt 32) {
+        throw 'This capture is not a verified VUMA queue session.'
+    }
+    $batch = 0
+    $checked = foreach ($capture in $report.captures) {
+        $batch++
+        Convert-QueueCapture $capture $null $batch
+    }
+    $script:captures.Clear()
+    foreach ($entry in $checked) { $script:captures.Insert(0, $entry) }
+    $script:sessionImported = $true
+    $history.Visible = $true
+    $layout.RowStyles[1].Height = 80
+    Set-HistoryChoices 0 'Latest batch'
+    Show-SelectedCapture
+}
+
 function Add-QueueCapture($capture) {
     if ($script:captures.Count -and $script:captures[0].Content -ceq $capture.Content) {
         Show-SelectedCapture
@@ -350,20 +373,23 @@ function Add-QueueCapture($capture) {
     $selection = $history.SelectedIndex
     $script:captures.Insert(0, $capture)
     if ($script:captures.Count -gt 30) { $script:captures.RemoveAt(30) }
+    $selectedIndex = if ($selection -gt 0) { [Math]::Min($selection + 1, $script:captures.Count) } else { 0 }
+    Set-HistoryChoices $selectedIndex 'Follow latest capture'
+    Show-SelectedCapture
+}
+
+function Set-HistoryChoices($selectedIndex, $latestLabel) {
     $script:updatingHistory = $true
     $history.BeginUpdate()
     try {
         $history.Items.Clear()
-        [void]$history.Items.Add('Follow latest capture')
+        [void]$history.Items.Add($latestLabel)
         foreach ($entry in $script:captures) { [void]$history.Items.Add($entry.Label) }
-        $history.SelectedIndex = if ($selection -gt 0) {
-            [Math]::Min($selection + 1, $script:captures.Count)
-        } else { 0 }
+        $history.SelectedIndex = $selectedIndex
     } finally {
         $history.EndUpdate()
         $script:updatingHistory = $false
     }
-    Show-SelectedCapture
 }
 
 $script:lastCaptureWrite = $null
@@ -380,8 +406,21 @@ function Update-Monitor {
                 return
             }
             $changedAt = [IO.File]::GetLastWriteTimeUtc($QueueReport)
-            $capture = Read-QueueCapture
-            if ($Follow) { Add-QueueCapture $capture } else { Show-QueueCapture $capture }
+            $content = Read-CaptureText $QueueReport
+            $report = $content | ConvertFrom-Json
+            if ($report.mode -eq 'hardware-queue-session') {
+                Import-QueueSession $report
+            } else {
+                $capture = Convert-QueueCapture $report $content
+                if ($script:sessionImported) {
+                    $script:captures.Clear()
+                    $script:sessionImported = $false
+                    $history.Visible = [bool]$Follow
+                    $layout.RowStyles[1].Height = $toolbarHeight
+                    Set-HistoryChoices 0 'Follow latest capture'
+                }
+                if ($Follow) { Add-QueueCapture $capture } else { Show-QueueCapture $capture }
+            }
             $script:lastCaptureWrite = $changedAt
             return
         }
@@ -424,10 +463,12 @@ function Update-Monitor {
 
 $refresh.Add_Click({ Update-Monitor })
 $timer = $null
-if ($Follow) {
+if ($QueueReport) {
     $history.Add_SelectedIndexChanged({
         if (!$script:updatingHistory) { Show-SelectedCapture }
     })
+}
+if ($Follow) {
     $timer = New-Object Windows.Forms.Timer
     $timer.Interval = 400
     $timer.Add_Tick({
@@ -451,7 +492,13 @@ try {
         }
         Update-Monitor
         Update-Monitor
-        if ($Follow) {
+        if ($script:sessionImported) {
+            $count = $script:captures.Count
+            $history.SelectedIndex = $count
+            if (!$footer.Text.EndsWith('Batch 1')) { throw 'Failed to replay the first batch.' }
+            $history.SelectedIndex = 0
+            if (!$footer.Text.EndsWith("Batch $count")) { throw 'Failed to replay the newest batch.' }
+        } elseif ($Follow) {
             $saved = $script:captures[0]
             $history.SelectedIndex = 1
             $fixture = [pscustomobject]@{

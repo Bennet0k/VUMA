@@ -152,8 +152,23 @@ impl Queue {
 
     /// Open a session for separately submitted batches using the same native resources.
     pub fn try_open(&self, worker: &Path, shader: &Path) -> io::Result<Session<'_>> {
+        self.open(worker, shader, false)
+    }
+
+    /// Open a session that captures calibrated per-batch queue timings when supported.
+    pub fn try_open_timed(&self, worker: &Path, shader: &Path) -> io::Result<Session<'_>> {
+        self.open(worker, shader, true)
+    }
+
+    fn open(&self, worker: &Path, shader: &Path, capture_timing: bool) -> io::Result<Session<'_>> {
         let admission = self.admit()?;
-        Session::start(worker, shader, &workload_plan(MAX_JOBS)?, admission)
+        Session::start(
+            worker,
+            shader,
+            &workload_plan(MAX_JOBS)?,
+            capture_timing,
+            admission,
+        )
     }
 
     fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {
@@ -289,7 +304,7 @@ fn decode_receipt(reply: &[u8], jobs: usize, payload_bytes: usize) -> io::Result
     })
 }
 
-fn decode_timings(bytes: &[u8], jobs: usize) -> Option<Option<Vec<JobTiming>>> {
+pub(crate) fn decode_timings(bytes: &[u8], jobs: usize) -> Option<Option<Vec<JobTiming>>> {
     if bytes == b"unavailable" {
         return Some(None);
     }

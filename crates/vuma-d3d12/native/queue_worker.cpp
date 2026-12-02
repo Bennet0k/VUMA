@@ -26,6 +26,10 @@ struct Trace {
     ComPtr<ID3D12Resource> readback;
     Clock clock;
 
+    void calibrate(ID3D12CommandQueue* queue) {
+        check(queue->GetClockCalibration(&clock.gpu, &clock.cpu), "GetClockCalibration");
+    }
+
     void start(ID3D12GraphicsCommandList* list, UINT pair) const {
         if (heap) list->EndQuery(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * pair);
     }
@@ -54,7 +58,7 @@ struct Trace {
 static Trace trace(ID3D12Device* device, ID3D12CommandQueue* queue, D3D12_QUERY_HEAP_TYPE type, UINT pairs) {
     Trace result{};
     check(queue->GetTimestampFrequency(&result.clock.frequency), "GetTimestampFrequency");
-    check(queue->GetClockCalibration(&result.clock.gpu, &result.clock.cpu), "GetClockCalibration");
+    result.calibrate(queue);
     if (!result.clock.frequency) throw std::runtime_error("Queue timestamp frequency is zero");
     const D3D12_QUERY_HEAP_DESC desc{type, 2 * pairs, 0};
     check(device->CreateQueryHeap(&desc, IID_PPV_ARGS(&result.heap)), "Create timestamp heap");
@@ -73,6 +77,21 @@ static void report(const Trace& trace, UINT pair, UINT64 origin, double cpu_freq
     const double nanos = 1.0e9 / double(trace.clock.frequency);
     std::printf(" %.0f %.0f", base + difference(ticks.begin, trace.clock.gpu) * nanos,
                 base + difference(ticks.end, trace.clock.gpu) * nanos);
+}
+
+static void print_trace(const Trace& copy, const Trace& compute, UINT count, double cpu_frequency) {
+    if (!copy.heap) {
+        std::printf("unavailable\n");
+        return;
+    }
+    std::printf("timed");
+    const auto origin = copy.clock.cpu;
+    for (UINT i = 0; i < count; ++i) {
+        report(copy, i, origin, cpu_frequency);
+        report(compute, i, origin, cpu_frequency);
+        report(copy, count + i, origin, cpu_frequency);
+    }
+    std::putchar('\n');
 }
 
 struct Commands {
@@ -195,7 +214,7 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
 }
 
 static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds, UINT blocks,
-                std::vector<unsigned char>& input, bool interactive,
+                std::vector<unsigned char>& input, bool interactive, bool capture_timing,
                 const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
@@ -207,7 +226,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copied)), "Create copy fence");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&computed)), "Create compute fence");
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 caps{};
-    const bool timestamps = !interactive && rounds == 1 && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
+    const bool timestamps = (capture_timing || (!interactive && rounds == 1)) && SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &caps, sizeof(caps))) &&
                             caps.CopyQueueTimestampQueriesSupported;
     Trace copy_trace, compute_trace;
     LARGE_INTEGER cpu_frequency{};
@@ -239,6 +258,10 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
             if (received == 0 && std::feof(stdin) && !std::ferror(stdin)) return;
             if (received != input.size() || std::ferror(stdin))
                 throw std::runtime_error("Incomplete interactive batch");
+            if (timestamps) {
+                copy_trace.calibrate(copy.Get());
+                compute_trace.calibrate(compute.Get());
+            }
         }
         for (unsigned i = 0; i < count; ++i)
             record(work[i], program, input.data() + offset + i * bytes, blocks, copy_trace, compute_trace, i, count, round != 0);
@@ -277,8 +300,10 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
 #ifdef VUMA_TEST_UNSIGNALED_FENCE
             if (round == 1) abort_submission("Test worker exits before publishing its second receipt");
 #endif
-            if (std::printf("VUMA-QUEUE-REPLY/1 %u %llu %llu\n", round + 1, copy_completed, compute_completed) < 0 ||
-                std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) != 0)
+            if (std::printf("VUMA-QUEUE-REPLY/1 %u %llu %llu\n", round + 1, copy_completed, compute_completed) < 0)
+                throw std::runtime_error("Cannot report interactive completion");
+            if (capture_timing) print_trace(copy_trace, compute_trace, count, double(cpu_frequency.QuadPart));
+            if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() || std::fflush(stdout) != 0)
                 throw std::runtime_error("Cannot publish interactive completion");
         }
     }
@@ -293,19 +318,9 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         std::printf("VUMA-SESSION/1\n%u %u %llu %llu %u\n", rounds, count, copy_completed, compute_completed,
                     unsigned(hardware.debug_layer));
     } else {
-    std::printf("VUMA-QUEUES/2\n%u %llu %llu %u\n", count, copy_completed, compute_completed, unsigned(hardware.debug_layer));
-    if (timestamps) {
-        std::printf("timed");
-        const auto origin = copy_trace.clock.cpu;
-        for (unsigned i = 0; i < count; ++i) {
-            report(copy_trace, i, origin, double(cpu_frequency.QuadPart));
-            report(compute_trace, i, origin, double(cpu_frequency.QuadPart));
-            report(copy_trace, count + i, origin, double(cpu_frequency.QuadPart));
-        }
-        std::putchar('\n');
-    } else {
-        std::printf("unavailable\n");
-    }
+        std::printf("VUMA-QUEUES/2\n%u %llu %llu %u\n", count, copy_completed, compute_completed,
+                    unsigned(hardware.debug_layer));
+        print_trace(copy_trace, compute_trace, count, double(cpu_frequency.QuadPart));
     }
     if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() ||
         std::fflush(stdout) != 0) throw std::runtime_error("Cannot write queue result");
@@ -321,7 +336,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto schedule = parse_schedule(argv[3], count);
         unsigned rounds = 1;
         UINT blocks = 1;
-        const bool interactive = argc == 5 && std::wstring_view(argv[4]) == L"--interactive";
+        const bool capture_timing = argc == 5 && std::wstring_view(argv[4]) == L"--interactive-timed";
+        const bool interactive = capture_timing || (argc == 5 && std::wstring_view(argv[4]) == L"--interactive");
         if (interactive) {
             if (count != Capacity) throw std::runtime_error("Interactive sessions require two jobs per batch");
             rounds = MaxRounds;
@@ -346,7 +362,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!interactive && (std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
             std::fgetc(stdin) != EOF || std::ferror(stdin)))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, rounds, blocks, input, interactive, schedule);
+        run(argv[1], count, rounds, blocks, input, interactive, capture_timing, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -286,8 +286,15 @@ pub fn run_queues(worker: &Path, shader: &Path, json: bool) -> Result<(), Box<dy
 
 fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
     use std::io::Write;
-    let output = io::stdout();
-    let mut out = output.lock();
+    let mut out = io::stdout().lock();
+    write_queue_report(&mut out, completed)?;
+    writeln!(out)
+}
+
+fn write_queue_report(
+    mut out: impl io::Write,
+    completed: &vuma_d3d12::queues::Completed,
+) -> io::Result<()> {
     write!(
         out,
         r#"{{"schema":1,"mode":"hardware-queues","correct":true,"debug_layer":{},"copy_fence":{},"compute_fence":{},"jobs":{},"bytes_verified":{},"timings":"#,
@@ -321,7 +328,7 @@ fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
     } else {
         write!(out, "null")?;
     }
-    writeln!(out, "}}")
+    write!(out, "}}")
 }
 
 pub fn run_queue_wide(worker: &Path, shader: &Path, blocks: usize) -> Result<(), Box<dyn Error>> {
@@ -452,14 +459,27 @@ pub fn run_residency_session(worker: &Path, json: bool) -> Result<(), Box<dyn Er
     Ok(())
 }
 
-pub fn run_queue_live(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+pub fn run_queue_live(
+    worker: &Path,
+    shader: &Path,
+    batches: usize,
+    json: bool,
+) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::queues::{Queue, MAX_BATCHES};
     const LEN: usize = workload::PAYLOAD_BYTES;
-    let queue = vuma_d3d12::queues::Queue::default();
-    let mut session = queue.try_open(worker, shader)?;
+    if !(1..=MAX_BATCHES).contains(&batches) {
+        return Err("expected 1 to 32 captures".into());
+    }
+    let queue = Queue::default();
+    let mut session = if json {
+        queue.try_open_timed(worker, shader)?
+    } else {
+        queue.try_open(worker, shader)?
+    };
     let mut batch: [[u8; LEN]; 2] =
         [13, 23].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
-    let mut last = None;
-    for _ in 0..3 {
+    let mut receipts = Vec::with_capacity(batches);
+    for _ in 0..batches {
         let receipt = session.submit(&batch)?;
         for (input, output) in batch.iter().zip(&receipt.outputs) {
             if workload::run_with_input(Backend::Reference, input)?.output != *output {
@@ -468,12 +488,28 @@ pub fn run_queue_live(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>
         }
         // Supply the next batch only after checking the previous GPU results.
         batch.copy_from_slice(&receipt.outputs);
-        last = Some(receipt);
+        receipts.push(receipt);
     }
     session.finish()?;
-    let receipt = last.expect("three batches completed");
-    println!("PASS | independent_batches=3 | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
-        receipt.copy_fence, receipt.compute_fence, 6 * LEN,
+    if json {
+        use std::io::Write;
+        let mut out = io::stdout().lock();
+        write!(
+            out,
+            r#"{{"schema":1,"mode":"hardware-queue-session","correct":true,"captures":["#
+        )?;
+        for (index, receipt) in receipts.iter().enumerate() {
+            if index != 0 {
+                write!(out, ",")?;
+            }
+            write_queue_report(&mut out, receipt)?;
+        }
+        writeln!(out, "]}}")?;
+        return Ok(());
+    }
+    let receipt = receipts.last().expect("at least one batch completed");
+    println!("PASS | independent_batches={batches} | copy_fence={} | compute_fence={} | bytes_verified={} | debug_layer={}",
+        receipt.copy_fence, receipt.compute_fence, 2 * batches * LEN,
         if receipt.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }

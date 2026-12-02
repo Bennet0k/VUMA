@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added per-batch GPU timestamps and playback for imported queue sessions.
+
 - Moved repeated residency decisions into Rust, using fresh budget snapshots from the live D3D12 worker.
 
 - Verified native C ABI recovery after an unsignaled GPU fence and added portable ABI tests for input validation and CPU output.

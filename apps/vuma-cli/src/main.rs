@@ -66,7 +66,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?)?
         }
         [cmd, worker, shader] if cmd == "gpu-queue-live" => {
-            hardware::run_queue_live(worker.as_ref(), shader.as_ref())?
+            hardware::run_queue_live(worker.as_ref(), shader.as_ref(), 3, false)?
+        }
+        [cmd, worker, shader, batches, flag] if cmd == "gpu-queue-live" && flag == "--json" => {
+            hardware::run_queue_live(worker.as_ref(), shader.as_ref(), batches.parse()?, true)?
         }
         [cmd, worker, shader] if cmd == "gpu-queue-session" => {
             hardware::run_queue_session(worker.as_ref(), shader.as_ref(), 2)?
@@ -76,7 +79,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

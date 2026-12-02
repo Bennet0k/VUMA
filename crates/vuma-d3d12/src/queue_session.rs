@@ -2,7 +2,7 @@
 
 use crate::{
     invalid_reply,
-    queues::{workload_plan, Completed, MAX_BATCHES, MAX_JOBS},
+    queues::{decode_timings, workload_plan, Completed, JobTiming, MAX_BATCHES, MAX_JOBS},
     wait_bounded, WORKER_TIMEOUT,
 };
 use std::{
@@ -21,7 +21,12 @@ type Batch = [[u8; PAYLOAD_BYTES]; MAX_JOBS];
 
 enum Reply {
     Open(bool),
-    Batch(Vec<[u8; PAYLOAD_BYTES]>),
+    Batch(BatchReply),
+}
+
+struct BatchReply {
+    outputs: Vec<[u8; PAYLOAD_BYTES]>,
+    timings: Option<Vec<JobTiming>>,
 }
 
 /// An isolated GPU worker that retains resources between separately supplied
@@ -36,10 +41,11 @@ impl<'a> Session<'a> {
         worker: &Path,
         shader: &Path,
         plan: &str,
+        capture_timing: bool,
         admission: MutexGuard<'a, ()>,
     ) -> io::Result<Self> {
         Ok(Self {
-            worker: Connection::start(worker, shader, plan)?,
+            worker: Connection::start(worker, shader, plan, capture_timing)?,
             _admission: admission,
         })
     }
@@ -103,7 +109,7 @@ impl SessionPool {
                 .checked_add(1)
                 .ok_or_else(|| io::Error::other("GPU worker generation counter exhausted"))?;
             let plan = workload_plan(MAX_JOBS)?;
-            slot.connection = Some(Connection::start(&self.worker, &self.shader, &plan)?);
+            slot.connection = Some(Connection::start(&self.worker, &self.shader, &plan, false)?);
             slot.generation = generation;
         }
         Ok(Lease { slot })
@@ -151,7 +157,7 @@ struct Connection {
 }
 
 impl Connection {
-    fn start(worker: &Path, shader: &Path, plan: &str) -> io::Result<Self> {
+    fn start(worker: &Path, shader: &Path, plan: &str, capture_timing: bool) -> io::Result<Self> {
         if !cfg!(target_os = "windows") {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -160,7 +166,15 @@ impl Connection {
         }
         let mut child = Command::new(worker.canonicalize()?)
             .arg(shader.canonicalize()?)
-            .args(["2", plan, "--interactive"])
+            .args([
+                "2",
+                plan,
+                if capture_timing {
+                    "--interactive-timed"
+                } else {
+                    "--interactive"
+                },
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -172,7 +186,13 @@ impl Connection {
         if let Err(error) = thread::Builder::new()
             .name("vuma-queue-pipes".into())
             .spawn(move || {
-                if let Err(error) = exchange(stdin, BufReader::new(stdout), &batches, &results) {
+                if let Err(error) = exchange(
+                    stdin,
+                    BufReader::new(stdout),
+                    &batches,
+                    &results,
+                    capture_timing,
+                ) {
                     let _ = results.send(Err(error));
                 }
             })
@@ -218,8 +238,8 @@ impl Connection {
                 )
             })
             .and_then(|()| receive(&self.replies));
-        let outputs = match response {
-            Ok(Reply::Batch(outputs)) => outputs,
+        let BatchReply { outputs, timings } = match response {
+            Ok(Reply::Batch(reply)) => reply,
             result => {
                 self.abort();
                 return Err(result.err().unwrap_or_else(invalid_reply));
@@ -231,7 +251,7 @@ impl Connection {
             copy_fence: self.completed * MAX_JOBS * 2,
             compute_fence: self.completed * MAX_JOBS,
             outputs,
-            timings: None,
+            timings,
         })
     }
 
@@ -277,6 +297,7 @@ fn exchange(
     mut output: impl BufRead,
     batches: &Receiver<Batch>,
     replies: &mpsc::Sender<io::Result<Reply>>,
+    capture_timing: bool,
 ) -> io::Result<()> {
     let debug = match read_header(&mut output)?.as_slice() {
         b"VUMA-QUEUE-OPEN/1 1\n" => true,
@@ -289,8 +310,8 @@ fn exchange(
     for (index, batch) in batches.iter().enumerate() {
         input.write_all(batch.as_flattened())?;
         let sequence = index + 1;
-        let outputs = read_batch(&mut output, sequence)?;
-        if replies.send(Ok(Reply::Batch(outputs))).is_err() {
+        let reply = read_batch(&mut output, sequence, capture_timing)?;
+        if replies.send(Ok(Reply::Batch(reply))).is_err() {
             break;
         }
     }
@@ -299,20 +320,31 @@ fn exchange(
 
 fn read_header(mut reader: impl BufRead) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
-    reader.by_ref().take(128).read_until(b'\n', &mut line)?;
+    reader.by_ref().take(512).read_until(b'\n', &mut line)?;
     Ok(line)
 }
 
-fn read_batch(mut reader: impl BufRead, sequence: usize) -> io::Result<Vec<[u8; PAYLOAD_BYTES]>> {
+fn read_batch(
+    mut reader: impl BufRead,
+    sequence: usize,
+    capture_timing: bool,
+) -> io::Result<BatchReply> {
     let copy = sequence * MAX_JOBS * 2;
     let compute = sequence * MAX_JOBS;
     let header = format!("VUMA-QUEUE-REPLY/1 {sequence} {copy} {compute}\n");
     if read_header(&mut reader)? != header.as_bytes() {
         return Err(invalid_reply());
     }
+    let timings = if capture_timing {
+        let line = read_header(&mut reader)?;
+        let text = line.strip_suffix(b"\n").ok_or_else(invalid_reply)?;
+        decode_timings(text, MAX_JOBS).ok_or_else(invalid_reply)?
+    } else {
+        None
+    };
     let mut outputs = vec![[0; PAYLOAD_BYTES]; MAX_JOBS];
     reader.read_exact(outputs.as_flattened_mut())?;
-    Ok(outputs)
+    Ok(BatchReply { outputs, timings })
 }
 
 #[cfg(test)]
@@ -320,14 +352,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timed_batches_allow_unavailable_timestamps_but_require_the_timing_line() {
+        let header = b"VUMA-QUEUE-REPLY/1 1 4 2\n";
+        let mut frame = header.to_vec();
+        frame.extend([0; MAX_JOBS * PAYLOAD_BYTES]);
+        assert!(read_batch(frame.as_slice(), 1, true).is_err());
+        let index = header.len();
+        frame.splice(index..index, b"unavailable\n".iter().copied());
+        assert!(read_batch(frame.as_slice(), 1, true)
+            .unwrap()
+            .timings
+            .is_none());
+    }
+
+    #[test]
     fn rejects_stale_receipts_and_partial_batches() {
         let mut frame = b"VUMA-QUEUE-REPLY/1 2 8 4\n".to_vec();
         frame.extend([8; MAX_JOBS * PAYLOAD_BYTES - 1]);
-        assert!(read_batch(frame.as_slice(), 1).is_err());
-        assert!(read_batch(frame.as_slice(), 2).is_err());
+        assert!(read_batch(frame.as_slice(), 1, false).is_err());
+        assert!(read_batch(frame.as_slice(), 2, false).is_err());
         frame.push(8);
         assert_eq!(
-            read_batch(frame.as_slice(), 2).unwrap(),
+            read_batch(frame.as_slice(), 2, false).unwrap().outputs,
             vec![[8; PAYLOAD_BYTES]; MAX_JOBS]
         );
     }

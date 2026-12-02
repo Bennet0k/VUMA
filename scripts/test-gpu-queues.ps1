@@ -6,6 +6,7 @@ param(
     [string]$ReportPath,
     [string]$OverlapReport,
     [string]$PoolReport,
+    [string]$SessionReport,
     [ValidateRange(1, 120)][int]$Captures = 1,
     [ValidateRange(250, 60000)][int]$IntervalMilliseconds = 1000
 )
@@ -18,6 +19,7 @@ $shader = Join-Path $out 'buffer_write.dxil'
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
 if ($OverlapReport) { $OverlapReport = [IO.Path]::GetFullPath($OverlapReport) }
 if ($PoolReport) { $PoolReport = [IO.Path]::GetFullPath($PoolReport) }
+if ($SessionReport) { $SessionReport = [IO.Path]::GetFullPath($SessionReport) }
 if ($Captures -gt 1 -and !$ReportPath) { throw 'Multiple captures require a report path.' }
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $worker
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
@@ -74,6 +76,22 @@ try {
                 [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process')
             }
         }
+    }
+    if ($SessionReport) {
+        $json = cargo run --quiet --locked -p vuma-cli -- gpu-queue-live $worker $shader 10 --json
+        if ($LASTEXITCODE -ne 0) { throw 'Queue session capture failed.' }
+        $report = $json | ConvertFrom-Json
+        if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queue-session' -or
+            !$report.correct -or $report.captures.Count -ne 10) { throw 'Invalid session capture.' }
+        for ($index = 0; $index -lt $report.captures.Count; $index++) {
+            $capture = $report.captures[$index]
+            if (!$capture.correct -or $capture.jobs -ne 2 -or $capture.bytes_verified -ne 8192 -or
+                $capture.copy_fence -ne (4 * ($index + 1)) -or $capture.compute_fence -ne (2 * ($index + 1)) -or
+                ($RequireDebugLayer -and !$capture.debug_layer)) {
+                throw 'Session batch was not verified.'
+            }
+        }
+        [IO.File]::WriteAllText($SessionReport, ($json -join "`n"))
     }
     if ($PoolReport) {
         $csv = cargo run --quiet --locked --release -p vuma-cli -- gpu-benchmark-queue-pool $worker $shader 20
