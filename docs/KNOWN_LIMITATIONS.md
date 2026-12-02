@@ -6,5 +6,6 @@
 - Buffer resources currently use the allocation handle directly. Dedicated resource generations, layouts, and lifetimes are pending.
 - Physical backing counts are logical byte-array sizes. Process memory, residency, and VRAM need separate instrumentation.
 - The Rust hardware path and standalone GPU probe use committed buffers, one direct queue, legacy barriers, and a final fence. They passed validation on one adapter with the D3D12 debug layer enabled. Their recording implementation is shared. The independent probe supplies its own input and output checks.
+- A separate reserved-buffer experiment verifies one mapped tile and two sequential virtual offsets. A shared tile pool and sparse mappings in the Rust runtime remain open.
 - The Monitor supports the local synthetic dashboard. Live runtime sessions, playback, and GPU timing are pending.
 - External runtime adapters remain unimplemented.

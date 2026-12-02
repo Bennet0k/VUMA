@@ -16,19 +16,25 @@ Build-VumaGpuProgram -Source $source -Output $timeoutWorker -UnsignaledFenceTest
 
 Push-Location $root
 try {
-    cargo build --quiet --locked -p vuma-cli
-    if ($LASTEXITCODE -ne 0) { throw 'Rust CLI build failed.' }
-
-    # Capture streams separately so an expected stderr line does not become a PowerShell error.
-    # Run through Cargo so this script also supports a customized Cargo target directory.
-    $timeoutStdout = Join-Path $out 'timeout.stdout.txt'
-    $timeoutStderr = Join-Path $out 'timeout.stderr.txt'
-    $process = Start-Process cargo -ArgumentList @('run', '--quiet', '--locked', '-p', 'vuma-cli', '--', 'gpu-workload', ('"{0}"' -f $timeoutWorker), ('"{0}"' -f $shader)) -RedirectStandardOutput $timeoutStdout -RedirectStandardError $timeoutStderr -WindowStyle Hidden -PassThru -Wait
-    if ($process.ExitCode -eq 0 -or (Get-Item $timeoutStdout).Length -ne 0 -or
-        (Get-Content $timeoutStderr -Raw) -notmatch 'D3D12 fence timed out; terminating isolated worker') {
-        throw 'Expected an unsignaled-fence failure without completed output.'
+    $artifacts = @{
+        'VUMA_D3D12_TEST_TIMEOUT_WORKER' = $timeoutWorker
+        'VUMA_D3D12_TEST_WORKER' = $worker
+        'VUMA_D3D12_TEST_SHADER' = $shader
     }
-    Write-Output 'PASS | unsignaled hardware fence rejected without completed output'
+    $previous = @{}
+    try {
+        foreach ($name in $artifacts.Keys) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $artifacts[$name], 'Process')
+        }
+        cargo test --quiet --locked -p vuma-d3d12 --test hardware -- --ignored
+        if ($LASTEXITCODE -ne 0) { throw 'Hardware timeout and retry test failed.' }
+    } finally {
+        foreach ($name in $previous.Keys) {
+            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+        }
+    }
+    Write-Output 'PASS | unsignaled hardware fence preserved page and epochs before a verified retry'
 
     $report = cargo run --quiet --locked -p vuma-cli -- gpu-workload $worker $shader
     if ($LASTEXITCODE -ne 0) { throw 'Rust hardware workload failed.' }

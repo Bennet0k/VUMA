@@ -35,20 +35,26 @@ struct Handle {
     ~Handle() { if (value) CloseHandle(value); }
 };
 
-static ComPtr<ID3D12Resource> buffer(ID3D12Device* device, D3D12_HEAP_TYPE type,
-                                    D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
-    D3D12_HEAP_PROPERTIES heap{};
-    heap.Type = type;
-    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+static D3D12_RESOURCE_DESC buffer_desc(UINT64 width, D3D12_RESOURCE_FLAGS flags) {
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    desc.Width = Payload;
+    desc.Width = width;
     desc.Height = 1;
     desc.DepthOrArraySize = 1;
     desc.MipLevels = 1;
     desc.SampleDesc.Count = 1;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     desc.Flags = flags;
+    return desc;
+}
+
+static ComPtr<ID3D12Resource> buffer(ID3D12Device* device, D3D12_HEAP_TYPE type,
+                                    D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags,
+                                    UINT64 width = Payload) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    const auto desc = buffer_desc(width, flags);
     ComPtr<ID3D12Resource> result;
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
                                            IID_PPV_ARGS(&result)), "CreateCommittedResource");
@@ -107,11 +113,13 @@ struct ComputeResult {
     std::abort();
 }
 
-static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
-    std::ifstream shader_file(shader_path, std::ios::binary);
-    std::vector<char> shader{std::istreambuf_iterator<char>(shader_file), {}};
-    if (shader.empty()) throw std::runtime_error("Cannot read compiled shader");
+struct Hardware {
+    ComPtr<ID3D12Device> device;
+    DXGI_ADAPTER_DESC1 adapter;
+    bool debug_layer;
+};
 
+static Hardware select_hardware() {
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
         debug->EnableDebugLayer();
@@ -135,7 +143,16 @@ static ComputeResult run_compute(const std::filesystem::path& shader_path, const
         }
     }
     if (!device) throw std::runtime_error("No hardware D3D12 adapter found");
+    return {device, selected, debug != nullptr};
+}
 
+[[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
+    std::ifstream shader_file(shader_path, std::ios::binary);
+    std::vector<char> shader{std::istreambuf_iterator<char>(shader_file), {}};
+    if (shader.empty()) throw std::runtime_error("Cannot read compiled shader");
+
+    const auto hardware = select_hardware();
+    const auto& device = hardware.device;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)), "OPTIONS");
     D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
@@ -144,8 +161,8 @@ static ComputeResult run_compute(const std::filesystem::path& shader_path, const
     const HRESULT upload_cap = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16));
 
     ComputeResult result{};
-    result.adapter = selected;
-    result.debug_layer = debug != nullptr;
+    result.adapter = hardware.adapter;
+    result.debug_layer = hardware.debug_layer;
     result.tiled_resources = options.TiledResourcesTier;
     result.uma = architecture.UMA != FALSE;
     result.coherent_uma = architecture.CacheCoherentUMA != FALSE;
@@ -238,7 +255,7 @@ static ComputeResult run_compute(const std::filesystem::path& shader_path, const
     check(readback->Map(0, &payload, &mapped), "Map readback");
     std::memcpy(result.output.data(), mapped, result.output.size());
     readback->Unmap(0, &empty);
-    if (debug) validate_debug_messages(device.Get());
+    if (hardware.debug_layer) validate_debug_messages(device.Get());
     result.completed_fence = completed;
     return result;
 #endif

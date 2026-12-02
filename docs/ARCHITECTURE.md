@@ -1,6 +1,6 @@
 # Architecture
 
-The Cargo workspace contains the runtime library, CLI, and benchmark. Windows Forms consumes CLI JSON locally. The MSVC/DXC probe exercises hardware independently of the Rust model.
+The Cargo workspace contains the runtime library, D3D12 transport, CLI, and benchmark. Windows Forms consumes CLI JSON locally. The MSVC/DXC probe exercises hardware independently of the Rust model, and the sparse probe validates tile reuse in a separate executable.
 
 ```mermaid
 flowchart LR

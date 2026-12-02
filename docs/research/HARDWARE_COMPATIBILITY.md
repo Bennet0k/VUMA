@@ -14,6 +14,7 @@
 | Compute test | 4096 correct bytes, two dispatches, one 4096-byte upload, one 4096-byte final readback |
 | Debug layer | Enabled through Windows Graphics Tools. The final probe passed with zero warnings or errors. |
 | Rust-driven hardware workload | Fence 1 confirmed, 4,096 correct bytes, host epoch 1 → 2 after readback. The standalone and Rust-driven paths both passed with validation. |
-| Unsignaled fence check | A separate test worker queued real GPU work without signaling its fence. It terminated on timeout, and Rust produced no completion output. |
+| Unsignaled fence check | A test worker queued actual GPU work without signaling its fence. After its timeout the Rust page, epochs, and modeled counters were unchanged. A new worker passed the retry. |
+| Sparse probe | Reserved 262,144 bytes, allocated one 65,536-byte heap, and reused one physical tile across two virtual offsets after waiting for fence 1. Three mapping calls, final fence 2, and 8,192 correct bytes with the debug layer enabled. The committed-buffer control also passed. |
 
-The tiled-resources value comes from the device capability query. Reserved resources, tile mappings, and platform-specific fallbacks require separate tests. AMD, Intel Arc, integrated UMA, and Windows 10 are unvalidated targets.
+The tiled-resources value comes from the device capability query. The sparse test accesses only mapped ranges and measures heap allocation size, not actual VRAM residency. The fallback's committed path was tested explicitly. The automatic unsupported-tier branch and AMD, Intel Arc, integrated UMA, and Windows 10 remain unverified on hardware.

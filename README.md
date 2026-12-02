@@ -49,6 +49,12 @@ The script builds the D3D12 worker and shader, checks that a timed-out submissio
 .\scripts\test-gpu.ps1
 ```
 
+The standalone sparse probe compares a committed buffer with a reserved buffer that reuses one backing tile after a fence.
+
+```powershell
+.\scripts\test-gpu-sparse.ps1 -RequireDebugLayer -RequireSparse
+```
+
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License

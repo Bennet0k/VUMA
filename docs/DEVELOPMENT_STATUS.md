@@ -15,7 +15,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Windows Forms Monitor | TESTED | Two workload refreshes, table and chart checks, visual PNG inspection |
 | Standalone D3D12 compute probe | HARDWARE_VALIDATED | GTX 1660, 4096 validated output bytes |
 | D3D12 runtime attachment | HARDWARE_VALIDATED | GTX 1660, debug layer enabled, fence 1, 4,096 correct bytes, host epoch 1 → 2 |
-| Unconfirmed D3D12 completion | TESTED | Hardware test worker submitted with an unsignaled fence and exited with no completion frame. Rust separately tested that failed backend work preserves page data and epochs. |
+| Unconfirmed D3D12 completion | HARDWARE_VALIDATED | An unsignaled fence on the GTX 1660 preserved the page and epochs in the Rust runtime. A new worker completed a retry on the same host page. |
+| Standalone sparse D3D12 probe | HARDWARE_VALIDATED | GTX 1660, 262,144-byte reserved buffer backed by one 65,536-byte heap tile, three mapping calls, and 8,192 checked bytes |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
 
@@ -28,10 +29,11 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 - `scripts/run-monitor.ps1 -SmokeTest -Screenshot target/monitor.png` verified chart data, table values, and repeat refresh.
 - `scripts/benchmark.ps1 -Raw` produced 200 observations per backend after 20 warm-ups per backend.
 - `scripts/test-gpu.ps1` built HLSL with DXC and the probe with MSVC, then validated GPU results. With Windows Graphics Tools installed, the first debug-layer run flagged the DEFAULT buffer's initial state. The probe now starts that buffer in COMMON, explicitly transitions it to COPY_DEST, and passes debug-layer validation.
-- `scripts/test-gpu-runtime.ps1 -RequireDebugLayer` checked an intentionally unsignaled command-queue fence, then verified the successful Rust-driven workload with one 4,096-byte hardware upload and one 4,096-byte hardware readback.
+- `scripts/test-gpu-runtime.ps1 -RequireDebugLayer` ran an opt-in hardware integration test. The forced timeout left bytes, epochs, and simulated counters unchanged. A retry through a new worker succeeded on the same runtime page. The script also verified the CLI path with one 4,096-byte hardware upload and one 4,096-byte hardware readback.
+- `scripts/test-gpu-sparse.ps1 -RequireDebugLayer -RequireSparse` verified two transfers with a committed buffer and then with a reserved buffer. Physical tile 0 was first mapped at virtual tile 1, then unmapped and safely reused at virtual tile 3 after fence 1. Both readbacks matched, and fence 2 completed with no debug warnings or errors.
 
 During development, Clippy flagged alignment syntax and a deprecated atomic method. Both were corrected. The Monitor smoke test initially hit an ambiguous Windows Forms font constructor. Explicit argument types fixed the failure. The captured dashboard was inspected after forcing visible layout for screenshot capture.
 
 ## Boundaries and next checkpoint
 
-Reserved resources, additional hardware vendors, and live adapters remain unvalidated. Next, exercise a reserved buffer with a partial tile mapping and prove safe tile reuse. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+The main Rust path still uses committed resources. Phase 4 continues with integration and resource lifetimes across multiple allocations. Additional hardware vendors and live adapters remain unvalidated. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
