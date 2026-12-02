@@ -136,6 +136,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Recover a shared allocation charge after a client error when the GPU confirms retirement.
 - [x] Expose fenced VUMA-owned allocations to native clients and verify admission and retirement from a separately built C++ client.
 - [x] Run an existing external compute workload with its shader-writable memory allocated and retired by VUMA, and compare with its original allocator.
+- [x] Allocate and retire all three shader-bound buffers in an existing external compute workload under one VUMA pool cap.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

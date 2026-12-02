@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Included shader-writable buffers in aggregate shared-allocation accounting and verified three such buffers in one external compute workload.
+
 - Added same-adapter shared buffers for shader writes and verified one in an external runtime's existing compute workload.
 
 - Exposed fenced VUMA-owned shared allocations through an optional native DLL entry point.

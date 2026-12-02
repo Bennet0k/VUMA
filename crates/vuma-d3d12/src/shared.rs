@@ -178,6 +178,30 @@ impl SharedAllocationPool {
         initial: &[u8],
         use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
     ) -> io::Result<T> {
+        self.with_buffer_kind(worker, names, allocation_cap, initial, false, use_buffer)
+    }
+
+    /// Allocate shared shader-writable memory under the same aggregate cap.
+    pub fn with_uav_buffer<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 3],
+        allocation_cap: u64,
+        initial: &[u8],
+        use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
+        self.with_buffer_kind(worker, names, allocation_cap, initial, true, use_buffer)
+    }
+
+    fn with_buffer_kind<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 3],
+        allocation_cap: u64,
+        initial: &[u8],
+        unordered_access: bool,
+        use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
         self.reserve(allocation_cap)?;
         let mut charged = allocation_cap;
         let mut published = false;
@@ -188,7 +212,7 @@ impl SharedAllocationPool {
             producer,
             AllocationOptions {
                 consumer_fence: Some(consumer),
-                unordered_access: false,
+                unordered_access,
             },
             allocation_cap,
             initial,
@@ -1589,7 +1613,7 @@ mod tests {
         let pool = SharedAllocationPool::new(131072);
         pool.with_buffer(worker, first_names, 65536, &initial, |a| {
             assert_eq!(pool.used_bytes(), 65536);
-            pool.with_buffer(worker, second_names, 65536, &initial, |b| {
+            pool.with_uav_buffer(worker, second_names, 65536, &initial, |b| {
                 assert_eq!(pool.used_bytes(), 131072);
                 let denied = pool.with_buffer(worker, third_names, 65536, &initial, |_| Ok(()));
                 assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
