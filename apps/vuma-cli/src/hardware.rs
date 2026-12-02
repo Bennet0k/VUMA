@@ -788,3 +788,33 @@ pub fn run_dirty_session(worker: &Path, failure: Option<&Path>) -> Result<(), Bo
     }
     Ok(())
 }
+
+pub fn run_sparse_live(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::sparse::{run_live, TileAccess};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let inputs: [[u8; LEN]; 5] =
+        [19, 31, 47, 53, 71].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let access = |resource, tile, upload| TileAccess {
+        resource,
+        tile,
+        upload,
+    };
+    run_live(worker, force_committed, |pool| {
+        let first = pool.submit(&[access(0, 1, Some(&inputs[0])), access(1, 2, Some(&inputs[1]))])?;
+        let tile = first.outputs[0][0] % 4;
+        let second = pool.submit(&[access(2, tile, Some(&inputs[2])), access(1, 2, None)])?;
+        let third = pool.submit(&[access(2, tile, Some(&inputs[3])), access(1, 2, None)])?;
+        if third.mapping_calls != 0 {
+            return Err(io::Error::other("a retained tile was remapped during an overwrite"));
+        }
+        let next_tile = third.outputs[0][0] % 4;
+        let fourth = pool.submit(&[access(2, tile, None), access(0, next_tile, Some(&inputs[4]))])?;
+        let maps = first.mapping_calls + second.mapping_calls + third.mapping_calls + fourth.mapping_calls;
+        let info = pool.info();
+        Ok((info.mode, info.debug_layer, info.allocated_bytes, fourth.fence, maps))
+    }).map(|(mode, debug, allocated, fence, maps)| {
+        println!("PASS | live_stages={fence} | mode={mode:?} | allocated_bytes={allocated} | mapping_calls={maps} | bytes_verified={} | debug_layer={}",
+            2 * LEN * fence, if debug { "enabled" } else { "unavailable" });
+    })?;
+    Ok(())
+}

@@ -67,7 +67,7 @@ The hardware path covers one synchronous committed-buffer workload. The workspac
 
 - [x] Keep one tile heap across four Rust-planned stages. Rotate two physical slots among three live buffers and validate retained data at every stage.
 
-The worker still uses a bounded synchronous session. A general tile allocator that persists between sessions and cross-vendor validation remain open.
+A live worker accepts each stage after the previous readback. The session remains bounded and accepts one stage at a time. A general tile allocator that persists between sessions and cross-vendor validation remain open.
 
 ## Phase 5 · Placement and residency
 

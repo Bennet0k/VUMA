@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{run_worker, run_worker_with_reply_limit};
-use std::{io, path::Path};
+use crate::{run_worker, run_worker_conversation, run_worker_with_reply_limit};
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+};
 use vuma_core::{workload::PAYLOAD_BYTES, PAGE_SIZE};
 
 const VIRTUAL_TILES: u32 = 4;
@@ -258,10 +261,56 @@ struct EncodedSession {
     mappings: Vec<usize>,
 }
 
-fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> {
+type Location = (u8, u8);
+
+struct StageCommand {
+    text: String,
+    locations: [Location; 2],
+    mappings: usize,
+}
+
+fn encode_stage(
+    stage: &[TileAccess<'_>; 2],
+    owners: [Option<Location>; 2],
+) -> io::Result<StageCommand> {
     let invalid_plan = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sparse stage");
-    if !(2..=MAX_STAGES).contains(&stages.len()) {
+    if stage[0].resource == stage[1].resource {
         return Err(invalid_plan());
+    }
+    let locations = stage
+        .each_ref()
+        .map(|access| (access.resource, access.tile));
+    let mut text = String::new();
+    let mut mappings = 0;
+    for ((access, location), owner) in stage.iter().zip(locations).zip(owners) {
+        if access.resource >= SESSION_RESOURCES || u32::from(access.tile) >= VIRTUAL_TILES {
+            return Err(invalid_plan());
+        }
+        if owner != Some(location) {
+            if access.upload.is_none() {
+                return Err(invalid_plan());
+            }
+            mappings += 1 + usize::from(owner.is_some());
+        }
+        text.extend([
+            char::from(b'0' + access.resource),
+            char::from(b'0' + access.tile),
+            if access.upload.is_some() { '1' } else { '0' },
+        ]);
+    }
+    Ok(StageCommand {
+        text,
+        locations,
+        mappings,
+    })
+}
+
+fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> {
+    if !(2..=MAX_STAGES).contains(&stages.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid sparse stage count",
+        ));
     }
     let mut plan = String::new();
     let mut data = Vec::new();
@@ -269,34 +318,19 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
     let mut mappings = Vec::with_capacity(stages.len());
     let mut owners = [None; 2];
     let zeros = [0; PAYLOAD_BYTES];
+    let mut prior = [None; 2];
     for stage in stages {
-        let mut mapping_calls = 0;
-        if stage[0].resource == stage[1].resource {
-            return Err(invalid_plan());
-        }
-        for (access, owner) in stage.iter().zip(&mut owners) {
-            let location = (access.resource, access.tile);
-            if access.resource >= SESSION_RESOURCES || u32::from(access.tile) >= VIRTUAL_TILES {
-                return Err(invalid_plan());
+        let command = encode_stage(stage, owners)?;
+        plan.push_str(&command.text);
+        owners = command.locations.map(Some);
+        mappings.push(command.mappings);
+        for (access, previous) in stage.iter().zip(&mut prior) {
+            if let Some(upload) = access.upload {
+                *previous = Some(upload);
             }
-            let retained = owner.is_some_and(|(previous, _)| previous == location);
-            match (access.upload, retained) {
-                (Some(bytes), false) => {
-                    mapping_calls += 1 + usize::from(owner.is_some());
-                    *owner = Some((location, bytes));
-                    data.extend_from_slice(bytes);
-                }
-                (None, true) => data.extend_from_slice(&zeros),
-                _ => return Err(invalid_plan()),
-            }
-            expected.extend_from_slice(owner.expect("stage assigns both slots").1);
-            plan.extend([
-                char::from(b'0' + access.resource),
-                char::from(b'0' + access.tile),
-                if access.upload.is_some() { '1' } else { '0' },
-            ]);
+            data.extend_from_slice(access.upload.unwrap_or(&zeros));
+            expected.extend_from_slice(previous.expect("stage assigns both slots"));
         }
-        mappings.push(mapping_calls);
     }
     Ok(EncodedSession {
         plan,
@@ -305,9 +339,189 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
         mappings,
     })
 }
+
+pub struct LiveInfo {
+    pub adapter: String,
+    pub mode: Mode,
+    pub debug_layer: bool,
+    pub allocated_bytes: u64,
+}
+
+pub struct LiveStage {
+    pub fence: usize,
+    pub mapping_calls: usize,
+    pub outputs: [[u8; PAYLOAD_BYTES]; 2],
+}
+
+/// A bounded set of native allocations whose next stage is supplied by Rust
+/// only after the previous fence and both readbacks have been checked.
+pub struct LivePool<'a> {
+    input: &'a mut dyn Write,
+    output: &'a mut dyn BufRead,
+    info: LiveInfo,
+    owners: [Option<Location>; 2],
+    contents: [[u8; PAYLOAD_BYTES]; 2],
+    completed: usize,
+    failed: bool,
+}
+
+pub fn run_live<T: Send>(
+    worker: &Path,
+    force_committed: bool,
+    operation: impl FnOnce(&mut LivePool<'_>) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    let arg = if force_committed {
+        "--committed"
+    } else {
+        "--auto"
+    };
+    run_worker_conversation(worker, [arg, "--interactive"], |mut input, output| {
+        let mut output = BufReader::new(output);
+        if read_line(&mut output)? != b"VUMA-SPARSE-OPEN/1" {
+            return Err(invalid());
+        }
+        let adapter = String::from_utf8(read_line(&mut output)?).map_err(|_| invalid())?;
+        if adapter.is_empty() || adapter.chars().any(char::is_control) {
+            return Err(invalid());
+        }
+        let line = read_line(&mut output)?;
+        let text = std::str::from_utf8(&line).map_err(|_| invalid())?;
+        let fields: Vec<_> = text.split_ascii_whitespace().collect();
+        let [mode, debug, allocated] = fields.as_slice() else {
+            return Err(invalid());
+        };
+        let (mode, tiles) = match *mode {
+            "reserved" if !force_committed => (Mode::Reserved, POOL_TILES),
+            "committed" => (
+                Mode::Committed,
+                u32::from(SESSION_RESOURCES) * VIRTUAL_TILES,
+            ),
+            _ => return Err(invalid()),
+        };
+        let debug_layer = match *debug {
+            "0" => false,
+            "1" => true,
+            _ => return Err(invalid()),
+        };
+        let allocated_bytes = u64::from(tiles) * PAGE_SIZE as u64;
+        if allocated.parse::<u64>().ok() != Some(allocated_bytes) {
+            return Err(invalid());
+        }
+        let info = LiveInfo {
+            adapter,
+            mode,
+            debug_layer,
+            allocated_bytes,
+        };
+        let mut pool = LivePool {
+            input: &mut input,
+            output: &mut output,
+            info,
+            owners: [None; 2],
+            contents: [[0; PAYLOAD_BYTES]; 2],
+            completed: 0,
+            failed: false,
+        };
+        let result = operation(&mut pool)?;
+        if pool.failed {
+            return Err(invalid());
+        }
+        drop(input);
+        if !output.fill_buf()?.is_empty() {
+            return Err(invalid());
+        }
+        Ok(result)
+    })
+}
+
+impl LivePool<'_> {
+    pub fn info(&self) -> &LiveInfo {
+        &self.info
+    }
+    pub fn submit(&mut self, stage: &[TileAccess<'_>; 2]) -> io::Result<LiveStage> {
+        if self.failed {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "sparse pool is closed",
+            ));
+        }
+        if self.completed == MAX_STAGES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sparse pool stage limit reached",
+            ));
+        }
+        let command = encode_stage(stage, self.owners)?;
+        let mut expected = self.contents;
+        let zeros = [0; PAYLOAD_BYTES];
+        self.failed = true;
+        writeln!(self.input, "{}", command.text)?;
+        for (access, contents) in stage.iter().zip(&mut expected) {
+            self.input.write_all(access.upload.unwrap_or(&zeros))?;
+            if let Some(upload) = access.upload {
+                *contents = *upload;
+            }
+        }
+        let fence = self.completed + 1;
+        let mapping_calls = if self.info.mode == Mode::Reserved {
+            command.mappings
+        } else {
+            0
+        };
+        if read_line(&mut self.output)?
+            != format!("VUMA-SPARSE-NEXT/1 {fence} {mapping_calls}").as_bytes()
+        {
+            return Err(invalid());
+        }
+        let mut outputs = [[0; PAYLOAD_BYTES]; 2];
+        self.output.read_exact(outputs.as_flattened_mut())?;
+        if outputs != expected {
+            return Err(invalid());
+        }
+        self.completed = fence;
+        self.owners = command.locations.map(Some);
+        self.contents = outputs;
+        self.failed = false;
+        Ok(LiveStage {
+            fence,
+            mapping_calls,
+            outputs,
+        })
+    }
+}
+
+fn read_line(output: impl BufRead) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    output.take(512).read_until(b'\n', &mut line)?;
+    if line.pop() != Some(b'\n') {
+        return Err(invalid());
+    }
+    Ok(line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overwriting_the_same_tile_keeps_its_mapping() {
+        let bytes = [17; PAYLOAD_BYTES];
+        let stage = [
+            TileAccess {
+                resource: 0,
+                tile: 1,
+                upload: Some(&bytes),
+            },
+            TileAccess {
+                resource: 1,
+                tile: 2,
+                upload: None,
+            },
+        ];
+        let command = encode_stage(&stage, [Some((0, 1)), Some((1, 2))]).unwrap();
+        assert_eq!(command.text, "011120");
+        assert_eq!(command.mappings, 0);
+    }
+
     #[test]
     fn rejects_reads_without_a_retained_mapping() {
         let bytes = [17; PAYLOAD_BYTES];

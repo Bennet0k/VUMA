@@ -6,7 +6,10 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
 $worker = Join-Path $root 'target/gpu-sparse-runtime/worker.exe'
-Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/sparse_worker.cpp') -Output $worker
+$source = Join-Path $root 'crates/vuma-d3d12/native/sparse_worker.cpp'
+$failure = Join-Path $root 'target/gpu-sparse-runtime/worker-unsignaled.exe'
+Build-VumaGpuProgram -Source $source -Output $worker
+Build-VumaGpuProgram -Source $source -Output $failure -UnsignaledFenceTest
 
 Push-Location $root
 try {
@@ -40,6 +43,28 @@ try {
             throw 'Sparse pool session failed verification.'
         }
         $session
+    }
+    $previousNativePreference = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $interrupted = cargo run --quiet --locked -p vuma-cli -- gpu-sparse-live $failure 2>&1
+        $interruptedCode = $LASTEXITCODE
+    } finally { $PSNativeCommandUseErrorActionPreference = $previousNativePreference }
+    if ($interruptedCode -eq 0 -or !($interrupted -match 'without signaling its stage fence') -or
+        ($interrupted -match '^PASS')) { throw 'Expected an unpublished interrupted sparse session.' }
+    Write-Output 'PASS | unsignaled sparse stage withheld completion before a fresh retry'
+    foreach ($force in @($false, $true)) {
+        $arguments = @('run', '--quiet', '--locked', '-p', 'vuma-cli', '--', 'gpu-sparse-live', $worker)
+        if ($force) { $arguments += '--committed' }
+        $live = cargo @arguments
+        $reserved = $live -match 'live_stages=4 \| mode=Reserved \| allocated_bytes=131072 \| mapping_calls=6 \| bytes_verified=32768'
+        $fallback = $live -match 'live_stages=4 \| mode=Committed \| allocated_bytes=786432 \| mapping_calls=0 \| bytes_verified=32768'
+        if ($LASTEXITCODE -ne 0 -or ($force -and !$fallback) -or
+            (!$force -and !$reserved -and ($RequireSparse -or !$fallback)) -or
+            ($RequireDebugLayer -and !($live -match 'debug_layer=enabled'))) {
+            throw 'Live sparse pool failed verification.'
+        }
+        $live
     }
     if ($ReportPath) {
         $json = cargo run --quiet --locked -p vuma-cli -- gpu-sparse-session $worker --json

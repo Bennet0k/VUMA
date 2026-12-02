@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added live sparse stages driven by verified readbacks, retained-tile overwrites, and recovery after an unsignaled stage fence.
+
 - Reused one native D3D12 allocation across multiple exact-range patches and verified reseeding after a failed receipt.
 
 - Connected recorded dirty ranges to verified D3D12 buffer copies and checked that a missing patch fence preserves the destination epoch.
