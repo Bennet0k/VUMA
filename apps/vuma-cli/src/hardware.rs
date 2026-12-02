@@ -637,3 +637,54 @@ pub fn run_adaptive(worker: &Path, pinned: u64, cap: u64) -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+pub fn run_dirty_copy(worker: &Path, failure: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    use vuma_core::{DirtyTracking, ExternalError};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let initial: [u8; LEN] = std::array::from_fn(|i| (i % 251) as u8);
+    for (name, policy) in [
+        ("exact", DirtyTracking::ExactRanges),
+        ("interval", DirtyTracking::Interval),
+    ] {
+        let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, policy);
+        let id = runtime.create_buffer(LEN as u64)?;
+        let page = runtime.create_page()?;
+        runtime.map_buffer_page(id, 0, page, Access::ReadWrite)?;
+        runtime.write_buffer(Side::Cpu, id, 0, &initial)?;
+        runtime.read_buffer(Side::Gpu, id, 0, &mut [0])?;
+        runtime.write_buffer(Side::Cpu, id, 0, &[17; 64])?;
+        runtime.write_buffer(Side::Cpu, id, (LEN - 64) as u64, &[83; 64])?;
+        let sync = |runtime: &mut Runtime, worker: &Path| {
+            runtime.sync_external(page, Side::Gpu, |runs, backing| {
+                let fresh = backing[..LEN].try_into().expect("fixed dirty-copy size");
+                vuma_d3d12::patch::execute(worker, &initial, fresh, runs)
+            })
+        };
+        let epoch = runtime.page_epochs(page)?;
+        let before = runtime.transfers();
+        if let Some(bad_worker) = failure.filter(|_| policy == DirtyTracking::ExactRanges) {
+            let result = sync(&mut runtime, bad_worker);
+            if !matches!(result, Err(ExternalError::Backend(error)) if error.to_string().contains("without signaling its patch fence"))
+                || runtime.page_epochs(page)? != epoch
+                || runtime.transfers() != before
+            {
+                return Err(vuma_core::Error::VerificationFailed.into());
+            }
+            println!("Unsignaled patch fence preserved the destination epoch and counters");
+        }
+
+        let report = sync(&mut runtime, worker)?.ok_or(vuma_core::Error::VerificationFailed)?;
+        let completed_epoch = runtime.page_epochs(page)?;
+        let transfers = runtime.transfers();
+        if completed_epoch.gpu != epoch.cpu
+            || completed_epoch.cpu != epoch.cpu
+            || transfers.upload_bytes - before.upload_bytes != report.patch_bytes as u64
+            || transfers.uploads - before.uploads != report.runs as u64
+        {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+        println!("PASS | tracking={name} | patch_bytes={} | runs={} | verified_bytes={LEN} | fence=2 | debug_layer={}",
+            report.patch_bytes, report.runs, if report.debug_layer { "enabled" } else { "unavailable" });
+    }
+    Ok(())
+}

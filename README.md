@@ -86,6 +86,8 @@ The native adapter test checks single-buffer and queued C ABI requests, includin
 
 For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and then, in a separate case, replaces one level of a four-level mip chain. Both checks verify surrounding data and preserve guest padding.
 
+Run `.\scripts\test-gpu-dirty-copy.ps1 -RequireDebugLayer` to check two 64-byte hardware patches against a full bounding-interval copy and verify retry after a missing fence.
+
 ## Repeat the hardware checks
 
 ```powershell

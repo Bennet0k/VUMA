@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Connected recorded dirty ranges to verified D3D12 buffer copies and checked that a missing patch fence preserves the destination epoch.
+
 - Added a capped exact dirty-range policy and measured its metadata and transfer costs against interval and bitmap tracking.
 
 - Drive multi-buffer admission from live DXGI budgets and verify eviction, direct placement, and staged fallback on hardware.

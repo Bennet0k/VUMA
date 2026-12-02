@@ -52,6 +52,7 @@ The CPU buffer milestone is tested. The hardware compute and sparse workloads us
 - [x] Report hardware and simulated transfer counts separately.
 - [x] Reject an unsignaled GPU fence without publishing a result, and relinquish the isolated worker process without reusing its resources.
 - [x] Verify the standalone probe and Rust path with the D3D12 debug layer on GTX 1660.
+- [x] Feed the recorded dirty runs to D3D12 buffer copies and publish the destination epoch after confirmed readback.
 
 The hardware path covers one synchronous committed-buffer workload. The workspace version is still `0.0.1-alpha`.
 
@@ -114,7 +115,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 ## Phase 9 · Stabilization
 
 - [x] Verify automated CPU workspace checks on Windows and Linux.
-- [x] Run seven hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
+- [x] Run eight hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [x] Measure and publish host-side timings for fresh and pooled queue workers.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.

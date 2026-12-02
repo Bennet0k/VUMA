@@ -73,3 +73,49 @@ fn external_work_rejects_read_only_and_cross_page_ranges_before_calling_backend(
         })
         .is_err());
 }
+
+#[test]
+fn dirty_copy_publishes_the_destination_only_after_external_completion() {
+    use vuma_core::{DirtyTracking, PageEpochs};
+    let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, DirtyTracking::ExactRanges);
+    let allocation = runtime.reserve(PAGE_SIZE as u64, PAGE_SIZE as u64).unwrap();
+    let page = runtime.create_page().unwrap();
+    runtime.map(allocation, 0, page, Access::ReadWrite).unwrap();
+    assert_eq!(
+        runtime
+            .sync_external(page, Side::Gpu, |_, _| -> io::Result<()> {
+                panic!("fresh page")
+            })
+            .unwrap(),
+        None
+    );
+    runtime.write(Side::Cpu, allocation, 0, &[17]).unwrap();
+    runtime.write(Side::Cpu, allocation, 4032, &[83]).unwrap();
+    let before = runtime.page_epochs(page).unwrap();
+    let counters = runtime.transfers();
+    let failure = runtime.sync_external(page, Side::Gpu, |ranges, data| {
+        assert_eq!(ranges, &[0..1, 4032..4033]);
+        assert_eq!((data[0], data[4032]), (17, 83));
+        Err::<(), _>(io::Error::from(io::ErrorKind::TimedOut))
+    });
+    assert!(failure.is_err());
+    assert_eq!(runtime.page_epochs(page).unwrap(), before);
+    assert_eq!(runtime.transfers(), counters);
+
+    assert_eq!(
+        runtime
+            .sync_external(page, Side::Gpu, |ranges, data| {
+                assert_eq!(ranges, &[0..1, 4032..4033]);
+                assert_eq!(data[4032], 83);
+                Ok::<_, io::Error>(7)
+            })
+            .unwrap(),
+        Some(7)
+    );
+    assert_eq!(
+        runtime.page_epochs(page).unwrap(),
+        PageEpochs { cpu: 2, gpu: 2 }
+    );
+    assert_eq!(runtime.transfers().uploads, 2);
+    assert_eq!(runtime.transfers().upload_bytes, 2);
+}

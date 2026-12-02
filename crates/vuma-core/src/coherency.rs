@@ -167,15 +167,16 @@ impl Dirty {
         range.start <= start && end <= range.end
     }
 
-    fn copy_runs(self, mut copy: impl FnMut(Range<usize>)) {
+    fn copy_runs(&self, mut copy: impl FnMut(Range<usize>)) {
         match self {
-            Self::Interval(range) | Self::ExactSingle(range) => copy(range),
+            Self::Interval(range) | Self::ExactSingle(range) => copy(range.clone()),
             Self::Exact(runs) => {
                 for &(start, end) in &runs.spans[..runs.len] {
                     copy(start..end);
                 }
             }
-            Self::Bitmap(mut bits) => {
+            Self::Bitmap(bits) => {
+                let mut bits = *bits;
                 while bits != 0 {
                     let first = bits.trailing_zeros();
                     let end = first + (bits >> first).trailing_ones();
@@ -284,6 +285,25 @@ impl Page {
         if policy.backend == Backend::Eager {
             self.sync_to(side.other(), counters);
         }
+    }
+
+    pub fn sync_external<T, E>(
+        &mut self,
+        destination: Side,
+        counters: &mut Transfers,
+        operation: impl FnOnce(&[Range<usize>], &[u8]) -> Result<T, E>,
+    ) -> Result<Option<T>, E> {
+        let source = destination.other();
+        if self.epochs.get(destination) >= self.epochs.get(source) {
+            return Ok(None);
+        }
+        let dirty = self.dirty.as_ref().expect("stale copy has dirty runs");
+        let mut ranges = Vec::new();
+        dirty.copy_runs(|range| ranges.push(range));
+        let backing = self.data(source).expect("dirty source exists");
+        let receipt = operation(&ranges, backing)?;
+        self.sync_to(destination, counters);
+        Ok(Some(receipt))
     }
 
     fn sync_to(&mut self, side: Side, counters: &mut Transfers) {

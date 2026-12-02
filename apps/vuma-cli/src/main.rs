@@ -39,6 +39,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             }
             hardware::run_sparse_session(worker.as_ref(), committed, json)?
         }
+        [cmd, worker] if cmd == "gpu-dirty-copy" => hardware::run_dirty_copy(worker.as_ref(), None)?,
+        [cmd, worker, failure] if cmd == "gpu-dirty-copy" => {
+            hardware::run_dirty_copy(worker.as_ref(), Some(failure.as_ref()))?
+        }
         [cmd, worker] if cmd == "gpu-residency-session" => {
             hardware::run_residency_session(worker.as_ref(), false)?
         }
@@ -86,7 +90,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> [local-cap-bytes] | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <shader> <blocks> [--common-start] | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-dirty-copy <worker> [failure-worker] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> [local-cap-bytes] | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <shader> <blocks> [--common-start] | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

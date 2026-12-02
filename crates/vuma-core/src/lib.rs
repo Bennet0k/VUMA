@@ -259,6 +259,22 @@ impl Runtime {
         Ok(receipt)
     }
 
+    /// Hand the authoritative bytes and dirty runs to a blocking external copy.
+    /// The caller must report success only after all runs are confirmed. The
+    /// CPU reference shadow and epoch are updated together after success.
+    /// If the destination is already current, the operation is skipped.
+    pub fn sync_external<T, E>(
+        &mut self,
+        id: PhysicalPageId,
+        destination: Side,
+        operation: impl FnOnce(&[std::ops::Range<usize>], &[u8]) -> Result<T, E>,
+    ) -> Result<Option<T>, ExternalError<E>> {
+        self.pages
+            .get_mut(&id)
+            .ok_or(ExternalError::Memory(Error::UnknownPage))?
+            .sync_external(destination, &mut self.transfers, operation)
+            .map_err(ExternalError::Backend)
+    }
     /// Observe copy freshness without synchronizing. All aliases share these epochs.
     pub fn page_epochs(&self, page: PhysicalPageId) -> Result<PageEpochs, Error> {
         self.pages
