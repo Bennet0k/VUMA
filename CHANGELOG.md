@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified VUMA-owned buffer retirement using a signal submitted on an external runtime's D3D12 queue.
+
 - Added a consumer completion fence for confirmed retirement of VUMA-owned shared buffers.
 
 - Verified a fenced readback of a VUMA-owned buffer on an external runtime's own D3D12 queue.

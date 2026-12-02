@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A separately built runtime read all 4,096 bytes of a VUMA-owned shared buffer on GTX 1660, then submitted the consumer fence signal on its own D3D12 queue. VUMA observed the signal and confirmed retirement. All four tests in the local allocator suite passed.
+
 - On GTX 1660, VUMA rejected a retirement without a consumer signal, then confirmed a separate retirement after an external worker completed and verified its GPU write and signaled the consumer fence.
 
 - A separately built Windows runtime imported a VUMA-owned buffer, queued a GPU wait on VUMA's producer fence, and verified all 4,096 bytes using its own D3D12 queue on GTX 1660. The runtime released its imported references before VUMA retired the allocation. Reopening the handoff failed, and all four tests in the local allocator suite passed.
