@@ -117,3 +117,10 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.
 - [ ] Verify on additional physical GPU vendors and record the driver matrix.
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.
+
+
+## Phase 10 · Stable runtime
+
+- [x] Document the current alpha API entry points, verified platforms, and reproducible checks. [Compatibility](COMPATIBILITY.md)
+- [ ] Define the supported stable API and compatibility policy.
+- [ ] Collect the remaining platform and runtime integration evidence before a stable release.

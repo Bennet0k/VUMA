@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added binary import checks and static C runtime linkage to the local Windows package, and documented the verified compatibility scope.
+
 - Added per-batch GPU timestamps and playback for imported queue sessions.
 
 - Moved repeated residency decisions into Rust, using fresh budget snapshots from the live D3D12 worker.

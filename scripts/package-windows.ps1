@@ -12,7 +12,7 @@ $verify = Join-Path $out 'verify'
 
 Push-Location $root
 try {
-    cargo build --locked --release --target x86_64-pc-windows-msvc -p vuma-cli -p vuma-adapter
+    cargo --config 'target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]' build --locked --release --target x86_64-pc-windows-msvc -p vuma-cli -p vuma-adapter
     if ($LASTEXITCODE -ne 0) { throw 'Windows x64 release build failed.' }
     $metadata = cargo metadata --locked --format-version 1 --no-deps | ConvertFrom-Json
     if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the release executables.' }
@@ -33,9 +33,17 @@ try {
         version = $version
         target = 'x86_64-pc-windows-msvc'
         files = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
+            $imports = @()
+            if ($_.Extension -in '.dll','.exe') {
+                $imports = @(Get-VumaImportDlls -Binary $_.FullName)
+                if (!$imports.Count -or ($imports -match '^(msvcp[0-9]|vcruntime[0-9]|ucrtbase\.|api-ms-win-crt-)')) {
+                    throw "Expected a statically linked C runtime in $($_.Name)."
+                }
+            }
             [pscustomobject]@{
                 name = $_.Name
                 sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+                imports = $imports
             }
         })
     }

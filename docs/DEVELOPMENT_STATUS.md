@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The Windows x64 package uses a statically linked C runtime. The manifest lists direct imports for each binary. All hashes and both CLI and adapter smoke tests passed after extraction.
+
 - Monitor imported a ten-batch GPU session from GTX 1660 with debug validation, selected the first and newest batches during smoke testing, and displayed cumulative fences 40 and 20 for the final batch.
 
 - The native adapter client verified that the entire caller buffer survives an unsignaled GPU fence, then recovered through CPU Reference. Rust tests also cover an invalid UTF-8 worker path and the CPU ABI with unused paths.

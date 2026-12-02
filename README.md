@@ -82,7 +82,7 @@ For wider overlap measurements at three buffer sizes, use `-OverlapReport target
 
 The native adapter test checks a caller-owned buffer through the C ABI, including recovery from a missing worker. [Integration and test command](docs/INTEGRATION.md)
 
-[Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
+[Development status](docs/DEVELOPMENT_STATUS.md) · [Verified compatibility](docs/COMPATIBILITY.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and checks the surrounding texels and guest padding.
 
@@ -102,7 +102,7 @@ For a separate D3D12 software control, run `.\scripts\test-gpu.ps1 -Warp -Requir
 .\scripts\package-windows.ps1 -RequireDebugLayer
 ```
 
-The script packages the x64 CLI, adapter DLL and C header, worker, shader, and license. It checks the extracted files against the SHA-256 manifest and exercises both the CLI and the native client from binaries in the extracted archive.
+The script packages the x64 CLI, adapter DLL and C header, worker, shader, and license. It checks the executable imports, verifies extracted hashes against the manifest, and exercises both the CLI and the native client from binaries in the extracted archive.
 
 ## License
 
