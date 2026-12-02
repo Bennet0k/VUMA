@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified live admission across buffers and a pinned RGBA8 texture, including staged fallback.
+
 - Added configurable sparse pool capacity and verified multiple live tiles per resource with a six-slot shared heap.
 
 - Preserve sparse backing slots when callers reorder logical accesses.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "budget.hpp"
+#include "direct_batch.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
@@ -29,52 +30,31 @@ static void run(const Hardware& hardware, unsigned pinned, const std::array<Byte
     std::memcpy(bytes, input.data(), 3 * Payload);
     upload->Unmap(0, &written);
 
-    D3D12_COMMAND_QUEUE_DESC desc{};
-    desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    check(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "Create queue");
-    check(device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&allocator)), "Create allocator");
-    check(device->CreateCommandList(0, desc.Type, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "Create list");
-    check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "Create fence");
-    Handle event;
-    if (!event.value) throw std::runtime_error("CreateEvent failed");
+    DirectBatch batch(device.Get(), 10000);
+    auto* list = batch.commands();
 
     const auto record = [&](unsigned resource, unsigned output, bool write) {
         auto* data = local[resource].Get();
         if (write) {
-            transition(list.Get(), data, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            transition(list, data, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
             list->CopyBufferRegion(data, 0, upload.Get(), resource * Payload, Payload);
-            transition(list.Get(), data, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(list, data, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
         } else {
-            transition(list.Get(), data, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            transition(list, data, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
         }
         list->CopyBufferRegion(readback.Get(), output * Payload, data, 0, Payload);
-        transition(list.Get(), data, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        transition(list, data, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     };
     std::array<Bytes, 6> output{};
     const auto finish = [&](unsigned stage) {
-        const UINT64 target = stage + 1;
-        check(list->Close(), "Close list");
-        check(fence->SetEventOnCompletion(target, event.value), "Register fence");
-        ID3D12CommandList* submission[]{list.Get()};
-        queue->ExecuteCommandLists(1, submission);
-        if (FAILED(queue->Signal(fence.Get(), target)) ||
-            WaitForSingleObject(event.value, 10000) != WAIT_OBJECT_0 ||
-            fence->GetCompletedValue() != target || FAILED(device->GetDeviceRemovedReason()))
-            abort_submission("Adaptive workload did not complete");
+        batch.finish();
         void* mapped = nullptr;
         check(readback->Map(0, &read_span, &mapped), "Map readback");
         std::memcpy(output[2 * stage].data(), mapped, Payload);
         std::memcpy(output[2 * stage + 1].data(), static_cast<unsigned char*>(mapped) + Payload, Payload);
         readback->Unmap(0, &empty);
     };
-    const auto reopen = [&] {
-        check(allocator->Reset(), "Reset completed allocator");
-        check(list->Reset(allocator.Get(), nullptr), "Reset completed command list");
-    };
+
 
     record(0, 0, true);
     record(1, 1, true);
@@ -89,7 +69,7 @@ static void run(const Hardware& hardware, unsigned pinned, const std::array<Byte
         throw std::runtime_error("Invalid admission decision");
     const auto victim = 1 - pinned;
 
-    reopen();
+    batch.reopen();
     if (staged) {
         list->CopyBufferRegion(readback.Get(), 0, upload.Get(), 2 * Payload, Payload);
     } else {
@@ -113,7 +93,7 @@ static void run(const Hardware& hardware, unsigned pinned, const std::array<Byte
             throw std::runtime_error("Insufficient budget for restoration");
         check(device->MakeResident(1, evicted), "Restore selected buffer");
     }
-    reopen();
+    batch.reopen();
     record(0, 0, false);
     record(1, 1, false);
     finish(2);

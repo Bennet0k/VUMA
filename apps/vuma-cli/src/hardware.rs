@@ -885,3 +885,11 @@ pub fn run_sparse_pool(worker: &Path, force_committed: bool) -> Result<(), Box<d
         if debug { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_residency_mixed(worker: &Path, force_staged: bool) -> Result<(), Box<dyn Error>> {
+    let report = vuma_d3d12::residency::exercise_mixed(worker, force_staged)?;
+    println!("PASS | pinned=texture | newcomer={:?} | buffer_allocation={} | texture_allocation={} | bytes_verified={} | fences=3 | debug_layer={}",
+        report.placement, report.buffer_bytes, report.texture_bytes, report.bytes_verified,
+        if report.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

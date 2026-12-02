@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A mixed residency session pinned an RGBA8 texture while a byte buffer was evicted and restored using live budget data. The staged control retained both allocations. Each path verified 14,532 bytes through three fences on GTX 1660.
+
 - A six-slot shared pool backed four live buffers on GTX 1660. The three-stage workload verified 73,728 bytes with ten mapping calls. The committed control verified the same bytes with zero mapping calls. Replacing and rewriting selected tiles preserved adjacent tiles in their buffers.
 
 - A Rust-driven live sparse session chose later tile offsets from verified outputs, overwrote one retained tile without remapping, preserved slot ownership across reordered requests, and verified 32,768 bytes on GTX 1660. The reserved path used six mapping calls; the committed control used zero. A missing stage fence prevented publication, and a fresh worker completed the retry.

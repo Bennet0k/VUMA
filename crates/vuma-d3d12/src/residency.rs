@@ -259,6 +259,96 @@ pub fn exercise_admission_with_cap(
         })
     })
 }
+pub struct MixedCompleted {
+    pub debug_layer: bool,
+    pub placement: Placement,
+    pub buffer_bytes: u64,
+    pub texture_bytes: u64,
+    pub bytes_verified: usize,
+}
+
+/// Keep a native RGBA8 texture pinned while moving a byte buffer through
+/// eviction and restoration. Under a zero cap, stage the newcomer instead.
+pub fn exercise_mixed(worker: &Path, force_staged: bool) -> io::Result<MixedCompleted> {
+    const IMAGE_BYTES: usize = 17 * 11 * 4;
+    let buffers: [[u8; PAYLOAD_BYTES]; 2] =
+        [13, 47].map(|seed| std::array::from_fn(|i| ((i * seed + 13) % 251) as u8));
+    let image: [u8; IMAGE_BYTES] = std::array::from_fn(|i| ((i * 19 + 17) % 251) as u8);
+    run_worker_conversation(worker, std::iter::empty::<&str>(), |mut input, output| {
+        input.write_all(buffers.as_flattened())?;
+        input.write_all(&image)?;
+        let mut output = BufReader::new(output);
+        let line = frame_line(&mut output)?;
+        let header = std::str::from_utf8(&line).map_err(|_| invalid())?;
+        let parts: Vec<_> = header.split_ascii_whitespace().collect();
+        let ["VUMA-MIXED/1", debug, buffer_bytes, texture_bytes, "1"] = parts.as_slice() else {
+            return Err(invalid());
+        };
+        let debug_layer = match *debug {
+            "0" => false,
+            "1" => true,
+            _ => return Err(invalid()),
+        };
+        let allocation_bytes = |value: &str| {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|&bytes| (1..=4 * 1024 * 1024).contains(&bytes))
+                .ok_or_else(invalid)
+        };
+        let buffer_bytes = allocation_bytes(buffer_bytes)?;
+        let texture_bytes = allocation_bytes(texture_bytes)?;
+        let budget = snapshot(&frame_line(&mut output)?)?;
+        let residents =
+            [(0, buffer_bytes, false), (1, texture_bytes, true)].map(|(id, bytes, pinned)| {
+                Resident {
+                    id,
+                    bytes,
+                    last_use: id,
+                    busy_until: 1,
+                    pinned,
+                }
+            });
+        let cap = if force_staged {
+            0
+        } else {
+            buffer_bytes + texture_bytes
+        };
+        let (choice, placement) =
+            match admit_with_budget(budget.local, cap, buffer_bytes, 1, &residents) {
+                Admission::Staged => (b'S', Placement::Staged),
+                Admission::Local { evict } if evict == [0] => (b'E', Placement::Resident),
+                _ => return Err(invalid()),
+            };
+        input.write_all(&[choice])?;
+        drop(input);
+
+        let expected = format!("VUMA-MIXED-RESULT/1 {} 3", char::from(choice));
+        if frame_line(&mut output)? != expected.as_bytes() {
+            return Err(invalid());
+        }
+        for reference in [&buffers[0], &buffers[1], &buffers[0]] {
+            let mut buffer_bytes = [0; PAYLOAD_BYTES];
+            let mut image_bytes = [0; IMAGE_BYTES];
+            output.read_exact(&mut buffer_bytes)?;
+            output.read_exact(&mut image_bytes)?;
+            if &buffer_bytes != reference || image_bytes != image {
+                return Err(invalid());
+            }
+        }
+        if !output.fill_buf()?.is_empty() {
+            return Err(invalid());
+        }
+        Ok(MixedCompleted {
+            debug_layer,
+            placement,
+            buffer_bytes,
+            texture_bytes,
+            bytes_verified: 3 * (PAYLOAD_BYTES + IMAGE_BYTES),
+        })
+    })
+}
+
 pub struct Session {
     pub debug_layer: bool,
     pub steps: Vec<(Snapshot, Placement)>,
