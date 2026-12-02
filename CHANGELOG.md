@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reuse one D3D12 worker and device for up to 32 shared-buffer patches, with a measured comparison against fresh workers.
+
 - Added a repeatable wall-time comparison of full and partial writes to a caller-owned D3D12 buffer.
 
 - Copy only selected byte ranges when patching a caller-owned D3D12 buffer, with full-buffer verification and an exact write-byte count.

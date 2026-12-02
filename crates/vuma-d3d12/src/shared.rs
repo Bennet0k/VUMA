@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{invalid_reply, run_worker};
-use std::{io, ops::Range, path::Path};
+use crate::{invalid_reply, run_worker, run_worker_conversation};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    ops::Range,
+    path::Path,
+};
 use vuma_core::workload::PAYLOAD_BYTES;
 
 pub struct SharedRead {
@@ -132,8 +136,18 @@ pub fn patch_shared_buffer(
     args.extend(encoded.iter().map(String::as_str));
     let payload = [expected.as_slice(), patch.as_slice()].concat();
     let reply = run_worker(worker, args, &payload)?;
-    let (header, bytes) = shared_reply(&reply, b"VUMA-SHARED-PATCH/1")?;
-    let suffix = format!(" {} {}", patch.len(), ranges.len());
+    verify_patch_reply(&reply, ready, replacement, patch.len(), ranges.len())
+}
+
+fn verify_patch_reply(
+    reply: &[u8],
+    ready: u64,
+    replacement: &[u8; PAYLOAD_BYTES],
+    copied_bytes: usize,
+    runs: usize,
+) -> io::Result<SharedPatch> {
+    let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-PATCH/1")?;
+    let suffix = format!(" {copied_bytes} {runs}");
     let header = if header == "mismatch" {
         header
     } else {
@@ -142,9 +156,115 @@ pub fn patch_shared_buffer(
     let completion = check_write_receipt(header, bytes, ready, replacement)?;
     Ok(SharedPatch {
         completion,
-        copied_bytes: patch.len(),
-        runs: ranges.len(),
+        copied_bytes,
+        runs,
     })
+}
+
+pub const MAX_SHARED_PATCHES: usize = 32;
+
+/// A single worker for up to 32 ordered handoffs on one shared buffer.
+pub struct SharedPatchSession<'a> {
+    input: &'a mut dyn Write,
+    output: &'a mut dyn BufRead,
+    completed: usize,
+    last_ready: u64,
+    failed: bool,
+}
+
+/// Reuse the D3D12 device across bounded patches. The owner must keep all
+/// named objects alive until the session closes, and give exclusive access
+/// to the buffer for each handoff, just as in [patch_shared_buffer].
+pub fn run_shared_patch_session<T: Send>(
+    worker: &Path,
+    resource: &str,
+    owner_fence: &str,
+    return_fence: &str,
+    operation: impl FnOnce(&mut SharedPatchSession<'_>) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    validate_write_handoff(resource, owner_fence, return_fence, 1)?;
+    run_worker_conversation(
+        worker,
+        ["--patch-session", resource, owner_fence, return_fence],
+        |input, output| exchange_shared_session(input, BufReader::new(output), operation),
+    )
+}
+
+fn exchange_shared_session<T>(
+    mut input: impl Write,
+    mut output: impl BufRead,
+    operation: impl FnOnce(&mut SharedPatchSession<'_>) -> io::Result<T>,
+) -> io::Result<T> {
+    if shared_line(&mut output)? != b"VUMA-SHARED-SESSION/1\n" {
+        return Err(invalid_reply());
+    }
+    let mut session = SharedPatchSession {
+        input: &mut input,
+        output: &mut output,
+        completed: 0,
+        last_ready: 0,
+        failed: false,
+    };
+    let result = operation(&mut session)?;
+    if session.failed {
+        return Err(invalid_reply());
+    }
+    drop(input);
+    if !output.fill_buf()?.is_empty() {
+        return Err(invalid_reply());
+    }
+    Ok(result)
+}
+
+impl SharedPatchSession<'_> {
+    pub fn patch(
+        &mut self,
+        ready: u64,
+        expected: &[u8; PAYLOAD_BYTES],
+        replacement: &[u8; PAYLOAD_BYTES],
+        ranges: &[Range<usize>],
+    ) -> io::Result<SharedPatch> {
+        if self.failed {
+            return Err(invalid_reply());
+        }
+        if self.completed == MAX_SHARED_PATCHES || ready <= self.last_ready || ready == u64::MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid shared session handoff or limit exceeded",
+            ));
+        }
+        let (encoded, patch) = encode_shared_patch(expected, replacement, ranges)?;
+        self.failed = true;
+        writeln!(self.input, "{ready} {}", encoded.join(" "))?;
+        self.input.write_all(expected)?;
+        self.input.write_all(&patch)?;
+        self.input.flush()?;
+        let mut reply = shared_line(&mut self.output)?;
+        if reply != b"VUMA-SHARED-PATCH/1\n" {
+            return Err(invalid_reply());
+        }
+        let receipt = shared_line(&mut self.output)?;
+        reply.extend_from_slice(&receipt);
+        if receipt != b"not-ready\n" && receipt != b"mismatch\n" {
+            let mut returned = [0; PAYLOAD_BYTES];
+            self.output.read_exact(&mut returned)?;
+            reply.extend_from_slice(&returned);
+        }
+        let verified = verify_patch_reply(&reply, ready, replacement, patch.len(), ranges.len())?;
+        self.completed += 1;
+        self.last_ready = ready;
+        self.failed = false;
+        Ok(verified)
+    }
+}
+
+fn shared_line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    reader.take(128).read_until(b'\n', &mut line)?;
+    if line.last() != Some(&b'\n') {
+        return Err(invalid_reply());
+    }
+    Ok(line)
 }
 
 fn encode_shared_patch(
@@ -522,6 +642,135 @@ mod tests {
             median_ns(partial)
         );
         std::fs::write(report, csv).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires two native processes and a D3D12 hardware adapter"]
+    fn measures_shared_patch_worker_reuse() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            time::Instant,
+        };
+
+        let owner = std::env::var_os("VUMA_SHARED_OWNER").expect("shared owner path");
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").expect("shared worker path");
+        let report = std::env::var_os("VUMA_SHARED_BENCH_CSV").expect("CSV output path");
+        let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+        let (csv, fresh, reused, session_start_ns) = run_worker_conversation(
+            Path::new(&owner),
+            ["--benchmark"],
+            |mut commands, output| {
+                let mut reader = BufReader::new(output);
+                let mut line = String::new();
+                reader.read_line(&mut line)?;
+                let fields: Vec<_> = line.split_ascii_whitespace().map(str::to_owned).collect();
+                let [resource, owner_fence, return_fence, _] = fields.as_slice() else {
+                    return Err(invalid_reply());
+                };
+                let starting = Instant::now();
+                let measured = run_shared_patch_session(
+                    Path::new(&worker),
+                    resource,
+                    owner_fence,
+                    return_fence,
+                    |session| {
+                        let session_start = starting.elapsed().as_nanos();
+                        let mut csv = String::from(
+                            "sample,mode,write_bytes,readback_bytes,wall_ns,debug_layer\n",
+                        );
+                        let mut samples = [Vec::new(), Vec::new()];
+                        for index in 0..40 {
+                            if index != 0 {
+                                line.clear();
+                                reader.read_line(&mut line)?;
+                            }
+                            let ready = index as u64 + 1;
+                            let expected_line =
+                                format!("{resource} {owner_fence} {return_fence} {ready}");
+                            assert_eq!(line.trim_end(), expected_line);
+                            let seed = if index == 0 { 13 } else { 7 };
+                            let expected = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
+                            let mut replacement = expected;
+                            replacement[16..48].fill(0x7f);
+                            replacement[2048..2064].fill(0xb5);
+                            let ranges = [16..48, 2048..2064];
+                            let reuse = matches!(index % 4, 1 | 2);
+                            let start = Instant::now();
+                            let result = if reuse {
+                                session.patch(ready, &expected, &replacement, &ranges)?
+                            } else {
+                                patch_shared_buffer(
+                                    Path::new(&worker),
+                                    SharedHandoff {
+                                        resource,
+                                        owner_fence,
+                                        return_fence,
+                                        ready,
+                                    },
+                                    &expected,
+                                    &replacement,
+                                    &ranges,
+                                )?
+                            };
+                            let elapsed = start.elapsed().as_nanos();
+                            assert_eq!(
+                                (
+                                    result.completion.return_fence,
+                                    result.completion.bytes_verified
+                                ),
+                                (ready, PAYLOAD_BYTES)
+                            );
+                            assert_eq!((result.copied_bytes, result.runs), (48, 2));
+                            assert!(!require_debug || result.completion.debug_layer);
+                            samples[usize::from(reuse)].push(elapsed);
+                            let mode = if reuse { "reused" } else { "fresh" };
+                            use std::fmt::Write as _;
+                            writeln!(
+                                &mut csv,
+                                "{ready},{mode},48,{},{elapsed},{}",
+                                2 * PAYLOAD_BYTES,
+                                result.completion.debug_layer
+                            )
+                            .unwrap();
+                            commands.write_all(b"P")?;
+                            commands.flush()?;
+                        }
+                        let [fresh, reused] = samples;
+                        Ok((csv, fresh, reused, session_start))
+                    },
+                )?;
+                line.clear();
+                reader.read_line(&mut line)?;
+                assert!(
+                    line.trim_end() == "owner-verified 1"
+                        || (!require_debug && line.trim_end() == "owner-verified 0")
+                );
+                assert!(reader.fill_buf()?.is_empty());
+                Ok(measured)
+            },
+        )
+        .unwrap();
+        assert_eq!((fresh.len(), reused.len()), (20, 20));
+        println!("shared worker reuse | samples=20+20 | fresh_median_ns={} | reused_median_ns={} | session_start_ns={session_start_ns}",
+            median_ns(fresh), median_ns(reused));
+        std::fs::write(report, csv).unwrap();
+    }
+
+    #[test]
+    fn shared_session_stops_after_invalid_reply() {
+        let mut input = Vec::new();
+        let reply = b"VUMA-SHARED-SESSION/1\nVUMA-SHARED-PATCH/1\n1 2 2 1 4 1\n".to_vec();
+        let expected = [17; PAYLOAD_BYTES];
+        let mut replacement = expected;
+        replacement[16..20].fill(42);
+        let result = exchange_shared_session(&mut input, reply.as_slice(), |session| {
+            let ranges = std::slice::from_ref(&(16..20));
+            assert!(session.patch(2, &expected, &replacement, ranges).is_err());
+            assert!(session.patch(3, &expected, &replacement, ranges).is_err());
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(input.len(), b"2 16:4\n".len() + PAYLOAD_BYTES + 4);
     }
 
     #[test]

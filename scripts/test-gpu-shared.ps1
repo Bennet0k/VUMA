@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer, [string]$WorkerPath, [string]$BenchmarkCsv)
+param([switch]$RequireDebugLayer, [string]$WorkerPath, [string]$BenchmarkCsv, [string]$ReuseBenchmarkCsv)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
@@ -20,6 +20,7 @@ $previousWorker = $env:VUMA_SHARED_WORKER
 $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
 $previousCsv = $env:VUMA_SHARED_BENCH_CSV
 if ($BenchmarkCsv) { $BenchmarkCsv = [IO.Path]::GetFullPath($BenchmarkCsv) }
+if ($ReuseBenchmarkCsv) { $ReuseBenchmarkCsv = [IO.Path]::GetFullPath($ReuseBenchmarkCsv) }
 Push-Location $root
 try {
     $env:VUMA_SHARED_OWNER = $owner
@@ -31,6 +32,11 @@ try {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Shared transfer baseline failed.' }
+    }
+    if ($ReuseBenchmarkCsv) {
+        $env:VUMA_SHARED_BENCH_CSV = $ReuseBenchmarkCsv
+        cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_patch_worker_reuse -- --ignored --exact --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Shared worker reuse benchmark failed.' }
     }
 } finally {
     $env:VUMA_SHARED_OWNER = $previousOwner

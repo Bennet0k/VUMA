@@ -44,6 +44,8 @@ Use `vuma_d3d12::shared::patch_shared_buffer` when only parts of the buffer chan
 
 Reproduce with `scripts/test-gpu-shared.ps1 -RequireDebugLayer`. The external owner runs in a separate process and reuses the same allocation for a second payload after the first readback. [D3D12 shared handles](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createsharedhandle)
 
+Use `vuma_d3d12::shared::run_shared_patch_session` to keep one worker and its D3D12 device open for up to 32 ordered patches of one shared buffer. The owner keeps the named resource and both fences live throughout the session. Supply increasing owner fence values and grant exclusive access per handoff. A failed transfer ends the session. The usual worker timeout includes time between requests. The worker opens the shared objects and creates its copy resources for each request. Run the shared hardware script with `-ReuseBenchmarkCsv target/shared-worker-reuse.csv` to compare fresh and already open workers with the same partial write.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.
