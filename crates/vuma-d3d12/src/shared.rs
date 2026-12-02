@@ -2596,51 +2596,68 @@ mod tests {
                 initial: &initial[1],
             },
         ];
-        let mut current = initial.clone();
-        let completed = std::cell::Cell::new(0usize);
-        let mut evictions = 0;
-        run_live_shader_residency(
-            worker,
-            65536,
-            &buffers,
-            || Ok((completed.get() < 68).then(|| completed.get() % 2)),
-            |slot, ready| {
-                let [resource, producer, consumer] = buffers[slot].names;
-                verify_shared_range(worker, resource, producer, ready, 0, &current[slot])?;
-                let next = vuma_core::workload::run_with_input(
-                    vuma_core::Backend::Reference,
-                    &current[slot],
-                )
-                .map_err(|error| io::Error::other(format!("{error:?}")))?
-                .output;
-                let ready_arg = ready.to_string();
-                let args = [
-                    "--dispatch-shared",
-                    resource,
-                    producer,
-                    consumer,
-                    &ready_arg,
-                ]
-                .map(std::ffi::OsStr::new);
-                let reply = run_worker(
+        let client = std::env::var_os("VUMA_SHARED_TEST_CLIENT").unwrap();
+        let args = std::iter::once(shader.as_os_str()).chain(
+            buffers
+                .iter()
+                .flat_map(|buffer| buffer.names.map(std::ffi::OsStr::new)),
+        );
+        let progress = AtomicU64::new(0);
+        run_worker_conversation_with_progress(
+            Path::new(&client),
+            args,
+            Some(&progress),
+            |mut input, output| {
+                let mut output = BufReader::new(output);
+                let mut current = initial.clone();
+                let completed = std::cell::Cell::new(0usize);
+                let mut evictions = 0;
+                let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+                run_live_shader_residency(
                     worker,
-                    args.into_iter().chain(std::iter::once(shader.as_os_str())),
-                    &[],
+                    65536,
+                    &buffers,
+                    || Ok((completed.get() < 68).then(|| completed.get() % 2)),
+                    |slot, ready| {
+                        let queue_fence = completed.get() + 1;
+                        writeln!(input, "{slot} {ready}")?;
+                        input.flush()?;
+                        let line = shared_line(&mut output)?;
+                        let expected = format!("dispatch {slot} {ready} {queue_fence} 1\n");
+                        let without_debug = format!("dispatch {slot} {ready} {queue_fence} 0\n");
+                        if line != expected.as_bytes()
+                            && (require_debug || line != without_debug.as_bytes())
+                        {
+                            return Err(invalid_reply());
+                        }
+                        let mut prior = [0; PAYLOAD_BYTES];
+                        let mut updated = [0; PAYLOAD_BYTES];
+                        output.read_exact(&mut prior)?;
+                        output.read_exact(&mut updated)?;
+                        assert_eq!(prior.as_slice(), current[slot]);
+                        let next = vuma_core::workload::run_with_input(
+                            vuma_core::Backend::Reference,
+                            &current[slot],
+                        )
+                        .map_err(|error| io::Error::other(format!("{error:?}")))?
+                        .output;
+                        assert_eq!(updated.as_slice(), next);
+                        current[slot] = next;
+                        completed.set(queue_fence);
+                        progress.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    },
+                    |_| evictions += 1,
                 )?;
-                let receipt = verify_reply(&reply, ready, &next)?;
-                if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
-                    assert!(receipt.debug_layer);
-                }
-                current[slot] = next;
-                completed.set(completed.get() + 1);
+                drop(input);
+                assert!(output.fill_buf()?.is_empty());
+                assert_eq!(completed.get(), 68);
+                assert_eq!(evictions, 67);
                 Ok(())
             },
-            |_| evictions += 1,
         )
         .unwrap();
-        assert_eq!(completed.get(), 68);
-        assert_eq!(evictions, 67);
-        println!("shader shared residency | dispatches=136 | verified_output_bytes=278528 | confirmed_evictions=67");
+        println!("persistent shader client | processes=1 | queue_fence=68 | dispatches=136 | verified_output_bytes=278528 | confirmed_evictions=67");
     }
 
     #[test]

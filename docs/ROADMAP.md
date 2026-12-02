@@ -94,6 +94,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Preserve completed client writes across shared-buffer eviction and restoration under the common cap.
 - [x] Preserve external compute shader writes across eviction and restoration under the common cap.
 - [x] Drive shared shader migration with live requests beyond one fixed batch, streaming eviction confirmations.
+- [x] Verify ongoing shared-buffer migration with one external client reusing a GPU queue across the complete test workload.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution

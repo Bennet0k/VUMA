@@ -324,44 +324,8 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     }
 }
 
-static void dispatch_shared(const Hardware& hardware, wchar_t** argv) {
-    const auto& device = hardware.device;
-    const auto ready = fence_value(std::wstring_view(argv[5]));
-    const auto producer = open_shared<ID3D12Fence>(device.Get(), argv[3]);
-    const auto consumer = open_shared<ID3D12Fence>(device.Get(), argv[4]);
-    if (producer->GetCompletedValue() != ready || consumer->GetCompletedValue() >= ready)
-        throw std::runtime_error("Invalid shared shader handoff");
-    const auto data = open_shared<ID3D12Resource>(device.Get(), argv[2]);
-    const auto desc = data->GetDesc();
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != Payload ||
-        !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
-        throw std::runtime_error("Invalid shared shader buffer");
-    const auto program = workload_pipeline(device.Get(), argv[6]);
-    CopyResources copies(device.Get());
-    auto* list = copies.batch.commands();
-    list->SetPipelineState(program.pipeline.Get());
-    transition(list, data.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    record_workload(list, data.Get(), program.root.Get());
-    transition(list, data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    record_read(list, data.Get(), copies.destination.Get(), 0);
-    copies.batch.finish();
-    if (hardware.debug_layer) validate_debug_messages(device.Get());
-    const auto bytes = read_bytes(copies.destination.Get());
-    check(consumer->Signal(ready), "Publish shared shader completion");
-    if (std::printf("VUMA-SHARED-READ/1\n%u %llu %llu\n", unsigned(hardware.debug_layer), ready,
-                    copies.batch.last_fence()) < 0 ||
-        std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size() || std::fflush(stdout) != 0)
-        throw std::runtime_error("Report shared shader result");
-}
-
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 7 && std::wstring_view(argv[1]) == L"--dispatch-shared") {
-            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
-                throw std::runtime_error("Set shader output binary");
-            dispatch_shared(select_hardware(), argv);
-            return 0;
-        }
         const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";
         if (uav_size || (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size")) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)

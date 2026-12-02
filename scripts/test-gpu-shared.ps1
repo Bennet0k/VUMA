@@ -7,6 +7,8 @@ $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'target/gpu-shared'
 $owner = Join-Path $out 'owner.exe'
 $shader = Join-Path $out 'buffer_write.dxil'
+$client = Join-Path $out 'shader-client.exe'
+Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_shader_client.cpp') -Output $client
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
 
 Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_owner.cpp') -Output $owner
@@ -17,6 +19,7 @@ if ($WorkerPath) {
     Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $worker
 }
 
+$previousClient = $env:VUMA_SHARED_TEST_CLIENT
 $previousShader = $env:VUMA_SHARED_TEST_SHADER
 $previousOwner = $env:VUMA_SHARED_OWNER
 $previousWorker = $env:VUMA_SHARED_WORKER
@@ -26,6 +29,7 @@ if ($BenchmarkCsv) { $BenchmarkCsv = [IO.Path]::GetFullPath($BenchmarkCsv) }
 if ($ReuseBenchmarkCsv) { $ReuseBenchmarkCsv = [IO.Path]::GetFullPath($ReuseBenchmarkCsv) }
 Push-Location $root
 try {
+    $env:VUMA_SHARED_TEST_CLIENT = $client
     $env:VUMA_SHARED_TEST_SHADER = $shader
     $env:VUMA_SHARED_OWNER = $owner
     $env:VUMA_SHARED_WORKER = $worker
@@ -57,6 +61,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Shared worker reuse benchmark failed.' }
     }
 } finally {
+    $env:VUMA_SHARED_TEST_CLIENT = $previousClient
     $env:VUMA_SHARED_TEST_SHADER = $previousShader
     $env:VUMA_SHARED_OWNER = $previousOwner
     $env:VUMA_SHARED_WORKER = $previousWorker
