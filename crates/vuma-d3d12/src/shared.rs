@@ -5,6 +5,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
+    sync::atomic::{AtomicU64, Ordering},
 };
 use vuma_core::workload::PAYLOAD_BYTES;
 
@@ -107,6 +108,80 @@ pub fn with_fenced_shared_buffer<T: Send>(
         initial,
         use_buffer,
     )
+}
+
+/// Aggregate local-memory cap for concurrent, fenced VUMA allocations.
+pub struct SharedAllocationPool {
+    cap: u64,
+    used: AtomicU64,
+}
+
+impl SharedAllocationPool {
+    pub fn new(local_cap: u64) -> Self {
+        Self {
+            cap: local_cap,
+            used: AtomicU64::new(0),
+        }
+    }
+
+    /// Bytes reserved for pending admissions, active allocations or
+    /// allocations whose retirement could not be confirmed.
+    pub fn used_bytes(&self) -> u64 {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    /// Reserve up to `allocation_cap` bytes before starting a worker. Charge
+    /// the actual allocation once admitted. An error after publishing the
+    /// allocation retains that charge to prevent premature budget reuse.
+    pub fn with_buffer<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 3],
+        allocation_cap: u64,
+        initial: &[u8],
+        use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
+        self.reserve(allocation_cap)?;
+        let mut charged = allocation_cap;
+        let mut published = false;
+        let [resource, producer, consumer] = names;
+        let result = with_fenced_shared_buffer(
+            worker,
+            resource,
+            producer,
+            consumer,
+            allocation_cap,
+            initial,
+            |allocation| {
+                self.release(charged - allocation.allocation_bytes);
+                charged = allocation.allocation_bytes;
+                published = true;
+                use_buffer(allocation)
+            },
+        );
+        if result.is_ok() || !published {
+            self.release(charged);
+        }
+        result
+    }
+
+    fn reserve(&self, bytes: u64) -> io::Result<()> {
+        self.used
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|&next| next <= self.cap)
+            })
+            .map(|_| ())
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "shared allocation pool budget unavailable",
+                )
+            })
+    }
+
+    fn release(&self, bytes: u64) {
+        self.used.fetch_sub(bytes, Ordering::Relaxed);
+    }
 }
 
 fn allocate_shared<T: Send>(
@@ -1359,6 +1434,80 @@ mod tests {
             |_| Ok(()),
         );
         assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+    }
+
+    #[test]
+    #[ignore = "requires native processes and a D3D12 hardware adapter"]
+    fn allocation_pool_follows_two_live_gpu_buffers() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let names = |slot| {
+            ["resource", "producer", "consumer"]
+                .map(|role| format!("Local\\VUMA-pool-{id}-{slot}-{role}"))
+        };
+        let first = names(0);
+        let second = names(1);
+        let third = names(2);
+        let first_names = first.each_ref().map(String::as_str);
+        let second_names = second.each_ref().map(String::as_str);
+        let third_names = third.each_ref().map(String::as_str);
+        let initial = [0x24; PAYLOAD_BYTES];
+        let replacement = [0xa1; PAYLOAD_BYTES];
+        let complete = |names: [&str; 3], entry: &SharedAllocation| -> io::Result<()> {
+            let [resource, producer, consumer] = names;
+            let result = replace_shared_buffer(
+                worker,
+                resource,
+                producer,
+                consumer,
+                entry.ready,
+                &initial,
+                &replacement,
+            )?;
+            if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                assert!(entry.debug_layer && result.debug_layer);
+            }
+            assert_eq!(result.bytes_verified, PAYLOAD_BYTES);
+            Ok(())
+        };
+        let pool = SharedAllocationPool::new(131072);
+        pool.with_buffer(worker, first_names, 65536, &initial, |a| {
+            assert_eq!(pool.used_bytes(), 65536);
+            pool.with_buffer(worker, second_names, 65536, &initial, |b| {
+                assert_eq!(pool.used_bytes(), 131072);
+                let denied = pool.with_buffer(worker, third_names, 65536, &initial, |_| Ok(()));
+                assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+                complete(second_names, b)
+            })?;
+            assert_eq!(pool.used_bytes(), 65536);
+            pool.with_buffer(worker, third_names, 65536, &initial, |c| {
+                complete(third_names, c)
+            })?;
+            complete(first_names, a)
+        })
+        .unwrap();
+        assert_eq!(pool.used_bytes(), 0);
+
+        let missing = pool.with_buffer(worker, first_names, 65536, &initial, |_| Ok(()));
+        assert!(matches!(missing, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        assert_eq!(pool.used_bytes(), 65536);
+        println!("shared pool | live_buffers=2 | peak_charge=131072 | denied_and_retried=verified | unconfirmed_charge=65536");
+    }
+
+    #[test]
+    fn allocation_pool_counts_outstanding_reservations() {
+        let pool = SharedAllocationPool::new(65536);
+        pool.reserve(65536).unwrap();
+        assert_eq!(pool.used_bytes(), 65536);
+        assert!(matches!(pool.reserve(1), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        assert_eq!(pool.used_bytes(), 65536);
+        pool.release(65536);
+        pool.reserve(1).unwrap();
+        assert_eq!(pool.used_bytes(), 1);
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added aggregate accounting for concurrent VUMA-owned shared allocations, with conservative handling of unconfirmed retirement.
+
 - Added fenced shared allocations of up to 1 MiB, with full initialization checks and bounded reads from inside larger buffers.
 
 - Verified VUMA-owned buffer retirement using a signal submitted on an external runtime's D3D12 queue.
