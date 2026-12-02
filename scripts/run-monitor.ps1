@@ -2,7 +2,8 @@
 
 param(
     [switch]$SmokeTest,
-    [string]$Screenshot
+    [string]$Screenshot,
+    [string]$QueueReport
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..'
@@ -11,5 +12,6 @@ $cli = Join-Path $root 'Cargo.toml'
 $monitorArgs = @('-NoProfile', '-STA', '-File', $monitor, '-Manifest', $cli)
 if ($SmokeTest) { $monitorArgs += '-SmokeTest' }
 if ($Screenshot) { $monitorArgs += @('-Screenshot', [IO.Path]::GetFullPath($Screenshot)) }
+if ($QueueReport) { $monitorArgs += @('-QueueReport', [IO.Path]::GetFullPath($QueueReport)) }
 powershell.exe @monitorArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

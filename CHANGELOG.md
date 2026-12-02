@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added calibrated D3D12 queue timestamps, local JSON capture and a hardware replay view in Monitor.
+
 - Added a bounded two-job D3D12 workload with cross-queue fences and readbacks verified against CPU Reference.
 
 - Added a DXGI budget and residency test with fence-ordered eviction, restoration, and a staged fallback under an artificial local policy cap.

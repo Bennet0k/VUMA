@@ -20,6 +20,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Rust-driven sparse pool | HARDWARE_VALIDATED | Two live buffers, two heap tiles, fences 1 and 2, four mapping operations and 16,384 checked bytes. Committed control passed. |
 | DXGI budget and residency probe | HARDWARE_VALIDATED | Local and non-local budget snapshots, one controlled Evict/MakeResident cycle, and a staged copy with a zero local policy cap. Both paths verified 4,096 bytes. |
 | Bounded cross-queue execution | HARDWARE_VALIDATED | GTX 1660, copy fence 4 and compute fence 2, two 4,096-byte outputs matching CPU Reference. Rust tests check admission pressure and reject incomplete fence receipts. |
+| Calibrated GPU timing and Monitor replay | HARDWARE_VALIDATED | Ten GTX 1660 captures showed no upload/compute overlap in this workload. CPU simulation and a captured hardware report both passed Monitor smoke tests. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
 
@@ -37,6 +38,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 - `scripts/test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse` verified the Rust-driven shared heap and forced committed comparison.
 - `scripts/test-gpu-residency.ps1 -RequireDebugLayer` exercised D3D12 eviction and restoration after the first fence, then verified the staged copy when an artificial policy cap disallowed local allocation.
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer` verified two independent buffers using D3D12 copy and compute queues, native queue waits and both final fence values.
+- `scripts/test-gpu-queues.ps1 -RequireDebugLayer -ReportPath target/queues.json` captured GPU timestamps. `scripts/run-monitor.ps1 -QueueReport target/queues.json -SmokeTest` exercised hardware replay. [Ten raw overlap observations](benchmarks/queue-overlap.csv)
 
 During development, Clippy flagged alignment syntax and a deprecated atomic method. Both were corrected. The Monitor smoke test initially hit an ambiguous Windows Forms font constructor. Explicit argument types fixed the failure. The captured dashboard was inspected after forcing visible layout for screenshot capture.
 

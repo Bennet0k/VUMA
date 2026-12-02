@@ -73,6 +73,8 @@ The queue test sends two independent buffers through copy and compute queues and
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer
 ```
 
+Add `-ReportPath target/queues.json` to capture the hardware timeline. Open it with `.\scripts\run-monitor.ps1 -QueueReport target/queues.json`.
+
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License

@@ -8,8 +8,8 @@
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | A budget-driven single-buffer residency test and staged fallback passed on GTX 1660. Adaptive migration across live allocations remains open. |
-| 6 · 0.6 | Asynchronous execution | Started. A bounded two-job batch passed across copy and compute queues. General dependency scheduling and measured overlap remain open. |
-| 7 · 0.7 | Monitor | Synthetic dashboard available. Live telemetry, replay, and diagnostic views pending. |
+| 6 · 0.6 | Asynchronous execution | A bounded two-job batch passed across copy and compute queues. Timestamp captures showed no overlap for the tested workload. General scheduling remains open. |
+| 7 · 0.7 | Monitor | Synthetic dashboard and hardware queue capture replay are available. Live updates and broader diagnostic views remain open. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
 | 9 · 0.9-beta | Stabilization | Cross-vendor tests, stress tests, performance profiling, and packaging. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
@@ -78,4 +78,10 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Use D3D12 queue waits to hand off upload, compute, and readback between dedicated queues.
 - [x] Bound each Rust queue instance to one active batch of up to two jobs and return backpressure while busy.
 - [x] Verify two different hardware outputs against CPU Reference and require both final fences.
-- [ ] Measure hardware overlap and add generalized dependency scheduling and persistent queue resources.
+- [x] Measure cross-queue timing with calibrated GPU timestamps. No overlap was observed across ten captures of the small workload.
+- [ ] Add generalized dependency scheduling, persistent queue resources and larger workloads for overlap experiments.
+
+## Phase 7 · Monitor
+
+- [x] Capture verified hardware queue timings as local JSON and replay them in the desktop Monitor.
+- [ ] Add live updates, playback history and diagnostic views for more hardware workloads.

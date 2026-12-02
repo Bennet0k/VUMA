@@ -21,6 +21,29 @@ pub struct Completed {
     pub copy_fence: usize,
     pub compute_fence: usize,
     pub outputs: Vec<[u8; PAYLOAD_BYTES]>,
+    pub timings: Option<Vec<JobTiming>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Interval {
+    pub begin_ns: i64,
+    pub end_ns: i64,
+}
+
+impl Interval {
+    pub fn overlap_ns(self, other: Self) -> u64 {
+        self.end_ns
+            .min(other.end_ns)
+            .saturating_sub(self.begin_ns.max(other.begin_ns))
+            .max(0) as u64
+    }
+}
+
+#[derive(Debug)]
+pub struct JobTiming {
+    pub upload: Interval,
+    pub compute: Interval,
+    pub readback: Interval,
 }
 
 impl Queue {
@@ -61,7 +84,14 @@ impl Queue {
 
 fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid GPU queue completion");
-    let body = reply.strip_prefix(b"VUMA-QUEUES/1\n").ok_or_else(invalid)?;
+    let (body, has_trace) = if let Some(body) = reply.strip_prefix(b"VUMA-QUEUES/2\n") {
+        (body, true)
+    } else {
+        (
+            reply.strip_prefix(b"VUMA-QUEUES/1\n").ok_or_else(invalid)?,
+            false,
+        )
+    };
     let cut = body.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
     let fields = std::str::from_utf8(&body[..cut]).map_err(|_| invalid())?;
     let numbers = fields
@@ -71,7 +101,13 @@ fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
     let [count, copy_fence, compute_fence, debug] = numbers.as_slice() else {
         return Err(invalid());
     };
-    let bytes = &body[cut + 1..];
+    let mut bytes = &body[cut + 1..];
+    let mut timings = None;
+    if has_trace {
+        let cut = bytes.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
+        timings = decode_timings(&bytes[..cut], jobs).ok_or_else(invalid)?;
+        bytes = &bytes[cut + 1..];
+    }
     if *count != jobs
         || *copy_fence != 2 * jobs
         || *compute_fence != jobs
@@ -86,7 +122,36 @@ fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
         copy_fence: *copy_fence,
         compute_fence: *compute_fence,
         outputs,
+        timings,
     })
+}
+
+fn decode_timings(bytes: &[u8], jobs: usize) -> Option<Option<Vec<JobTiming>>> {
+    if bytes == b"unavailable" {
+        return Some(None);
+    }
+    let ticks = std::str::from_utf8(bytes.strip_prefix(b"timed ")?)
+        .ok()?
+        .split_ascii_whitespace()
+        .map(|field| field.parse::<i64>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if ticks.len() != 6 * jobs {
+        return None;
+    }
+    let interval = |begin_ns, end_ns| (end_ns >= begin_ns).then_some(Interval { begin_ns, end_ns });
+    ticks
+        .as_chunks::<6>()
+        .0
+        .iter()
+        .map(|&[a, b, c, d, e, f]| {
+            Some(JobTiming {
+                upload: interval(a, b)?,
+                compute: interval(c, d)?,
+                readback: interval(e, f)?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -119,5 +184,16 @@ mod tests {
         let mut reply = b"VUMA-QUEUES/1\n2 4 2 1\n".to_vec();
         reply.extend([0; 2 * PAYLOAD_BYTES]);
         assert_eq!(decode(&reply, 2).unwrap().outputs.len(), 2);
+    }
+
+    #[test]
+    fn decodes_calibrated_intervals_and_checks_intersection() {
+        let jobs = decode_timings(b"timed 0 2 4 8 10 11 3 6 8 10 11 12", 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(jobs[0].compute.overlap_ns(jobs[1].upload), 2);
+        assert_eq!(jobs[0].upload.overlap_ns(jobs[1].readback), 0);
+        assert!(decode_timings(b"timed 0 2 4 3 10 11", 1).is_none());
+        assert!(decode_timings(b"unavailable", 2).unwrap().is_none());
     }
 }

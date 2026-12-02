@@ -152,7 +152,7 @@ pub fn run_residency(worker: &Path, cap: u64) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-pub fn run_queues(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+pub fn run_queues(worker: &Path, shader: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     const LEN: usize = workload::PAYLOAD_BYTES;
     let inputs: [[u8; LEN]; 2] =
         [3, 11].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
@@ -161,6 +161,9 @@ pub fn run_queues(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
         if workload::run_with_input(Backend::Reference, input)?.output != *output {
             return Err(vuma_core::Error::VerificationFailed.into());
         }
+    }
+    if json {
+        return queues_json(&completed).map_err(Into::into);
     }
     println!(
         "Hardware queues | debug_layer={} | copy_fence={} | compute_fence={}",
@@ -177,5 +180,69 @@ pub fn run_queues(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
         completed.outputs.len(),
         completed.outputs.len() * LEN
     );
+    if let Some(timings) = completed.timings {
+        for (index, job) in timings.iter().enumerate() {
+            for (name, stage) in [
+                ("upload", job.upload),
+                ("compute", job.compute),
+                ("readback", job.readback),
+            ] {
+                println!(
+                    "GPU timing | job={} | stage={name} | begin_ns={} | end_ns={}",
+                    index + 1,
+                    stage.begin_ns,
+                    stage.end_ns
+                );
+            }
+        }
+        if let [first, second] = timings.as_slice() {
+            println!(
+                "GPU timing | estimated_upload_compute_overlap_ns={}",
+                first.compute.overlap_ns(second.upload)
+            );
+        }
+    } else {
+        println!("GPU timing | unavailable on this adapter");
+    }
     Ok(())
+}
+
+fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
+    use std::io::Write;
+    let output = io::stdout();
+    let mut out = output.lock();
+    write!(
+        out,
+        r#"{{"schema":1,"mode":"hardware-queues","correct":true,"debug_layer":{},"copy_fence":{},"compute_fence":{},"jobs":{},"bytes_verified":{},"timings":"#,
+        completed.debug_layer,
+        completed.copy_fence,
+        completed.compute_fence,
+        completed.outputs.len(),
+        completed.outputs.len() * workload::PAYLOAD_BYTES
+    )?;
+    if let Some(timings) = &completed.timings {
+        write!(out, "[")?;
+        for (index, job) in timings.iter().enumerate() {
+            if index != 0 {
+                write!(out, ",")?;
+            }
+            write!(out, "{{")?;
+            for (separator, name, interval) in [
+                ("", "upload", job.upload),
+                (",", "compute", job.compute),
+                (",", "readback", job.readback),
+            ] {
+                write!(
+                    out,
+                    r#"{separator}"{name}":{{"begin_ns":{},"end_ns":{}}}"#,
+                    interval.begin_ns, interval.end_ns
+                )?;
+            }
+            write!(out, "}}")?;
+        }
+        write!(out, "]")?;
+    } else {
+        write!(out, "null")?;
+    }
+    writeln!(out, "}}")
 }

@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$Manifest,
     [switch]$SmokeTest,
-    [string]$Screenshot
+    [string]$Screenshot,
+    [string]$QueueReport
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,7 +35,8 @@ $layout.Dock = 'Fill'
 $layout.Padding = [Windows.Forms.Padding]::new(24)
 $layout.ColumnCount = 1
 $layout.RowCount = 5
-foreach ($height in 90, 46, 0, 142, 30) {
+$tableHeight = if ($QueueReport) { 180 } else { 142 }
+foreach ($height in 90, 46, 0, $tableHeight, 30) {
     $style = if ($height) { [Windows.Forms.RowStyle]::new('Absolute', $height) } else { [Windows.Forms.RowStyle]::new('Percent', 100) }
     [void]$layout.RowStyles.Add($style)
 }
@@ -54,7 +56,8 @@ function New-MonitorLabel($text, $color, $size, $weight) {
 $title = New-MonitorLabel 'VUMA Monitor' $primary 26 Bold
 $title.Location = [Drawing.Point]::new(0, 0)
 $header.Controls.Add($title)
-$subtitle = New-MonitorLabel 'CPU-only simulation  /  Synthetic buffer coherency' $secondary 11 Regular
+$subtitleText = if ($QueueReport) { 'Hardware replay  /  D3D12 copy and compute queues' } else { 'CPU-only simulation  /  Synthetic buffer coherency' }
+$subtitle = New-MonitorLabel $subtitleText $secondary 11 Regular
 $subtitle.Location = [Drawing.Point]::new(3, 54)
 $header.Controls.Add($subtitle)
 
@@ -62,7 +65,7 @@ $toolbar = New-Object Windows.Forms.Panel
 $toolbar.Dock = 'Fill'
 $layout.Controls.Add($toolbar, 0, 1)
 $refresh = New-Object Windows.Forms.Button
-$refresh.Text = 'Run workload'
+$refresh.Text = if ($QueueReport) { 'Reload capture' } else { 'Run workload' }
 $refresh.Size = [Drawing.Size]::new(140, 32)
 $refresh.FlatStyle = 'Flat'
 $refresh.FlatAppearance.BorderColor = $coherencyColor
@@ -76,10 +79,10 @@ $toolbar.Controls.Add($status)
 $chart = New-Object Windows.Forms.DataVisualization.Charting.Chart
 $chart.Dock = 'Fill'
 $chart.BackColor = $surface
-$chart.AccessibleName = 'Simulated transfers by backend, in bytes'
+$chart.AccessibleName = if ($QueueReport) { 'Captured GPU stage durations, in microseconds' } else { 'Simulated transfers by backend, in bytes' }
 $area = [Windows.Forms.DataVisualization.Charting.ChartArea]::new('Transfers')
 $area.BackColor = $surface
-$area.AxisY.Title = 'Bytes per workload'
+$area.AxisY.Title = if ($QueueReport) { 'GPU duration (us)' } else { 'Bytes per workload' }
 $area.AxisY.TitleForeColor = $secondary
 $area.AxisY.Minimum = 0
 $area.AxisY.MajorGrid.LineColor = [Drawing.ColorTranslator]::FromHtml('#334155')
@@ -95,12 +98,14 @@ $legend.BackColor = $surface
 $legend.ForeColor = $primary
 $legend.Docking = 'Top'
 $chart.Legends.Add($legend)
-foreach ($name in 'Upload', 'Readback') {
+$seriesNames = if ($QueueReport) { @('Upload', 'Compute', 'Readback') } else { @('Upload', 'Readback') }
+foreach ($name in $seriesNames) {
     $series = [Windows.Forms.DataVisualization.Charting.Series]::new($name)
     $series.ChartType = 'Column'
-    $series.Color = if ($name -eq 'Upload') { $uploadColor } else { $readbackColor }
+    $series.Color = switch ($name) { 'Upload' { $uploadColor } 'Compute' { $coherencyColor } default { $readbackColor } }
     $series.IsValueShownAsLabel = $true
     $series.LabelForeColor = $primary
+    if ($QueueReport) { $series.LabelFormat = '0.00' }
     $chart.Series.Add($series)
 }
 $layout.Controls.Add($chart, 0, 2)
@@ -112,8 +117,11 @@ $table.View = 'Details'
 $table.FullRowSelect = $true
 $table.BackColor = $surface
 $table.ForeColor = $primary
-$table.AccessibleName = 'Transfer counters by backend'
-foreach ($column in 'Backend', 'Uploads', 'Readbacks', 'Upload bytes', 'Readback bytes', 'Backing bytes') {
+$table.AccessibleName = if ($QueueReport) { 'Hardware queue stage timing' } else { 'Transfer counters by backend' }
+$columns = if ($QueueReport) { @('Job', 'Stage', 'Begin (ns)', 'End (ns)', 'Duration (us)') } else {
+    @('Backend', 'Uploads', 'Readbacks', 'Upload bytes', 'Readback bytes', 'Backing bytes')
+}
+foreach ($column in $columns) {
     [void]$table.Columns.Add($column, 110)
 }
 $layout.Controls.Add($table, 0, 3)
@@ -121,15 +129,66 @@ $footer = New-MonitorLabel '' $secondary 9 Regular
 $footer.Anchor = 'Left'
 $layout.Controls.Add($footer, 0, 4)
 
+function Read-QueueCapture {
+    $file = Get-Item -LiteralPath $QueueReport
+    if ($file.PSIsContainer -or $file.Length -gt 65536) { throw 'Expected a VUMA queue capture up to 64 KiB.' }
+    $report = (Get-Content -Raw -LiteralPath $file.FullName) | ConvertFrom-Json
+    if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queues' -or
+        $report.correct -isnot [bool] -or !$report.correct -or
+        $report.jobs -notin 1, 2 -or $report.compute_fence -ne $report.jobs -or
+        $report.copy_fence -ne (2 * $report.jobs) -or $report.bytes_verified -ne (4096 * $report.jobs)) {
+        throw 'This capture is not a verified VUMA hardware queue report.'
+    }
+
+    $footer.Text = 'Copy fence {0}  /  Compute fence {1}  /  {2:N0} verified bytes' -f $report.copy_fence, $report.compute_fence, $report.bytes_verified
+    if ($null -eq $report.timings) {
+        $status.Text = 'Verified capture. GPU timestamps were unavailable.'
+        return
+    }
+    if ($report.timings.Count -ne $report.jobs) { throw 'Timing rows do not match the capture job count.' }
+    $rows = foreach ($index in 0..($report.jobs - 1)) {
+        foreach ($stage in 'Upload', 'Compute', 'Readback') {
+            $interval = $report.timings[$index].$stage
+            if ($null -eq $interval -or
+                ($interval.begin_ns -isnot [int] -and $interval.begin_ns -isnot [long]) -or
+                ($interval.end_ns -isnot [int] -and $interval.end_ns -isnot [long]) -or
+                $interval.end_ns -lt $interval.begin_ns) {
+                throw 'The capture contains an invalid GPU interval.'
+            }
+            [pscustomobject]@{
+                Job = $index + 1
+                Stage = $stage
+                Begin = [long]$interval.begin_ns
+                End = [long]$interval.end_ns
+                Duration = ([double]$interval.end_ns - [double]$interval.begin_ns) / 1000
+            }
+        }
+    }
+    foreach ($row in $rows) {
+        [void]$chart.Series[$row.Stage].Points.AddXY(('Job {0}' -f $row.Job), $row.Duration)
+        $item = $table.Items.Add([string]$row.Job)
+        foreach ($value in $row.Stage, ('{0:N0}' -f $row.Begin), ('{0:N0}' -f $row.End), ('{0:N2}' -f $row.Duration)) {
+            [void]$item.SubItems.Add($value)
+        }
+    }
+    if ($SmokeTest -and ($table.Items.Count -ne (3 * $report.jobs) -or
+        $chart.Series['Compute'].Points.Count -ne $report.jobs)) { throw 'Failed to render hardware capture.' }
+    $status.Text = '{0} hardware jobs match CPU Reference' -f $report.jobs
+}
+
 function Update-Monitor {
     $refresh.Enabled = $false
-    $status.Text = 'Running workload...'
+    $status.Text = if ($QueueReport) { 'Reading capture...' } else { 'Running workload...' }
     $status.ForeColor = $coherencyColor
     $status.Refresh()
     $table.Items.Clear()
     foreach ($series in $chart.Series) { $series.Points.Clear() }
     $footer.Text = ''
     try {
+        if ($QueueReport) {
+            Read-QueueCapture
+            return
+        }
         $json = cargo run --quiet --locked --manifest-path $Manifest -p vuma-cli -- workload --json
         if ($LASTEXITCODE -ne 0) { throw 'Synthetic workload failed. See the terminal for details.' }
         $report = $json | ConvertFrom-Json

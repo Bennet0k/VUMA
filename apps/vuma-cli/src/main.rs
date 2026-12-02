@@ -34,11 +34,14 @@ fn run() -> Result<(), Box<dyn Error>> {
             hardware::run_residency(worker.as_ref(), cap.parse()?)?
         }
         [cmd, worker, shader] if cmd == "gpu-queues" => {
-            hardware::run_queues(worker.as_ref(), shader.as_ref())?
+            hardware::run_queues(worker.as_ref(), shader.as_ref(), false)?
+        }
+        [cmd, worker, shader, flag] if cmd == "gpu-queues" && flag == "--json" => {
+            hardware::run_queues(worker.as_ref(), shader.as_ref(), true)?
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-queues <worker> <shader>]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-residency <worker> <local-cap-bytes> | gpu-queues <worker> <shader> [--json]]"
                 .into(),
         ),
     }

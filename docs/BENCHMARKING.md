@@ -42,3 +42,7 @@ Reproduce the two measurements with the following commands. [Runtime CSV](benchm
 ./scripts/benchmark.ps1 -Dirty -Iterations 60 -Raw
 cargo test --locked --release -p vuma-core profile_dirty_marks -- --ignored --nocapture
 ```
+
+## Cross-queue overlap
+
+On the GTX 1660 with the debug layer enabled, ten independent two-job runs matched CPU Reference. The calibrated compute interval of job 1 and upload interval of job 2 had zero estimated intersection in all ten runs. Each job uses a 4,096-byte buffer and two short dispatches. Timing is bottom-of-pipe, normalized to the copy queue calibration, and may drift when idle. These samples do not establish throughput or overlap for larger workloads. [Raw timing pairs](benchmarks/queue-overlap.csv) · [D3D12 timing documentation](https://learn.microsoft.com/en-us/windows/win32/direct3d12/timing)

@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer)
+param([switch]$RequireDebugLayer, [string]$ReportPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'target/gpu-queues'
 $worker = Join-Path $out 'worker.exe'
 $shader = Join-Path $out 'buffer_write.dxil'
+if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $worker
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
 
@@ -19,4 +20,13 @@ try {
     }
     if ($RequireDebugLayer -and !($report -match 'debug_layer=enabled')) { throw 'The D3D12 debug layer is required.' }
     $report
+    if ($ReportPath) {
+        $json = cargo run --quiet --locked -p vuma-cli -- gpu-queues $worker $shader --json
+        if ($LASTEXITCODE -ne 0) { throw 'Hardware report capture failed.' }
+        $capture = $json | ConvertFrom-Json
+        if ($capture.schema -ne 1 -or $capture.mode -ne 'hardware-queues' -or
+            !$capture.correct -or $capture.bytes_verified -ne 8192 -or
+            ($RequireDebugLayer -and !$capture.debug_layer)) { throw 'Capture did not pass validation.' }
+        [IO.File]::WriteAllText($ReportPath, ($json -join [Environment]::NewLine))
+    }
 } finally { Pop-Location }
