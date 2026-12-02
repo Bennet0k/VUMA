@@ -169,7 +169,8 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
         std::printf("%s\n%u %u 1\n", bc1 ? "VUMA-TEXTURE-BC1/1" : "VUMA-TEXTURE/1",
                     unsigned(hardware.debug_layer), footprints[0].Footprint.RowPitch);
     } else {
-        std::printf("VUMA-TEXTURE-MIPS/1\n%u %u %u 1\n", unsigned(hardware.debug_layer), levels, selected);
+        std::printf("%s\n%u %u %u 1\n", bc1 ? "VUMA-TEXTURE-BC1-MIPS/1" : "VUMA-TEXTURE-MIPS/1",
+                    unsigned(hardware.debug_layer), levels, selected);
         for (UINT level = 0; level < levels; ++level) {
             const auto& placed = footprints[level];
             std::printf("%u %u %u %llu\n", mips[level].width, mips[level].height,
@@ -182,13 +183,16 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        const bool multi = argc == 6 && std::wstring_view(argv[1]) == L"--mips";
-        const bool bc1 = argc == 8 && std::wstring_view(argv[1]) == L"--bc1";
+        const bool bc1_mips = argc == 6 && std::wstring_view(argv[1]) == L"--bc1-mips";
+        const bool multi = bc1_mips || (argc == 6 && std::wstring_view(argv[1]) == L"--mips");
+        const bool bc1 = bc1_mips || (argc == 8 && std::wstring_view(argv[1]) == L"--bc1");
         if (!multi && !bc1 && argc != 7) throw std::runtime_error("Expected a rectangle or a mip chain");
         const int base = (multi || bc1) ? 2 : 1;
         const auto width = dimension(argv[base]), height = dimension(argv[base + 1]);
         const auto levels = multi ? dimension(argv[4]) : 1;
         const auto selected = multi ? dimension(argv[5]) : 0;
+        if (bc1 && ((width | height) % 4 != 0))
+            throw std::runtime_error("BC1 base dimensions must align to blocks");
         const auto mips = shape(width, height, levels, bc1);
         if (selected >= levels) throw std::runtime_error("Invalid target mip");
         D3D12_BOX box{};
@@ -197,7 +201,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto patch_width = dimension(argv[base + 4]), patch_height = dimension(argv[base + 5]);
             if (!patch_width || !patch_height || x + patch_width > width || y + patch_height > height)
                 throw std::runtime_error("Invalid texture rectangle");
-            if (bc1 && ((width | height | x | y | patch_width | patch_height) % 4 != 0))
+            if (bc1 && ((x | y | patch_width | patch_height) % 4 != 0))
                 throw std::runtime_error("BC1 dimensions and rectangles must align to blocks");
             box = {x, y, 0, x + patch_width, y + patch_height, 1};
         }

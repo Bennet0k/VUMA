@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added BC1 mip-chain copies and isolated replacement of a 1 × 1 level, including validation of complete blocks at the mip tail.
+
 - Added a BC1 round trip and block-aligned rectangle update with byte checks and guest row padding preservation.
 
 - Added live DXGI budget notifications with timed query fallback and local replay of wait outcomes.

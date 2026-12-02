@@ -152,43 +152,79 @@ pub fn execute_mips(
     initial: &[u8],
     replacement: &[u8],
 ) -> io::Result<MipCompleted> {
-    let bad_size = || io::Error::new(io::ErrorKind::InvalidInput, "invalid RGBA8 mip layout");
-    let base = layouts.first().ok_or_else(bad_size)?;
-    let target = layouts.get(selected).ok_or_else(bad_size)?;
-    if base.width() > 256 || base.height() > 256 || layouts.len() > 9 || layouts.len() < 2 {
-        return Err(bad_size());
-    }
-    let canonical = Rgba8Layout::mips(base.width(), base.height(), layouts.len(), 1)
-        .map_err(io::Error::other)?;
-    if layouts.iter().zip(&canonical).any(|(actual, expected)| {
-        actual.width() != expected.width() || actual.height() != expected.height()
-    }) {
-        return Err(bad_size());
-    }
-    let len = canonical
+    let shapes: Vec<_> = layouts
         .iter()
-        .map(|layout| layout.packed_len())
-        .sum::<usize>();
-    if initial.len() != len || replacement.len() != target.packed_len() {
+        .map(|m| [m.width(), m.height(), m.height(), m.row_bytes()])
+        .collect();
+    execute_mip_chain(worker, &shapes, selected, initial, replacement, false)
+}
+
+/// Verify a block-compressed chain before and after replacing one entire mip.
+pub fn execute_bc1_mips(
+    worker: &Path,
+    layouts: &[Bc1Layout],
+    selected: usize,
+    initial: &[u8],
+    replacement: &[u8],
+) -> io::Result<MipCompleted> {
+    let shapes: Vec<_> = layouts
+        .iter()
+        .map(|m| [m.width(), m.height(), m.block_rows(), m.row_bytes()])
+        .collect();
+    execute_mip_chain(worker, &shapes, selected, initial, replacement, true)
+}
+
+fn execute_mip_chain(
+    worker: &Path,
+    layouts: &[[usize; 4]],
+    selected: usize,
+    initial: &[u8],
+    replacement: &[u8],
+    bc1: bool,
+) -> io::Result<MipCompleted> {
+    let bad_size = || io::Error::new(io::ErrorKind::InvalidInput, "invalid mip layout");
+    let &[width, height, _, _] = layouts.first().ok_or_else(bad_size)?;
+    let &[_, _, target_rows, target_row_bytes] = layouts.get(selected).ok_or_else(bad_size)?;
+    if width > 256 || height > 256 || layouts.len() > 9 || layouts.len() < 2 {
         return Err(bad_size());
     }
-    let offset = layouts[..selected]
-        .iter()
-        .map(|layout| layout.packed_len())
-        .sum::<usize>();
+    let block = if bc1 { 4 } else { 1 };
+    let bytes_per_block = if bc1 { 8 } else { 4 };
+    let max_levels = (usize::BITS - width.max(height).leading_zeros()) as usize;
+    if !width.is_multiple_of(block) || !height.is_multiple_of(block) || layouts.len() > max_levels {
+        return Err(bad_size());
+    }
+    for (level, shape) in layouts.iter().enumerate() {
+        let w = (width >> level).max(1);
+        let h = (height >> level).max(1);
+        if *shape != [w, h, h.div_ceil(block), w.div_ceil(block) * bytes_per_block] {
+            return Err(bad_size());
+        }
+    }
+    let packed_len = |[_, _, rows, row_bytes]: &[usize; 4]| rows * row_bytes;
+    let len = layouts.iter().map(packed_len).sum::<usize>();
+    if initial.len() != len || replacement.len() != target_rows * target_row_bytes {
+        return Err(bad_size());
+    }
+    let offset = layouts[..selected].iter().map(packed_len).sum::<usize>();
     let mut expected = initial.to_vec();
     expected[offset..offset + replacement.len()].copy_from_slice(replacement);
     let args = [
-        "--mips".to_owned(),
-        base.width().to_string(),
-        base.height().to_string(),
+        if bc1 { "--bc1-mips" } else { "--mips" }.to_owned(),
+        width.to_string(),
+        height.to_string(),
         layouts.len().to_string(),
         selected.to_string(),
     ];
     let input = [initial, replacement].concat();
     let reply = run_worker_with_reply_limit(worker, args, &input, (2 * len + 512) as u64)?;
     let mut fields = reply.splitn(3 + layouts.len(), |&byte| byte == b'\n');
-    if fields.next() != Some(b"VUMA-TEXTURE-MIPS/1".as_slice()) {
+    let protocol: &[u8] = if bc1 {
+        b"VUMA-TEXTURE-BC1-MIPS/1"
+    } else {
+        b"VUMA-TEXTURE-MIPS/1"
+    };
+    if fields.next() != Some(protocol) {
         return Err(invalid_reply());
     }
     let header = fields.next().ok_or_else(invalid_reply)?;
@@ -200,7 +236,7 @@ pub fn execute_mips(
     };
     let mut footprints = Vec::with_capacity(layouts.len());
     let mut prior_end = 0;
-    for layout in layouts {
+    for &[expected_width, expected_height, rows, row_bytes] in layouts {
         let line = std::str::from_utf8(fields.next().ok_or_else(invalid_reply)?)
             .map_err(|_| invalid_reply())?;
         let values = line
@@ -211,9 +247,9 @@ pub fn execute_mips(
         let &[width, height, row_pitch, offset] = values.as_slice() else {
             return Err(invalid_reply());
         };
-        if width != layout.width()
-            || height != layout.height()
-            || row_pitch != layout.row_bytes().next_multiple_of(256)
+        if width != expected_width
+            || height != expected_height
+            || row_pitch != row_bytes.next_multiple_of(256)
             || !offset.is_multiple_of(512)
             || offset < prior_end
             || (footprints.is_empty() && offset != 0)
@@ -221,7 +257,7 @@ pub fn execute_mips(
             return Err(invalid_reply());
         }
         prior_end = offset
-            .checked_add((height - 1) * row_pitch + layout.row_bytes())
+            .checked_add((rows - 1) * row_pitch + row_bytes)
             .ok_or_else(invalid_reply)?;
         footprints.push(MipFootprint { row_pitch, offset });
     }

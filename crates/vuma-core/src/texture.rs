@@ -150,18 +150,55 @@ impl Rgba8Layout {
     }
 }
 
-/// Row layout of a BC1 image with dimensions aligned to whole 4×4 blocks.
+/// Row layout of a BC1 image stored as whole 4×4 blocks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bc1Layout {
+    width: usize,
+    height: usize,
     blocks: Rgba8Layout,
 }
 
 impl Bc1Layout {
     pub fn new(width: usize, height: usize, pitch: usize) -> Result<Self, Error> {
         Self::require_block_alignment([width, height])?;
+        Self::with_pitch(width, height, pitch)
+    }
+
+    fn with_pitch(width: usize, height: usize, pitch: usize) -> Result<Self, Error> {
         Ok(Self {
-            blocks: Rgba8Layout::with_unit(width / 4, height / 4, pitch, 8)?,
+            width,
+            height,
+            blocks: Rgba8Layout::with_unit(width.div_ceil(4), height.div_ceil(4), pitch, 8)?,
         })
+    }
+
+    /// Describe a BC1 chain with a block-aligned base and whole blocks at every level.
+    pub fn mips(
+        width: usize,
+        height: usize,
+        levels: usize,
+        row_alignment: usize,
+    ) -> Result<Vec<Self>, Error> {
+        Self::require_block_alignment([width, height])?;
+        let max_levels = (usize::BITS - width.max(height).leading_zeros()) as usize;
+        if width == 0 || height == 0 || !(1..=max_levels).contains(&levels) {
+            return Err(Error::InvalidSize);
+        }
+        if !row_alignment.is_power_of_two() {
+            return Err(Error::InvalidAlignment);
+        }
+        (0..levels)
+            .map(|level| {
+                let width = (width >> level).max(1);
+                let height = (height >> level).max(1);
+                let pitch = width
+                    .div_ceil(4)
+                    .checked_mul(8)
+                    .and_then(|row| row.checked_next_multiple_of(row_alignment))
+                    .ok_or(Error::Overflow)?;
+                Self::with_pitch(width, height, pitch)
+            })
+            .collect()
     }
 
     fn require_block_alignment<const N: usize>(values: [usize; N]) -> Result<(), Error> {
@@ -172,11 +209,23 @@ impl Bc1Layout {
     }
 
     pub fn width(self) -> usize {
-        self.blocks.width() * 4
+        self.width
     }
 
     pub fn height(self) -> usize {
-        self.blocks.height() * 4
+        self.height
+    }
+
+    pub fn block_rows(self) -> usize {
+        self.blocks.height()
+    }
+
+    pub fn row_pitch(self) -> usize {
+        self.blocks.row_pitch()
+    }
+
+    pub fn byte_len(self) -> usize {
+        self.blocks.byte_len()
     }
 
     pub fn row_bytes(self) -> usize {
@@ -198,6 +247,17 @@ impl Bc1Layout {
     /// Replace the blocks within the rectangle, expressed in texels.
     pub fn patch_packed(self, image: &mut [u8], source: &[u8], rect: Rect) -> Result<(), Error> {
         Self::require_block_alignment([rect.x, rect.y, rect.width, rect.height])?;
+        if rect
+            .x
+            .checked_add(rect.width)
+            .is_none_or(|right| right > self.width)
+            || rect
+                .y
+                .checked_add(rect.height)
+                .is_none_or(|bottom| bottom > self.height)
+        {
+            return Err(Error::OutOfBounds);
+        }
         self.blocks.patch_packed(
             image,
             source,
@@ -214,6 +274,39 @@ impl Bc1Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bc1_mip_tails_keep_whole_storage_blocks() {
+        let levels = Bc1Layout::mips(20, 12, 5, 16).unwrap();
+        let geometry: Vec<_> = levels
+            .iter()
+            .map(|m| (m.width(), m.height(), m.row_pitch(), m.packed_len()))
+            .collect();
+        assert_eq!(
+            geometry,
+            [
+                (20, 12, 48, 120),
+                (10, 6, 32, 48),
+                (5, 3, 16, 16),
+                (2, 1, 16, 8),
+                (1, 1, 16, 8)
+            ]
+        );
+        assert_eq!(Bc1Layout::mips(20, 12, 6, 16), Err(Error::InvalidSize));
+        assert_eq!(Bc1Layout::mips(21, 12, 5, 16), Err(Error::InvalidAlignment));
+        let mut tail = [0x11; 8];
+        let outside = Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 4,
+        };
+        assert_eq!(
+            levels[4].patch_packed(&mut tail, &[0x22; 8], outside),
+            Err(Error::OutOfBounds)
+        );
+        assert_eq!(tail, [0x11; 8]);
+    }
 
     #[test]
     fn bc1_updates_only_aligned_blocks_and_keeps_guest_padding() {

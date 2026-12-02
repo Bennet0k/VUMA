@@ -27,4 +27,10 @@ try {
         throw 'BC1 texture test failed verification.'
     }
     $bc1
+    $bc1Mips = cargo run --quiet --locked -p vuma-cli -- gpu-texture-bc1-mips $worker
+    if ($LASTEXITCODE -ne 0 -or !($bc1Mips -match 'format=BC1 \| mips=5 \| replaced_mip=4 \| bytes_verified=400 \| padding=preserved') -or
+        ($RequireDebugLayer -and !($bc1Mips -match 'debug_layer=enabled'))) {
+        throw 'BC1 mip isolation failed verification.'
+    }
+    $bc1Mips
 } finally { Pop-Location }

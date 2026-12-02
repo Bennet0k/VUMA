@@ -113,6 +113,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify a single-mip RGBA8 round trip and a rectangular update across different guest and D3D12 row pitches.
 - [x] Verify four RGBA8 mip levels and replace one level while preserving the other three.
 - [x] Verify a single-mip BC1 round trip and a block-aligned rectangle update with different guest and D3D12 row pitches.
+- [x] Verify five BC1 mip levels down to 1 × 1 and replace the final level while preserving the other four.
 - [x] Verify native queue handles, fence receipts, and worker restart without changing caller data on failure.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
 

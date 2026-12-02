@@ -619,6 +619,45 @@ pub fn run_texture_bc1(worker: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+pub fn run_texture_bc1_mips(worker: &Path) -> Result<(), Box<dyn Error>> {
+    use vuma_core::texture::Bc1Layout;
+
+    let layouts = Bc1Layout::mips(20, 12, 5, 16)?;
+    let selected = 4;
+    let input: Vec<_> = (0..layouts.iter().map(|m| m.packed_len()).sum::<usize>())
+        .map(|i| ((i * 13 + 19) % 253) as u8)
+        .collect();
+    let replacement = vec![0xaa; layouts[selected].packed_len()];
+    let report =
+        vuma_d3d12::texture::execute_bc1_mips(worker, &layouts, selected, &input, &replacement)?;
+    let mut offset = 0;
+    for (layout, native) in layouts.iter().zip(&report.footprints) {
+        let mut guest = vec![0x5a; layout.byte_len()];
+        let packed = &report.packed[offset..offset + layout.packed_len()];
+        layout.write_packed(&mut guest, packed)?;
+        if layout.pack(&guest)? != packed
+            || guest
+                .chunks_exact(layout.row_pitch())
+                .any(|row| row[layout.row_bytes()..].iter().any(|&byte| byte != 0x5a))
+        {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+        println!(
+            "BC1 mip | size={}x{} | block_rows={} | native_pitch={} | copy_offset={}",
+            layout.width(),
+            layout.height(),
+            layout.block_rows(),
+            native.row_pitch,
+            native.offset
+        );
+        offset += layout.packed_len();
+    }
+    println!("PASS | format=BC1 | mips={} | replaced_mip={selected} | bytes_verified={} | padding=preserved | debug_layer={}",
+        layouts.len(), report.verified_bytes,
+        if report.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}
+
 pub fn run_texture_mips(worker: &Path) -> Result<(), Box<dyn Error>> {
     use vuma_core::texture::Rgba8Layout;
     let layouts = Rgba8Layout::mips(37, 19, 4, 16)?;

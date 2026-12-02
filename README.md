@@ -84,7 +84,7 @@ The native adapter test checks single-buffer and queued C ABI requests, includin
 
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Verified compatibility](docs/COMPATIBILITY.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
-For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and then, in a separate case, replaces one level of a four-level mip chain. The same script also checks a block-aligned BC1 patch. All three checks verify surrounding data and preserve guest padding.
+For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and then, in a separate case, replaces one level of a four-level mip chain. The same script checks a block-aligned BC1 patch and replacement of the 1 × 1 level in a five-level BC1 chain. Each check verifies surrounding data and preserves guest padding.
 
 Run `.\scripts\test-gpu-dirty-copy.ps1 -RequireDebugLayer` to check two 64-byte hardware patches against a full bounding-interval copy and verify retry after a missing fence.
 
