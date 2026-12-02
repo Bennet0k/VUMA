@@ -147,56 +147,52 @@ static void run(const Hardware& hardware, IDXGIAdapter3* adapter, bool resident,
 }
 
 
-static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter,
-                        const std::array<Bytes, 5>& input) {
+static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter) {
     const auto& device = hardware.device;
     Transfer transfer(device.Get());
     ComPtr<ID3D12Resource> local;
     bool active = false;
     Bytes last_local{};
-    std::vector<Bytes> output;
-    output.reserve(7);
-    std::array<Budget, 5> budgets{};
-    std::array<const char*, 5> action{};
-    std::array<bool, 5> placements{};
-    std::array<UINT64, 5> fences{};
-    // This cap is local to the test. It never changes reservations or system budgets.
-    constexpr std::array<UINT64, 5> caps{AllocationBytes, 0, AllocationBytes, 0, AllocationBytes};
-    for (size_t step = 0; step < input.size(); ++step) {
-        budgets[step] = query(adapter);
-        const bool resident = can_place(budgets[step], caps[step]);
-        placements[step] = resident;
-        action[step] = "none";
+    std::printf("VUMA-RESIDENCY-SESSION/2\n%u\n", unsigned(hardware.debug_layer));
+    for (unsigned step = 0; step < 5; ++step) {
+        print_budget(query(adapter));
+        if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report DXGI budget");
+        const int command = std::fgetc(stdin);
+        Bytes input{};
+        if ((command != 'R' && command != 'S') ||
+            std::fread(input.data(), 1, input.size(), stdin) != input.size() || std::ferror(stdin))
+            throw std::runtime_error("Expected a complete residency request");
+        const bool resident = command == 'R';
+        if (resident && !can_place(query(adapter), AllocationBytes))
+            throw std::runtime_error("Local budget declined before the residency request");
+        const char* action = "none";
+        std::array<Bytes, 2> output{};
+        size_t count = 0;
         if (resident && !local) {
             local = buffer(device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                            D3D12_RESOURCE_FLAG_NONE);
             active = true;
-            action[step] = "create";
+            action = "create";
         } else if (active && !resident) {
             ID3D12Pageable* objects[]{local.Get()};
             check(device->Evict(1, objects), "Evict completed session buffer");
             active = false;
-            action[step] = "evict";
+            action = "evict";
         } else if (resident && !active) {
             ID3D12Pageable* objects[]{local.Get()};
             check(device->MakeResident(1, objects), "Restore completed session buffer");
             active = true;
-            action[step] = "restore";
-            // Verify preserved contents before replacing them with this step's input.
-            output.push_back(transfer.copy(local.Get(), last_local, false));
+            action = "restore";
+            output[count++] = transfer.copy(local.Get(), last_local, false);
         }
-        output.push_back(transfer.copy(resident ? local.Get() : nullptr, input[step]));
-        if (resident) last_local = input[step];
-        fences[step] = transfer.last_fence();
+        output[count++] = transfer.copy(resident ? local.Get() : nullptr, input);
+        if (resident) last_local = input;
+        if (hardware.debug_layer) validate_debug_messages(device.Get());
+        if (std::printf("%s %s %llu\n", resident ? "resident" : "staged", action, transfer.last_fence()) < 0 ||
+            std::fwrite(output.data(), sizeof(Bytes), count, stdout) != count || std::fflush(stdout) != 0)
+            throw std::runtime_error("Cannot report residency stage");
     }
-    if (hardware.debug_layer) validate_debug_messages(device.Get());
-    std::printf("VUMA-RESIDENCY-SESSION/1\n%u\n", unsigned(hardware.debug_layer));
-    for (size_t step = 0; step < input.size(); ++step) {
-        print_budget(budgets[step]);
-        std::printf("%s %s %llu\n", placements[step] ? "resident" : "staged", action[step], fences[step]);
-    }
-    if (std::fwrite(output.data(), sizeof(Bytes), output.size(), stdout) != output.size() || std::fflush(stdout) != 0)
-        throw std::runtime_error("Cannot report residency session");
+    if (std::fgetc(stdin) != EOF || std::ferror(stdin)) throw std::runtime_error("Unexpected residency request");
 }
 int wmain(int argc, wchar_t** argv) {
     try {
@@ -210,12 +206,8 @@ int wmain(int argc, wchar_t** argv) {
             std::printf("VUMA-BUDGET/1\n");
             print_budget(query(adapter.Get()));
         } else if (mode == L"--session") {
-            std::array<Bytes, 5> input{};
-            if (_setmode(_fileno(stdin), _O_BINARY) < 0 ||
-                std::fread(input.data(), sizeof(Bytes), input.size(), stdin) != input.size() ||
-                std::fgetc(stdin) != EOF || std::ferror(stdin))
-                throw std::runtime_error("Expected five residency payloads");
-            run_session(hardware, adapter.Get(), input);
+            if (_setmode(_fileno(stdin), _O_BINARY) < 0) throw std::runtime_error("Cannot configure stdin");
+            run_session(hardware, adapter.Get());
         } else {
             if (mode != L"--staged" && mode != L"--resident") throw std::runtime_error("Invalid residency mode");
             Bytes input{};

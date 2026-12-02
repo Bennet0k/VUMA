@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::run_worker;
-use std::{io, path::Path};
+use crate::{run_worker, run_worker_conversation};
+use std::{
+    io::{self, BufRead, BufReader, Read, Write},
+    path::Path,
+};
 use vuma_core::{workload::PAYLOAD_BYTES, PAGE_SIZE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,23 +227,27 @@ pub struct Session {
     pub bytes_verified: usize,
 }
 
-/// Audit repeated native placement decisions against the Rust policy and verify
-/// outputs from both new writes and reads after residency is restored.
+/// Drive each stage with the latest DXGI budget from the same worker process.
+/// Both the new payload and any restored data must match before the next stage.
 pub fn exercise_session(worker: &Path) -> io::Result<Session> {
     let inputs: [[u8; PAYLOAD_BYTES]; 5] =
         [3, 5, 11, 17, 29].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
-    let reply = run_worker(worker, ["--session"], inputs.as_flattened())?;
-    parse_session(&reply, &inputs)
+    run_worker_conversation(worker, ["--session"], |input, output| {
+        exchange_session(input, BufReader::new(output), &inputs)
+    })
 }
 
-fn parse_session(reply: &[u8], inputs: &[[u8; PAYLOAD_BYTES]; 5]) -> io::Result<Session> {
-    let body = reply
-        .strip_prefix(b"VUMA-RESIDENCY-SESSION/1\n")
-        .ok_or_else(invalid)?;
-    let mut fields = body.splitn(12, |&byte| byte == b'\n');
-    let debug_layer = match fields.next() {
-        Some(b"0") => false,
-        Some(b"1") => true,
+fn exchange_session(
+    mut commands: impl Write,
+    mut output: impl BufRead,
+    inputs: &[[u8; PAYLOAD_BYTES]; 5],
+) -> io::Result<Session> {
+    if frame_line(&mut output)? != b"VUMA-RESIDENCY-SESSION/2" {
+        return Err(invalid());
+    }
+    let debug_layer = match frame_line(&mut output)?.as_slice() {
+        b"0" => false,
+        b"1" => true,
         _ => return Err(invalid()),
     };
     let caps = [
@@ -251,55 +258,73 @@ fn parse_session(reply: &[u8], inputs: &[[u8; PAYLOAD_BYTES]; 5]) -> io::Result<
         LOCAL_ALLOCATION_BYTES,
     ];
     let mut steps = Vec::new();
-    let mut expected = Vec::new();
     let mut local_payload = None;
     let mut active = false;
     let mut evictions = 0;
     let mut restorations = 0;
+    let mut fence = 0;
     for (cap, input) in caps.into_iter().zip(inputs) {
-        let snapshot = snapshot(fields.next().ok_or_else(invalid)?)?;
+        let snapshot = snapshot(&frame_line(&mut output)?)?;
         let placement = choose(snapshot.local, cap);
-        let (label, action) = match placement {
+        let (command, label, action, restored) = match placement {
             Placement::Resident => {
-                let action = match (active, local_payload) {
-                    (false, None) => "create",
+                let (action, restored) = match (active, local_payload) {
+                    (false, None) => ("create", None),
                     (false, Some(previous)) => {
                         restorations += 1;
-                        expected.push(previous);
-                        "restore"
+                        ("restore", Some(previous))
                     }
-                    (true, _) => "none",
+                    (true, _) => ("none", None),
                 };
-                local_payload = Some(*input);
+                local_payload = Some(input);
                 active = true;
-                ("resident", action)
+                (b'R', "resident", action, restored)
             }
             Placement::Staged if active => {
                 active = false;
                 evictions += 1;
-                ("staged", "evict")
+                (b'S', "staged", "evict", None)
             }
-            Placement::Staged => ("staged", "none"),
+            Placement::Staged => (b'S', "staged", "none", None),
         };
-        expected.push(*input);
-        let receipt = format!("{label} {action} {}", expected.len());
-        if fields.next() != Some(receipt.as_bytes()) {
+        commands.write_all(&[command])?;
+        commands.write_all(input)?;
+        commands.flush()?;
+        fence += 1 + usize::from(restored.is_some());
+        let receipt = format!("{label} {action} {fence}");
+        if frame_line(&mut output)? != receipt.as_bytes() {
             return Err(invalid());
+        }
+        let mut bytes = [0; PAYLOAD_BYTES];
+        for expected in restored.into_iter().chain([input]) {
+            output.read_exact(&mut bytes)?;
+            if bytes != *expected {
+                return Err(invalid());
+            }
         }
         steps.push((snapshot, placement));
     }
-    let payload = expected.as_flattened();
-    if fields.next() != Some(payload) {
+    drop(commands);
+    if !output.fill_buf()?.is_empty() {
         return Err(invalid());
     }
     Ok(Session {
         debug_layer,
         steps,
-        fence: expected.len(),
+        fence,
         evictions,
         restorations,
-        bytes_verified: payload.len(),
+        bytes_verified: fence * PAYLOAD_BYTES,
     })
+}
+
+fn frame_line(output: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    output.take(128).read_until(b'\n', &mut line)?;
+    if line.pop() != Some(b'\n') {
+        return Err(invalid());
+    }
+    Ok(line)
 }
 fn snapshot(fields: &[u8]) -> io::Result<Snapshot> {
     let line = std::str::from_utf8(fields).map_err(|_| invalid())?;
@@ -332,6 +357,47 @@ fn invalid() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chooses_from_each_observed_budget_and_checks_restored_bytes() {
+        let inputs = [
+            [1; PAYLOAD_BYTES],
+            [2; PAYLOAD_BYTES],
+            [3; PAYLOAD_BYTES],
+            [4; PAYLOAD_BYTES],
+            [5; PAYLOAD_BYTES],
+        ];
+        let mut reply = b"VUMA-RESIDENCY-SESSION/2\n1\n".to_vec();
+        let cases = [
+            (0, "staged none 1"),
+            (67_108_864, "staged none 2"),
+            (67_108_864, "resident create 3"),
+            (67_108_864, "staged evict 4"),
+            (67_108_864, "resident restore 6"),
+        ];
+        for (index, (budget, receipt)) in cases.into_iter().enumerate() {
+            reply.extend(format!("{budget} 0 0 0\n{receipt}\n").bytes());
+            if index == 4 {
+                reply.extend_from_slice(&inputs[2]);
+            }
+            reply.extend_from_slice(&inputs[index]);
+        }
+        let mut commands = Vec::new();
+        let report = exchange_session(&mut commands, reply.as_slice(), &inputs).unwrap();
+        let observed: Vec<_> = commands
+            .as_chunks::<{ PAYLOAD_BYTES + 1 }>()
+            .0
+            .iter()
+            .map(|command| command[0])
+            .collect();
+        assert_eq!(observed, b"SSRSR");
+        assert_eq!(
+            (report.fence, report.evictions, report.restorations),
+            (6, 1, 1)
+        );
+        reply.push(0);
+        assert!(exchange_session(io::sink(), reply.as_slice(), &inputs).is_err());
+    }
+
     #[test]
     fn places_locally_only_when_headroom_and_policy_cap_both_allow_it() {
         let local = Budget {

@@ -6,7 +6,7 @@ use std::{
     ffi::OsStr,
     io::{self, Read, Write},
     path::Path,
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -72,18 +72,7 @@ fn run_worker_with_reply_limit(
     data: &[u8],
     reply_limit: u64,
 ) -> io::Result<Vec<u8>> {
-    if !cfg!(target_os = "windows") {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "D3D12 requires Windows",
-        ));
-    }
-    let mut child = Command::new(worker.canonicalize()?)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = spawn_worker(worker, args)?;
     let mut input = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
@@ -99,19 +88,64 @@ fn run_worker_with_reply_limit(
         let write = writer.join().expect("pipe writer");
         let stdout = reader.join().expect("reply reader")?;
         let stderr = diagnostics.join().expect("diagnostics reader")?;
-        let status = status?;
-        if !status.success() {
-            let message = String::from_utf8_lossy(&stderr);
-            return Err(io::Error::other(format!(
-                "D3D12 worker failed ({status}): {}",
-                message.trim()
-            )));
-        }
+        check_worker_status(status?, &stderr)?;
         write?;
         Ok(stdout)
     })
 }
 
+fn spawn_worker(
+    worker: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+) -> io::Result<Child> {
+    if !cfg!(target_os = "windows") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "D3D12 requires Windows",
+        ));
+    }
+    Command::new(worker.canonicalize()?)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+fn run_worker_conversation<T: Send>(
+    worker: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    let mut child = spawn_worker(worker, args)?;
+    let input = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    thread::scope(|scope| {
+        let session = scope.spawn(move || exchange(input, stdout));
+        let diagnostics = scope.spawn(move || read_pipe(stderr, MAX_REPLY));
+        let status = wait_bounded(&mut child);
+        if status.is_err() {
+            let _ = child.kill();
+            child.wait()?;
+        }
+        let result = session.join().expect("session exchange");
+        let stderr = diagnostics.join().expect("diagnostics reader")?;
+        check_worker_status(status?, &stderr)?;
+        result
+    })
+}
+
+fn check_worker_status(status: ExitStatus, stderr: &[u8]) -> io::Result<()> {
+    if !status.success() {
+        let message = String::from_utf8_lossy(stderr);
+        return Err(io::Error::other(format!(
+            "D3D12 worker failed ({status}): {}",
+            message.trim()
+        )));
+    }
+    Ok(())
+}
 fn read_pipe(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     let mut result = Vec::new();
     reader.take(limit + 1).read_to_end(&mut result)?;

@@ -74,7 +74,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Exercise `Evict` and `MakeResident` on a completed local buffer and verify that readback preserves the data.
 - [x] Force the upload-heap path with an artificial zero local cap. Keep the system budget and reservations untouched.
 - [x] Select a completed, unpinned victim across live allocations and verify eviction and restoration under an artificial soft cap.
-- [x] Requery local and non-local DXGI budgets and verify two eviction and restoration cycles in one worker session.
+- [x] Feed fresh local and non-local DXGI budgets to Rust before each placement decision and verify two eviction and restoration cycles in one worker session.
 - [ ] Integrate ongoing budget updates and migration with the general runtime and multiple resource classes.
 
 ## Phase 6 · Asynchronous execution
