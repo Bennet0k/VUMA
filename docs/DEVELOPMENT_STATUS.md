@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A separately built Windows runtime imported a VUMA-owned buffer, queued a GPU wait on VUMA's producer fence, and verified all 4,096 bytes using its own D3D12 queue on GTX 1660. The runtime released its imported references before VUMA retired the allocation. Reopening the handoff failed, and all four tests in the local allocator suite passed.
+
 - VUMA allocated and retired a shared 4 KiB buffer on GTX 1660. The allocation occupied 65,536 bytes, another process verified the initial payload, a zero cap denied allocation, and reopening the handoff after release failed as expected.
 
 - One session patched three windows of a single 12 KiB shared allocation on GTX 1660. It wrote 144 bytes in total, and the owner verified all 36,864 bytes across the three handoffs.

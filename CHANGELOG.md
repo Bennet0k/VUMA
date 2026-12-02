@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified a fenced readback of a VUMA-owned buffer on an external runtime's own D3D12 queue.
+
 - Added a VUMA-owned shared D3D12 buffer with budget admission, verified initialization, and scoped release.
 
 - Added multiple window offsets to a persistent shared-buffer transfer session.

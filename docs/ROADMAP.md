@@ -128,6 +128,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Patch a window inside a larger caller-owned allocation and verify the untouched neighboring bytes.
 - [x] Reuse one transfer session for multiple windows of the same caller-owned allocation.
 - [x] Allocate and retire a shared D3D12 buffer in VUMA with live budget and caller-cap admission. Verify access from a separate process.
+- [x] Import a VUMA-owned buffer into a separately built Windows runtime, verify readback on its command queue, and retire the original allocation.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
