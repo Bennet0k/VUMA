@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reuse released guest virtual ranges while preserving alignment, allocation identity, and mapping lifetimes.
+
 - Added local DXGI residency capture and a Monitor view for usage, budgets, and placement.
 
 - Added a verified RGBA8 texture round trip and rectangular update with guest row padding preserved.

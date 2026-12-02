@@ -25,7 +25,7 @@ The foundation supports daily development and verification.
 
 ## Phase 1 · CPU runtime
 
-- [x] Reserve aligned guest address ranges and validate bounds and overflows.
+- [x] Reserve aligned guest address ranges, reuse released ranges, and validate bounds and overflows.
 - [x] Register physical pages and allocate backing on demand.
 - [x] Map and unmap pages, enforce access permissions, and support aliases.
 - [x] Reject stale and foreign handles and prevent destruction of mapped pages.

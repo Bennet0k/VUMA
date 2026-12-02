@@ -280,3 +280,29 @@ fn runtime_rejects_foreign_handles_even_at_the_same_virtual_address() {
         Err(Error::UnknownAllocation)
     );
 }
+
+#[test]
+fn recycled_virtual_ranges_never_restore_mapping_or_handle_authority() {
+    let mut runtime = Runtime::new(Backend::Lazy);
+    let stale = runtime.reserve(PAGE, PAGE).unwrap();
+    let page = runtime.create_page().unwrap();
+    runtime.map(stale, 0, page, Access::ReadWrite).unwrap();
+    runtime.write(Side::Cpu, stale, 0, &[17]).unwrap();
+    runtime.release(stale).unwrap();
+
+    let mut output = [0];
+    for _ in 0..128 {
+        let fresh = runtime.reserve(1, PAGE).unwrap();
+        assert_eq!(stale.base(), fresh.base());
+        assert_eq!(
+            runtime.translate(stale, fresh.base()),
+            Err(Error::UnknownAllocation)
+        );
+        assert_eq!(
+            runtime.read(Side::Cpu, fresh, 0, &mut output),
+            Err(Error::Unmapped)
+        );
+        runtime.release(fresh).unwrap();
+    }
+    runtime.destroy_page(page).unwrap();
+}
