@@ -157,3 +157,55 @@ fn hardware(
         .map_err(|_| MEMORY_ERROR)?;
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ptr::null;
+
+    #[test]
+    fn reference_retains_abi_version_and_accepts_unused_paths() {
+        let mut bytes = [31; workload::PAYLOAD_BYTES];
+        let reference = workload::run_with_input(Backend::Reference, &bytes).unwrap();
+        assert_eq!(vuma_adapter_abi_version(), 1);
+        // SAFETY: the initialized array is writable and reference mode ignores the null paths.
+        assert_eq!(
+            unsafe {
+                vuma_adapter_transform(
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                    REFERENCE,
+                    null(),
+                    0,
+                    null(),
+                    0,
+                )
+            },
+            OK
+        );
+        assert_eq!(bytes.as_slice(), reference.output);
+    }
+
+    #[test]
+    fn invalid_utf8_path_leaves_the_entire_caller_buffer_unchanged() {
+        let mut bytes = [89; workload::PAYLOAD_BYTES];
+        let worker = [0xff];
+        let shader = b"shader.dxil";
+        // SAFETY: both path ranges and the destination stay live throughout the call.
+        assert_eq!(
+            unsafe {
+                vuma_adapter_transform(
+                    bytes.as_mut_ptr(),
+                    bytes.len(),
+                    D3D12,
+                    worker.as_ptr(),
+                    worker.len(),
+                    shader.as_ptr(),
+                    shader.len(),
+                )
+            },
+            INVALID_ARGUMENT
+        );
+        assert_eq!(bytes, [89; workload::PAYLOAD_BYTES]);
+    }
+}

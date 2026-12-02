@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The native adapter client verified that the entire caller buffer survives an unsignaled GPU fence, then recovered through CPU Reference. Rust tests also cover an invalid UTF-8 worker path and the CPU ABI with unused paths.
+
 - Twenty fresh and twenty pooled two-job requests passed byte comparisons on GTX 1660. Median end-to-end host time was 308.628 ms including worker startup and shutdown, and 0.962 ms for checkout from an already warmed worker. [Method and samples](BENCHMARKING.md#queue-session-reuse)
 
 - Monitor checked four sparse stage receipts, each with a completed fence. It replayed a reserved capture and its committed control. The CPU, queue, and DXGI views passed their smoke tests.

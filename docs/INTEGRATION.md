@@ -8,7 +8,7 @@ The caller checks the ABI version, then selects the CPU reference path or the D3
 .\scripts\test-gpu-adapter.ps1 -RequireDebugLayer
 ```
 
-The standalone native client dynamically loads the Rust DLL. The test checks an invalid length, recovery from a missing worker, and successful hardware output.
+The standalone native client dynamically loads the Rust DLL. The test checks an invalid length, recovery from a missing worker and an unsignaled GPU fence, and successful hardware output.
 
 The ABI is synchronous and supports one fixed workload. Caller-owned D3D12 resources and integration with external runtimes remain open. [Adapter RFC](RFC/0008-compatibility-adapters.md)
 

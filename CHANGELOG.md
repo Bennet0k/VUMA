@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified native C ABI recovery after an unsignaled GPU fence and added portable ABI tests for input validation and CPU output.
+
 - Added a measured comparison of fresh and reused GPU workers, including raw host timings.
 
 - Added Monitor replay for verified sparse mapping calls, uploads, and buffer accesses by fence.

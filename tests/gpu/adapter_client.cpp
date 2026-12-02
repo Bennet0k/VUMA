@@ -16,7 +16,7 @@ Function load(HMODULE dll, const char* name) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 5) return 1;
+    if (argc != 5 && argc != 6) return 1;
     const auto dll = LoadLibraryW(argv[1]);
     if (!dll) return 2;
     const auto version = load<decltype(&vuma_adapter_abi_version)>(dll, "vuma_adapter_abi_version");
@@ -39,6 +39,17 @@ int wmain(int argc, wchar_t** argv) {
     if (transform(actual.data(), actual.size(), VUMA_D3D12, missing, sizeof(missing),
                   shader_bytes, static_cast<size_t>(shader_size - 1)) != VUMA_HARDWARE_ERROR
         || actual != input) return 6;
+    if (argc == 6) {
+        std::array<char, 32769> timeout_worker{};
+        const int timeout_size = utf8(argv[5], timeout_worker);
+        if (timeout_size <= 1) return 9;
+        if (transform(actual.data(), actual.size(), VUMA_D3D12,
+                      reinterpret_cast<const uint8_t*>(timeout_worker.data()),
+                      static_cast<size_t>(timeout_size - 1), shader_bytes,
+                      static_cast<size_t>(shader_size - 1)) != VUMA_HARDWARE_ERROR ||
+            actual != input) return 10;
+        std::puts("Unsignaled GPU fence left the caller buffer unchanged");
+    }
     if (transform(actual.data(), actual.size(), VUMA_REFERENCE, nullptr, 0, nullptr, 0)
         != VUMA_OK || actual == input) return 7;
     const auto reference = actual;

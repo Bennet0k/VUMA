@@ -25,9 +25,9 @@ enum {
 
 uint32_t vuma_adapter_abi_version(void);
 
-/* Pass an initialized, writable buffer of exactly VUMA_BUFFER_BYTES. D3D12 mode
- * accepts two UTF-8 paths, each 1 to 32768 bytes without embedded NUL. Reference
- * mode ignores them. Keep all ranges alive and prevent concurrent writes during
+/* Pass an initialized, writable buffer of exactly VUMA_BUFFER_BYTES.
+ * VUMA_D3D12 and VUMA_D3D12_REQUIRE_DEBUG accept two UTF-8 paths, each 1 to 32768 bytes without
+ * embedded NUL. The latter requires debug validation. Reference ignores the paths. Keep all ranges alive and prevent concurrent writes during
  * the call. A nonzero result leaves the caller's buffer unchanged. */
 uint32_t vuma_adapter_transform(uint8_t* buffer, size_t length, uint32_t mode,
                                 const uint8_t* worker, size_t worker_length,
