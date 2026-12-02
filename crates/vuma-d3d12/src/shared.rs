@@ -2619,6 +2619,19 @@ mod tests {
                     &buffers,
                     || Ok((completed.get() < 68).then(|| completed.get() % 2)),
                     |slot, ready| {
+                        let [resource, producer, consumer] = buffers[slot].names;
+                        let prior = verify_shared_range(
+                            worker,
+                            resource,
+                            producer,
+                            ready,
+                            0,
+                            &current[slot],
+                        )?;
+                        assert_eq!(prior.bytes_verified, PAYLOAD_BYTES);
+                        if require_debug {
+                            assert!(prior.debug_layer);
+                        }
                         let queue_fence = completed.get() + 1;
                         writeln!(input, "{slot} {ready}")?;
                         input.flush()?;
@@ -2630,18 +2643,20 @@ mod tests {
                         {
                             return Err(invalid_reply());
                         }
-                        let mut prior = [0; PAYLOAD_BYTES];
-                        let mut updated = [0; PAYLOAD_BYTES];
-                        output.read_exact(&mut prior)?;
-                        output.read_exact(&mut updated)?;
-                        assert_eq!(prior.as_slice(), current[slot]);
                         let next = vuma_core::workload::run_with_input(
                             vuma_core::Backend::Reference,
                             &current[slot],
                         )
                         .map_err(|error| io::Error::other(format!("{error:?}")))?
                         .output;
-                        assert_eq!(updated.as_slice(), next);
+                        // The dispatch receipt follows GPU completion and release of the import.
+                        // The scheduler cannot evict until this callback returns.
+                        let updated =
+                            verify_shared_range(worker, resource, consumer, ready, 0, &next)?;
+                        assert_eq!(updated.bytes_verified, PAYLOAD_BYTES);
+                        if require_debug {
+                            assert!(updated.debug_layer);
+                        }
                         current[slot] = next;
                         completed.set(queue_fence);
                         progress.fetch_add(1, Ordering::Relaxed);
@@ -2657,7 +2672,7 @@ mod tests {
             },
         )
         .unwrap();
-        println!("persistent shader client | processes=1 | queue_fence=68 | dispatches=136 | verified_output_bytes=278528 | confirmed_evictions=67");
+        println!("persistent shader client | processes=1 | queue_fence=68 | dispatches=136 | vuma_verified_bytes=557056 | confirmed_evictions=67");
     }
 
     #[test]

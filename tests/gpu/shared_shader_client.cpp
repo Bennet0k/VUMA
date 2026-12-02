@@ -16,21 +16,6 @@ static ComPtr<T> import_resource(ID3D12Device* device, const wchar_t* name) {
     return value;
 }
 
-static void record_copy(ID3D12GraphicsCommandList* list, ID3D12Resource* data, ID3D12Resource* target) {
-    transition(list, data, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list->CopyBufferRegion(target, 0, data, 0, Payload);
-    transition(list, data, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-}
-
-static void emit_payload(ID3D12Resource* readback) {
-    const D3D12_RANGE span{0, Payload}, empty{0, 0};
-    void* bytes = nullptr;
-    check(readback->Map(0, &span, &bytes), "Map client payload");
-    const auto sent = std::fwrite(bytes, 1, Payload, stdout);
-    readback->Unmap(0, &empty);
-    if (sent != Payload) throw std::runtime_error("Write client payload");
-}
-
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc != 8 || _setmode(_fileno(stdin), _O_BINARY) < 0 ||
@@ -40,10 +25,6 @@ int wmain(int argc, wchar_t** argv) {
         auto* device = hardware.device.Get();
         const auto pipeline = workload_pipeline(device, argv[1]);
         DirectBatch queue(device);
-        const auto before = buffer(device, D3D12_HEAP_TYPE_READBACK,
-                                   D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-        const auto after = buffer(device, D3D12_HEAP_TYPE_READBACK,
-                                  D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
         char line[80];
         while (std::fgets(line, sizeof(line), stdin)) {
             std::istringstream request(line);
@@ -67,12 +48,10 @@ int wmain(int argc, wchar_t** argv) {
 
                 if (queue.last_fence()) queue.reopen();
                 auto* list = queue.commands();
-                record_copy(list, data.Get(), before.Get());
                 list->SetPipelineState(pipeline.pipeline.Get());
                 transition(list, data.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                 record_workload(list, data.Get(), pipeline.root.Get());
                 transition(list, data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-                record_copy(list, data.Get(), after.Get());
                 queue.finish();
                 if (hardware.debug_layer) validate_debug_messages(device);
                 check(consumer->Signal(ready), "Signal completed client shader work");
@@ -80,8 +59,6 @@ int wmain(int argc, wchar_t** argv) {
             if (std::printf("dispatch %u %llu %llu %u\n", slot, ready, queue.last_fence(),
                             unsigned(hardware.debug_layer)) < 0)
                 throw std::runtime_error("Report client dispatch");
-            emit_payload(before.Get());
-            emit_payload(after.Get());
             if (std::fflush(stdout) != 0) throw std::runtime_error("Flush client dispatch");
         }
         if (std::ferror(stdin)) throw std::runtime_error("Read client request");

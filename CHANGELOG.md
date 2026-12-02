@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Move shader client readback buffers to VUMA verification so the external fixture only imports workload buffers.
 - Verify live shader residency with one independent D3D12 client retaining its command queue for the entire workload.
 - Accept live shader buffer requests past the fixed 32-request batch, with streaming eviction reports and an inactivity timeout.
 - Preserve writes made by D3D12 compute shaders when VUMA evicts and restores shared UAV buffers.
