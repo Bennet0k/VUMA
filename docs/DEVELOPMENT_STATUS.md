@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The first stable compatibility policy defines the proposed Windows x64 C interface, package pairing, output preservation, handle lifetime, and rules for ABI changes. The current release remains alpha.
+
 - The registered DXGI budget event signaled once during a five-step residency run. Four waits timed out and used fresh direct queries. The session verified 28,672 bytes and completed both eviction and restoration cycles.
 
 - A mixed residency session pinned an RGBA8 texture while a byte buffer was evicted and restored using live budget data. The staged control retained both allocations. Each path verified 14,532 bytes through three fences on GTX 1660.

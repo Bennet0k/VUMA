@@ -21,6 +21,18 @@ The GitHub workflow runs on pushes and pull requests targeting `main`. Physical 
 
 The local ZIP contains the x64 CLI, adapter DLL, compute and queue workers, DXIL shader, C header, license, and a manifest of SHA-256 hashes and imported DLLs. Its executables and DLL use a static C runtime. The shader runs through the Windows D3D12 driver. [Rust linkage reference](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
 
+## Compatibility policy for the first stable release
+
+The first stable contract will cover the Windows x64 C interface in [vuma_adapter.h](../crates/vuma-adapter/include/vuma_adapter.h). It includes the ABI version query, the synchronous transform, and the queue open, transform, and close calls. It covers the exported names, calling conventions, numeric status and mode values, receipt layout, and caller ownership rules described in that header.
+
+- A client keeps ownership of its buffers and receipt storage. VUMA neither retains those pointers after a call nor publishes partial output on failure. The synchronous CPU reference remains available for a retry.
+- Queue handles belong to the loaded DLL instance. Close them before unloading it. Fence values are comparable within one handle and worker generation. A busy result allows a retry using the same handle.
+- Updates within a stable ABI version may add entry points and fix behavior within the documented contract. Changes to exported signatures, layout, numeric constants, or documented behavior require a new ABI version. The package version identifies the release and the ABI version identifies the binary contract.
+- Pair the DLL, worker executables, and shader from one package. The private worker protocols can change with the package. Rust crate APIs, CLI output, and Monitor capture formats remain experimental.
+- Until a stable release is declared, check the ABI version and resolve every symbol the client uses. Early ABI 1 packages precede the queue exports. Select the synchronous path if the queue functions are unavailable and the workload fits it.
+
+The release checks must exercise the documented interface from an independent native client. Check the synchronous CPU and GPU paths, preservation of bytes on failure, queue receipts and stale handles, and the extracted package. The roadmap tracks the remaining platform and runtime evidence.
+
 ## Open coverage
 
-Additional physical GPU vendors, external runtime resource ownership, additional texture formats and layouts, and public API stability remain open. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)
+Additional physical GPU vendors, external runtime resource ownership, and additional texture formats and layouts remain open. The stable contract takes effect with the first stable release. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)

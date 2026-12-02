@@ -133,5 +133,5 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 ## Phase 10 · Stable runtime
 
 - [x] Document the current alpha API entry points, verified platforms, and reproducible checks. [Compatibility](COMPATIBILITY.md)
-- [ ] Define the supported stable API and compatibility policy.
+- [x] Define the Windows x64 C interface proposed for the first stable release and document its compatibility policy.
 - [ ] Collect the remaining platform and runtime integration evidence before a stable release.

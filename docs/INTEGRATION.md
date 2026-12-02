@@ -1,6 +1,6 @@
 # Integration
 
-The Windows x64 proof of concept exposes a versioned C ABI for one caller-owned 4,096-byte buffer. The public header declares the entry points, status codes, and pointer contract. [C header](../crates/vuma-adapter/include/vuma_adapter.h)
+The Windows x64 proof of concept exposes a versioned C ABI for one caller-owned 4,096-byte buffer. The public header declares the entry points, status codes, and pointer contract. [C header](../crates/vuma-adapter/include/vuma_adapter.h) · [Compatibility policy](COMPATIBILITY.md#compatibility-policy-for-the-first-stable-release)
 
 The caller checks the ABI version, then selects the CPU reference path or the D3D12 path. D3D12 mode takes explicit UTF-8 paths to the worker and shader. The debug-required mode also checks that the debug layer was enabled. The adapter waits for the worker and checks the GPU result against the CPU reference before modifying the caller's bytes. On error, the caller can retry with the reference mode using the original input.
 
