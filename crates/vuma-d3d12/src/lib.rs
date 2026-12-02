@@ -7,6 +7,7 @@ use std::{
     io::{self, Read, Write},
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -119,6 +120,15 @@ fn run_worker_conversation<T: Send>(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     exchange: impl FnOnce(ChildStdin, ChildStdout) -> io::Result<T> + Send,
 ) -> io::Result<T> {
+    run_worker_conversation_with_progress(worker, args, None, exchange)
+}
+
+fn run_worker_conversation_with_progress<T: Send>(
+    worker: &Path,
+    args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    progress: Option<&AtomicU64>,
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> io::Result<T> + Send,
+) -> io::Result<T> {
     let mut child = spawn_worker(worker, args)?;
     let input = child.stdin.take().expect("piped stdin");
     let stdout = child.stdout.take().expect("piped stdout");
@@ -126,7 +136,7 @@ fn run_worker_conversation<T: Send>(
     thread::scope(|scope| {
         let session = scope.spawn(move || exchange(input, stdout));
         let diagnostics = scope.spawn(move || read_pipe(stderr, MAX_REPLY));
-        let status = wait_bounded(&mut child);
+        let status = wait_with_progress(&mut child, progress);
         if status.is_err() {
             let _ = child.kill();
             child.wait()?;
@@ -158,12 +168,22 @@ fn read_pipe(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 fn wait_bounded(child: &mut Child) -> io::Result<ExitStatus> {
-    let start = Instant::now();
+    wait_with_progress(child, None)
+}
+
+fn wait_with_progress(child: &mut Child, progress: Option<&AtomicU64>) -> io::Result<ExitStatus> {
+    let mut last_update = Instant::now();
+    let mut observed = progress.map(|counter| counter.load(Ordering::Relaxed));
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if start.elapsed() >= WORKER_TIMEOUT {
+        let current = progress.map(|counter| counter.load(Ordering::Relaxed));
+        if current != observed {
+            observed = current;
+            last_update = Instant::now();
+        }
+        if last_update.elapsed() >= WORKER_TIMEOUT {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "D3D12 worker timed out",

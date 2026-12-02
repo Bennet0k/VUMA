@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A live D3D12 workload supplied 68 shader requests after checking each previous result. VUMA kept two allocations open across 67 evictions under a 64 KiB cap and verified 278,528 output bytes against the CPU reference. The live session exits when the source ends and stops its workers after 45 seconds without shared progress.
 - A separate D3D12 client ran 12 compute dispatches on two VUMA-owned UAV buffers under a 64 KiB cap. Four evictions preserved the latest shader writes. The client verified 24,576 output bytes against the CPU reference across six handoffs.
 - A copy-writable GPU workload submitted 12 updates to three buffers under a 128 KiB residency cap. VUMA captured completed writes before eviction and checked the same bytes after restoring each requested slot. The test verifies both the previous and replacement payload on each GPU handoff. Continuously running workloads remain open.
 - With a 131,072-byte cap, VUMA kept two 64 KiB shared allocations resident and handled seven requests for three slots. It evicted the least-recently-used slot on each of three pressured requests and verified 28,672 bytes across GPU handoffs on GTX 1660 with the debug layer. The scheduler uses an application cap and the workers separately check DXGI headroom. It supports a bounded sequence of read-only payloads.

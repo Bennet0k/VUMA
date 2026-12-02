@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Accept live shader buffer requests past the fixed 32-request batch, with streaming eviction reports and an inactivity timeout.
 - Preserve writes made by D3D12 compute shaders when VUMA evicts and restores shared UAV buffers.
 - Support migration of copy-writable shared buffers by verifying the most recent completed payload after restoration.
 - Keep multiple shared buffers resident and evict least-recently-used allocations only when the next request needs space.

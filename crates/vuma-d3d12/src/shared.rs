@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{invalid_reply, run_worker, run_worker_conversation, run_worker_with_reply_limit};
+use crate::{
+    invalid_reply, run_worker, run_worker_conversation, run_worker_conversation_with_progress,
+    run_worker_with_reply_limit,
+};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
@@ -149,6 +152,7 @@ enum MigrationAccess {
 struct MigrationPool<'a> {
     pool: &'a SharedAllocationPool,
     access: MigrationAccess,
+    progress: Option<&'a AtomicU64>,
 }
 
 fn migrate_shared(
@@ -160,7 +164,8 @@ fn migrate_shared(
     mode: Option<MigrationPool<'_>>,
     mut step: impl FnMut(SharedMigration<'_>) -> io::Result<MigrationAction> + Send,
 ) -> io::Result<()> {
-    if !(1..=32).contains(&cycles) {
+    let progress = mode.and_then(|mode| mode.progress);
+    if !(1..=32).contains(&cycles) && !(cycles == 0 && progress.is_some()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected 1 to 32 migration cycles",
@@ -188,11 +193,12 @@ fn migrate_shared(
     if let Some(pool) = pool {
         pool.reserve(charged)?;
     }
-    let result = run_worker_conversation(
+    let result = run_worker_conversation_with_progress(
         worker,
         [
             command, resource, producer, &cap, &size, consumer, &cycle_arg,
         ],
+        progress,
         |mut input, output| {
             let mut output = BufReader::new(output);
             input.write_all(initial)?;
@@ -212,7 +218,12 @@ fn migrate_shared(
             }
             let mut action = step(SharedMigration::Ready(&allocation))?;
             let mut last_ready = 1;
-            for ready in 2..=u64::from(cycles) + 1 {
+            let max_fence = if cycles == 0 {
+                u64::MAX - 1
+            } else {
+                u64::from(cycles) + 1
+            };
+            for ready in 2..=max_fence {
                 if action == MigrationAction::RetireResident {
                     break;
                 }
@@ -465,6 +476,7 @@ impl SharedAllocationPool {
             Some(MigrationPool {
                 pool: self,
                 access: MigrationAccess::ReadOnly,
+                progress: None,
             }),
             step,
         )
@@ -623,32 +635,81 @@ pub fn run_shader_resident_buffers(
     )
 }
 
+/// Drive a shader-writable session from live requests. Return None to retire
+/// all allocations. Each request must complete within the worker idle timeout.
+pub fn run_live_shader_residency(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    next_slot: impl FnMut() -> io::Result<Option<usize>>,
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    on_evict: impl FnMut(SharedEviction),
+) -> io::Result<()> {
+    schedule_shared_source(
+        worker,
+        cap,
+        buffers,
+        MigrationAccess::ShaderWrite,
+        next_slot,
+        use_buffer,
+        on_evict,
+    )
+}
+
 fn schedule_shared_buffers(
     worker: &Path,
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
     slots: &[usize],
     access: MigrationAccess,
-    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
+    if !(1..=32).contains(&slots.len()) || slots.iter().any(|&slot| slot >= buffers.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 valid buffer requests",
+        ));
+    }
+    let mut slots = slots.iter().copied();
+    let mut evictions = Vec::new();
+    schedule_shared_source(
+        worker,
+        cap,
+        buffers,
+        access,
+        || Ok(slots.next()),
+        use_buffer,
+        |eviction| evictions.push(eviction),
+    )?;
+    Ok(evictions)
+}
+
+fn schedule_shared_source(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    access: MigrationAccess,
+    mut next_slot: impl FnMut() -> io::Result<Option<usize>>,
+    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    mut on_evict: impl FnMut(SharedEviction),
+) -> io::Result<()> {
     use crate::residency::{admit, Admission, Resident};
     use std::{sync::mpsc, thread};
 
-    if !(1..=8).contains(&buffers.len())
-        || !(1..=32).contains(&slots.len())
-        || slots.iter().any(|&slot| slot >= buffers.len())
-    {
+    if !(1..=8).contains(&buffers.len()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected 1 to 32 requests for 1 to 8 shared buffers",
+            "expected 1 to 8 shared buffers",
         ));
     }
 
+    let progress = AtomicU64::new(0);
     let pool = SharedAllocationPool::new(cap);
     thread::scope(|scope| {
         let start = |slot: usize, bytes: u64| {
             let buffer = &buffers[slot];
             let pool = &pool;
+            let progress = &progress;
             let (events, receive) = mpsc::channel();
             let (send, commands) = mpsc::channel();
             let handle = scope.spawn(move || {
@@ -657,8 +718,12 @@ fn schedule_shared_buffers(
                     buffer.names,
                     bytes,
                     buffer.initial,
-                    32,
-                    Some(MigrationPool { pool, access }),
+                    0,
+                    Some(MigrationPool {
+                        pool,
+                        access,
+                        progress: Some(progress),
+                    }),
                     move |event| {
                         let ready = match event {
                             SharedMigration::Ready(allocation) => Some(allocation.ready),
@@ -682,8 +747,14 @@ fn schedule_shared_buffers(
         let mut resident = vec![None; buffers.len()];
         let mut sizes = vec![None; buffers.len()];
         let result = (|| {
-            let mut evictions = Vec::new();
-            for (request, &slot) in slots.iter().enumerate() {
+            let mut request = 0usize;
+            while let Some(slot) = next_slot()? {
+                if slot >= buffers.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "unknown shared buffer slot",
+                    ));
+                }
                 let bytes = match sizes[slot] {
                     Some(bytes) => bytes,
                     None => {
@@ -712,7 +783,8 @@ fn schedule_shared_buffers(
                             return Err(invalid_reply());
                         }
                         resident[victim] = None;
-                        evictions.push(SharedEviction {
+                        progress.fetch_add(1, Ordering::Relaxed);
+                        on_evict(SharedEviction {
                             request,
                             slot: victim,
                         });
@@ -734,7 +806,9 @@ fn schedule_shared_buffers(
                     .recv()
                     .map_err(|_| invalid_reply())?
                     .ok_or_else(invalid_reply)?;
+                progress.fetch_add(1, Ordering::Relaxed);
                 use_buffer(slot, ready)?;
+                progress.fetch_add(1, Ordering::Relaxed);
                 resident[slot] = Some(Resident {
                     id: slot as u64,
                     bytes,
@@ -742,6 +816,7 @@ fn schedule_shared_buffers(
                     busy_until: request as u64,
                     pinned: false,
                 });
+                request += 1;
             }
             for (slot, session) in sessions.iter().enumerate() {
                 if let Some((send, _, _)) = session {
@@ -753,7 +828,7 @@ fn schedule_shared_buffers(
                     send.send(action).map_err(|_| invalid_reply())?;
                 }
             }
-            Ok(evictions)
+            Ok(())
         })();
         let mut workers = Ok(());
         for (send, events, handle) in sessions.into_iter().flatten() {
@@ -761,7 +836,7 @@ fn schedule_shared_buffers(
             drop(events);
             workers = workers.and(handle.join().expect("migration worker"));
         }
-        result.and_then(|evictions| workers.map(|()| evictions))
+        result.and(workers)
     })
 }
 
@@ -2522,11 +2597,13 @@ mod tests {
             },
         ];
         let mut current = initial.clone();
-        let evictions = run_shader_resident_buffers(
+        let completed = std::cell::Cell::new(0usize);
+        let mut evictions = 0;
+        run_live_shader_residency(
             worker,
             65536,
             &buffers,
-            &[0, 1, 0, 1, 1, 0],
+            || Ok((completed.get() < 68).then(|| completed.get() % 2)),
             |slot, ready| {
                 let [resource, producer, consumer] = buffers[slot].names;
                 verify_shared_range(worker, resource, producer, ready, 0, &current[slot])?;
@@ -2555,12 +2632,15 @@ mod tests {
                     assert!(receipt.debug_layer);
                 }
                 current[slot] = next;
+                completed.set(completed.get() + 1);
                 Ok(())
             },
+            |_| evictions += 1,
         )
         .unwrap();
-        assert_eq!(evictions.len(), 4);
-        println!("shader shared residency | dispatches=12 | verified_output_bytes=24576 | confirmed_evictions=4");
+        assert_eq!(completed.get(), 68);
+        assert_eq!(evictions, 67);
+        println!("shader shared residency | dispatches=136 | verified_output_bytes=278528 | confirmed_evictions=67");
     }
 
     #[test]

@@ -198,7 +198,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false, UINT64 cycles = 0, bool capture_writes = false) {
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false, std::optional<UINT64> cycles = {}, bool capture_writes = false) {
     if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
     std::vector<unsigned char> expected(static_cast<size_t>(size));
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
@@ -262,7 +262,8 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
                     budget.local.Budget, budget.local.CurrentUsage, unsigned(hardware.debug_layer)) < 0 ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared allocation");
     UINT64 retire_at = 1;
-    for (UINT64 round = 0; round < cycles; ++round) {
+    for (UINT64 round = 0; cycles && (*cycles == 0 || round < *cycles); ++round) {
+        if (retire_at == UINT64_MAX - 1) throw std::runtime_error("Shared handoff fence exhausted");
         const auto evict = std::fgetc(stdin);
         if (evict == EOF && !std::ferror(stdin)) break;
         if (consumer->GetCompletedValue() != retire_at)
@@ -390,8 +391,8 @@ int wmain(int argc, wchar_t** argv) {
         if (cycle || uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set sized allocation streams binary");
-            const auto cycles = cycle ? fence_value(std::wstring_view(argv[7])) : 0;
-            if (cycles > 32) throw std::runtime_error("Invalid migration cycle count");
+            const auto cycles = cycle ? std::optional<UINT64>(fence_value(std::wstring_view(argv[7]), true)) : std::nullopt;
+            if (cycles && *cycles > 32) throw std::runtime_error("Invalid migration cycle count");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
                             argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation || uav_cycle, cycles, capture_writes);
             return 0;
