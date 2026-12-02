@@ -6,7 +6,7 @@
 | 1 · 0.1 | CPU runtime | Buffer/page model and generation-checked resource registry tested. |
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, all three dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
-| 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
+| 4 · 0.4 | Sparse UMA | A bounded Rust-controlled pool verified six shared slots across four live buffers. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Three larger workloads passed calibrated timing checks. A bounded pool retains one GPU worker across independent sessions. |
 | 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. The follow view retains 30 captures. File replay covers queue sessions, DXGI residency, and sparse mappings. |
@@ -66,8 +66,9 @@ The hardware path covers one synchronous committed-buffer workload. The workspac
 - [x] Verify two shared heap slots, reusing one after fence 1 while the other allocation stays live and retains its data.
 
 - [x] Keep one tile heap across four Rust-planned stages. Rotate two physical slots among three live buffers and validate retained data at every stage.
+- [x] Configure a larger shared pool and verify independent updates to tiles within the same resource.
 
-A live worker accepts each stage after the previous readback. Rust preserves physical assignments when the caller reorders retained tiles. The session remains bounded and accepts one stage at a time. A general tile allocator that persists between sessions and cross-vendor validation remain open.
+A live worker accepts each stage after the previous readback. Rust preserves physical assignments when the caller reorders retained tiles. The session remains bounded and accepts one stage at a time. The worker supports up to eight buffers and backing slots. Pooling across worker lifetimes and cross-vendor validation remain open.
 
 ## Phase 5 · Placement and residency
 

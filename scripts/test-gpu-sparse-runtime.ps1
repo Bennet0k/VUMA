@@ -66,6 +66,19 @@ try {
         }
         $live
     }
+    foreach ($force in @($false, $true)) {
+        $arguments = @('run', '--quiet', '--locked', '-p', 'vuma-cli', '--', 'gpu-sparse-pool', $worker)
+        if ($force) { $arguments += '--committed' }
+        $wide = cargo @arguments
+        $reserved = $wide -match 'resources=4 \| slots=6 \| mode=Reserved \| allocated_bytes=393216 \| mapping_calls=10 \| bytes_verified=73728'
+        $fallback = $wide -match 'resources=4 \| slots=6 \| mode=Committed \| allocated_bytes=1048576 \| mapping_calls=0 \| bytes_verified=73728'
+        if ($LASTEXITCODE -ne 0 -or ($force -and !$fallback) -or
+            (!$force -and !$reserved -and ($RequireSparse -or !$fallback)) -or
+            ($RequireDebugLayer -and !($wide -match 'debug_layer=enabled'))) {
+            throw 'Configurable sparse pool failed verification.'
+        }
+        $wide
+    }
     if ($ReportPath) {
         $json = cargo run --quiet --locked -p vuma-cli -- gpu-sparse-session $worker --json
         if ($LASTEXITCODE -ne 0) { throw 'Sparse capture failed.' }

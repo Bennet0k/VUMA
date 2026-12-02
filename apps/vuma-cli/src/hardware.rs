@@ -824,3 +824,64 @@ pub fn run_sparse_live(worker: &Path, force_committed: bool) -> Result<(), Box<d
     })?;
     Ok(())
 }
+
+pub fn run_sparse_pool(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::sparse::{run_pool, PoolConfig, TileAccess};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let config = PoolConfig {
+        resources: 4,
+        slots: 6,
+    };
+    let bytes: [[u8; LEN]; 9] = [3, 5, 11, 13, 19, 23, 31, 41, 47]
+        .map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let access = |resource, tile, upload| TileAccess {
+        resource,
+        tile,
+        upload,
+    };
+    let (mode, debug, allocated, total_maps) = run_pool(worker, force_committed, config, |pool| {
+        let start = [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (3, 0)];
+        let first = pool.submit_many(&std::array::from_fn::<_, 6, _>(|i| {
+            access(start[i].0, start[i].1, Some(&bytes[i]))
+        }))?;
+
+        let locations = [
+            access(3, 0, None),
+            access(0, 1, None),
+            access(3, 1, Some(&bytes[6])),
+            access(2, 0, None),
+            access(0, 0, None),
+            access(1, 2, Some(&bytes[7])),
+        ];
+        let second = pool.submit_many(&locations)?;
+        if second.slots != [5, 1, 2, 4, 0, 3] {
+            return Err(io::Error::other(
+                "a generalized sparse pool disturbed a retained physical slot",
+            ));
+        }
+
+        let mut rewrite = locations.map(|entry| access(entry.resource, entry.tile, None));
+        rewrite[4].upload = Some(&bytes[8]);
+        let third = pool.submit_many(&rewrite)?;
+        if third.fence != 3
+            || third.mapping_calls != 0
+            || third.outputs[1] != bytes[1]
+            || third.outputs[4] != bytes[8]
+        {
+            return Err(io::Error::other(
+                "updating one tile modified its neighbor or mapping",
+            ));
+        }
+        let info = pool.info();
+        Ok((
+            info.mode,
+            info.debug_layer,
+            info.allocated_bytes,
+            first.mapping_calls + second.mapping_calls + third.mapping_calls,
+        ))
+    })?;
+    println!("PASS | resources={} | slots={} | mode={mode:?} | allocated_bytes={allocated} | mapping_calls={total_maps} | bytes_verified={} | debug_layer={}",
+        config.resources, config.slots, 3 * usize::from(config.slots) * LEN,
+        if debug { "enabled" } else { "unavailable" });
+    Ok(())
+}

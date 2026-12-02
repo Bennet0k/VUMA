@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added configurable sparse pool capacity and verified multiple live tiles per resource with a six-slot shared heap.
+
 - Preserve sparse backing slots when callers reorder logical accesses.
 
 - Added live sparse stages driven by verified readbacks, retained-tile overwrites, and recovery after an unsignaled stage fence.

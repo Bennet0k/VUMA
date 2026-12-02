@@ -5,6 +5,7 @@
 #include <io.h>
 #include <string_view>
 static constexpr size_t MaxStages = 16;
+static constexpr UINT MaxPoolItems = 8;
 
 static constexpr UINT Tile = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES;
 static constexpr UINT Tiles = 4;
@@ -52,27 +53,42 @@ struct Access {
     }
 };
 
-using Stage = std::array<Access, 2>;
-using Payloads = std::array<Bytes, 2>;
+using Stage = std::vector<Access>;
+using Payloads = std::vector<Bytes>;
+
+struct PoolShape {
+    UINT resources = 2;
+    UINT slots = 2;
+    bool session = false;
+    bool interactive = false;
+};
+
+static UINT pool_count(std::wstring_view text) {
+    if (text.size() != 1 || text.front() < L'1' || text.front() > L'0' + MaxPoolItems)
+        throw std::runtime_error("Invalid sparse pool size");
+    return UINT(text.front() - L'0');
+}
 
 template <class Char>
-static Stage parse_stage(std::basic_string_view<Char> text) {
-    if (text.size() != 6) throw std::runtime_error("Invalid stage width");
-    Stage stage{};
+static Stage parse_stage(std::basic_string_view<Char> text, const PoolShape& shape) {
+    if (text.size() != 3 * shape.slots) throw std::runtime_error("Invalid stage width");
+    Stage stage(shape.slots);
     for (size_t lane = 0; lane < stage.size(); ++lane) {
         const auto id = text[3 * lane], tile = text[3 * lane + 1], write = text[3 * lane + 2];
-        if (id < '0' || id > '2' || tile < '0' || tile >= '0' + Tiles || (write != '0' && write != '1'))
+        if (id < '0' || UINT(id - '0') >= shape.resources || tile < '0' || UINT(tile - '0') >= Tiles || (write != '0' && write != '1'))
             throw std::runtime_error("Invalid stage access");
         stage[lane] = {UINT(id - '0'), UINT(tile - '0'), write == '1'};
     }
     return stage;
 }
 
-static std::array<bool, 2> validate_stage(const Stage& stage, const Stage* previous) {
-    if (stage[0].resource == stage[1].resource)
-        throw std::runtime_error("Expected distinct resources per stage");
-    std::array<bool, 2> changed{};
+static std::vector<bool> validate_stage(const Stage& stage, const Stage* previous) {
+    std::vector<bool> changed(stage.size());
     for (UINT lane = 0; lane < stage.size(); ++lane) {
+        for (UINT earlier = 0; earlier < lane; ++earlier) {
+            if (stage[lane].same_tile(stage[earlier]))
+                throw std::runtime_error("A virtual tile cannot occupy two slots");
+        }
         changed[lane] = !previous || !stage[lane].same_tile((*previous)[lane]);
         if (changed[lane] && !stage[lane].write)
             throw std::runtime_error("Expected a write on new mappings");
@@ -80,16 +96,18 @@ static std::array<bool, 2> validate_stage(const Stage& stage, const Stage* previ
     return changed;
 }
 
-static void run(const Hardware& hardware, bool sparse, bool session, bool interactive,
+static void run(const Hardware& hardware, bool sparse, const PoolShape& shape,
                 const std::vector<Stage>& stages, const std::vector<Payloads>& input) {
     const auto& device = hardware.device;
     const auto desc = buffer_desc(VirtualBytes, D3D12_RESOURCE_FLAG_NONE);
     ComPtr<ID3D12Heap> heap;
-    std::vector<ComPtr<ID3D12Resource>> data(session ? 3 : 2);
+    const auto [resources, slots, session, interactive] = shape;
+    const auto staging_bytes = slots * Payload;
+    std::vector<ComPtr<ID3D12Resource>> data(resources);
     UINT64 allocated = 0;
     if (sparse) {
         D3D12_HEAP_DESC heap_desc{};
-        heap_desc.SizeInBytes = 2 * Tile;
+        heap_desc.SizeInBytes = slots * Tile;
         heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap_desc.Properties.CreationNodeMask = heap_desc.Properties.VisibleNodeMask = 1;
         heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
@@ -113,9 +131,9 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
     }
 
     const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                               D3D12_RESOURCE_FLAG_NONE, 2 * Payload);
+                               D3D12_RESOURCE_FLAG_NONE, staging_bytes);
     const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                 D3D12_RESOURCE_FLAG_NONE, 2 * Payload);
+                                 D3D12_RESOURCE_FLAG_NONE, staging_bytes);
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     ComPtr<ID3D12CommandQueue> queue;
@@ -148,9 +166,9 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
     Stage previous{};
     for (size_t pass = 0; pass < (interactive ? MaxStages : stages.size()); ++pass) {
         Stage stage{};
-        Payloads stage_input{};
+        Payloads stage_input(slots);
         if (interactive) {
-            char header[8]{};
+            char header[3 * MaxPoolItems + 2]{};
             if (!std::fgets(header, sizeof(header), stdin)) {
                 if (std::feof(stdin) && !std::ferror(stdin)) return;
                 throw std::runtime_error("Cannot read sparse stage");
@@ -158,7 +176,7 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
             std::string_view text(header);
             if (text.empty() || text.back() != '\n') throw std::runtime_error("Invalid sparse stage header");
             text.remove_suffix(1);
-            stage = parse_stage(text);
+            stage = parse_stage(text, shape);
             if (std::fread(stage_input.data(), sizeof(Bytes), stage_input.size(), stdin) != stage_input.size())
                 throw std::runtime_error("Incomplete sparse stage payload");
         } else {
@@ -173,8 +191,8 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
         }
         const auto previous_map_calls = map_calls;
         const D3D12_RANGE empty{0, 0};
-        const D3D12_RANGE written{0, 2 * Payload};
-        const D3D12_RANGE payload{0, 2 * Payload};
+        const D3D12_RANGE written{0, staging_bytes};
+        const D3D12_RANGE payload{0, staging_bytes};
         void* mapped = nullptr;
         check(upload->Map(0, &empty, &mapped), "Map upload");
         auto* bytes = static_cast<unsigned char*>(mapped);
@@ -225,9 +243,9 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
 
         check(readback->Map(0, &payload, &mapped), "Map readback");
         const auto* read = static_cast<const unsigned char*>(mapped);
-        Payloads payloads{};
-        std::memcpy(payloads[0].data(), read, Payload);
-        std::memcpy(payloads[1].data(), read + Payload, Payload);
+        Payloads payloads(slots);
+        for (UINT lane = 0; lane < slots; ++lane)
+            std::memcpy(payloads[lane].data(), read + lane * Payload, Payload);
         readback->Unmap(0, &empty);
         const auto stage_maps = map_calls - previous_map_calls;
         if (interactive) {
@@ -260,33 +278,43 @@ static void run(const Hardware& hardware, bool sparse, bool session, bool intera
                 throw std::runtime_error("Cannot report sparse stage completion");
         }
     }
-    if (std::fwrite(output.data(), sizeof(Payloads), output.size(), stdout) != output.size() ||
-        std::fflush(stdout) != 0)
-        throw std::runtime_error("Cannot write sparse completion");
+    for (const auto& payloads : output) {
+        if (std::fwrite(payloads.data(), sizeof(Bytes), payloads.size(), stdout) != payloads.size())
+            throw std::runtime_error("Cannot write sparse completion");
+    }
+    if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot flush sparse completion");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc != 5 && argc != 3) throw std::runtime_error("Expected mode and a sparse plan");
-        const bool session = argc == 3;
-        const bool interactive = session && std::wstring_view(argv[2]) == L"--interactive";
+        const std::wstring_view plan = argv[2];
+        PoolShape shape{};
+        if (argc == 5 && plan == L"--pool") {
+            shape = {pool_count(argv[3]), pool_count(argv[4]), true, true};
+            if (shape.slots > shape.resources * Tiles)
+                throw std::runtime_error("Sparse pool has more slots than virtual tiles");
+        } else if (argc == 3) {
+            shape = {3, 2, true, plan == L"--interactive"};
+        }
         const std::wstring_view mode = argv[1];
         if (mode != L"--auto" && mode != L"--committed") throw std::runtime_error("Invalid mode");
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
             throw std::runtime_error("Cannot configure the worker pipes");
         std::vector<Stage> stages;
         std::vector<Payloads> input;
-        if (session && !interactive) {
-            const std::wstring_view plan = argv[2];
+        if (shape.session && !shape.interactive) {
             if (plan.size() < 12 || plan.size() > 96 || plan.size() % 6 != 0)
                 throw std::runtime_error("Invalid stage count");
             for (size_t offset = 0; offset < plan.size(); offset += 6) {
-                stages.push_back(parse_stage(plan.substr(offset, 6)));
+                stages.push_back(parse_stage(plan.substr(offset, 6), shape));
             }
-            input.resize(stages.size());
-            if (std::fread(input.data(), sizeof(Payloads), input.size(), stdin) != input.size())
-                throw std::runtime_error("Invalid sparse input");
-        } else if (!interactive) {
+            input.resize(stages.size(), Payloads(shape.slots));
+            for (auto& payloads : input) {
+                if (std::fread(payloads.data(), sizeof(Bytes), payloads.size(), stdin) != payloads.size())
+                    throw std::runtime_error("Invalid sparse input");
+            }
+        } else if (!shape.interactive) {
             std::array<UINT, 3> tiles{};
             for (unsigned i = 0; i < tiles.size(); ++i) {
                 const std::wstring_view text = argv[i + 2];
@@ -295,14 +323,14 @@ int wmain(int argc, wchar_t** argv) {
                 tiles[i] = static_cast<UINT>(text[0] - L'0');
             }
             if (tiles[0] == tiles[2]) throw std::runtime_error("Expected a different remapped tile");
-            stages = {Stage{{{0, tiles[0], true}, {1, tiles[1], true}}},
-                      Stage{{{0, tiles[2], true}, {1, tiles[1], false}}}};
+            stages = {Stage{{0, tiles[0], true}, {1, tiles[1], true}},
+                      Stage{{0, tiles[2], true}, {1, tiles[1], false}}};
             std::array<Bytes, 3> legacy{};
             if (std::fread(legacy.data(), sizeof(Bytes), legacy.size(), stdin) != legacy.size())
                 throw std::runtime_error("Invalid sparse input");
-            input = {Payloads{legacy[0], legacy[1]}, Payloads{legacy[2], {}}};
+            input = {Payloads{legacy[0], legacy[1]}, Payloads{legacy[2], Bytes{}}};
         }
-        if (!interactive && (std::fgetc(stdin) != EOF || std::ferror(stdin)))
+        if (!shape.interactive && (std::fgetc(stdin) != EOF || std::ferror(stdin)))
             throw std::runtime_error("Unexpected sparse input");
         for (size_t index = 0; index < stages.size(); ++index)
             validate_stage(stages[index], index ? &stages[index - 1] : nullptr);
@@ -311,7 +339,7 @@ int wmain(int argc, wchar_t** argv) {
         check(hardware.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)),
               "Check tiled resources");
         run(hardware, mode == L"--auto" && options.TiledResourcesTier >= D3D12_TILED_RESOURCES_TIER_1,
-            session, interactive, stages, input);
+            shape, stages, input);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

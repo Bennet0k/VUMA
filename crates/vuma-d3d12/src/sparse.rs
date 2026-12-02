@@ -145,6 +145,7 @@ fn parse(reply: &[u8]) -> io::Result<Completed> {
 
 const SESSION_RESOURCES: u8 = 3;
 const MAX_STAGES: usize = 16;
+const MAX_POOL_ITEMS: u8 = 8;
 
 #[derive(Clone, Copy)]
 pub struct TileAccess<'a> {
@@ -266,33 +267,37 @@ type Location = (u8, u8);
 
 struct StageCommand {
     text: String,
-    locations: [Location; 2],
+    locations: Vec<Location>,
     mappings: usize,
 }
 
 fn encode_stage(
-    stage: &[TileAccess<'_>; 2],
-    owners: [Option<Location>; 2],
+    stage: &[TileAccess<'_>],
+    owners: &[Option<Location>],
+    resources: u8,
 ) -> io::Result<StageCommand> {
     let invalid_plan = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sparse stage");
-    if stage[0].resource == stage[1].resource {
+    if stage.is_empty() || stage.len() != owners.len() {
         return Err(invalid_plan());
     }
-    let locations = stage
-        .each_ref()
-        .map(|access| (access.resource, access.tile));
+    let mut locations = Vec::with_capacity(stage.len());
     let mut text = String::new();
     let mut mappings = 0;
-    for ((access, location), owner) in stage.iter().zip(locations).zip(owners) {
-        if access.resource >= SESSION_RESOURCES || u32::from(access.tile) >= VIRTUAL_TILES {
+    for (access, owner) in stage.iter().zip(owners) {
+        let location = (access.resource, access.tile);
+        if access.resource >= resources
+            || u32::from(access.tile) >= VIRTUAL_TILES
+            || locations.contains(&location)
+        {
             return Err(invalid_plan());
         }
-        if owner != Some(location) {
+        if *owner != Some(location) {
             if access.upload.is_none() {
                 return Err(invalid_plan());
             }
             mappings += 1 + usize::from(owner.is_some());
         }
+        locations.push(location);
         text.extend([
             char::from(b'0' + access.resource),
             char::from(b'0' + access.tile),
@@ -317,13 +322,13 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
     let mut data = Vec::new();
     let mut expected = Vec::new();
     let mut mappings = Vec::with_capacity(stages.len());
-    let mut owners = [None; 2];
+    let mut owners = vec![None; 2];
     let zeros = [0; PAYLOAD_BYTES];
     let mut prior = [None; 2];
     for stage in stages {
-        let command = encode_stage(stage, owners)?;
+        let command = encode_stage(stage, &owners, SESSION_RESOURCES)?;
         plan.push_str(&command.text);
-        owners = command.locations.map(Some);
+        owners = command.locations.into_iter().map(Some).collect();
         mappings.push(command.mappings);
         for (access, previous) in stage.iter().zip(&mut prior) {
             if let Some(upload) = access.upload {
@@ -341,7 +346,14 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct PoolConfig {
+    pub resources: u8,
+    pub slots: u8,
+}
+
 pub struct LiveInfo {
+    pub config: PoolConfig,
     pub adapter: String,
     pub mode: Mode,
     pub debug_layer: bool,
@@ -356,14 +368,22 @@ pub struct LiveStage {
     pub outputs: [[u8; PAYLOAD_BYTES]; 2],
 }
 
+pub struct PoolStage {
+    pub fence: usize,
+    pub mapping_calls: usize,
+    /// Physical slots and output bytes follow logical request order.
+    pub slots: Vec<usize>,
+    pub outputs: Vec<[u8; PAYLOAD_BYTES]>,
+}
+
 /// A bounded set of native allocations whose next stage is supplied by Rust
-/// only after the previous fence and both readbacks have been checked.
+/// only after the previous fence and all readbacks have been checked.
 pub struct LivePool<'a> {
     input: &'a mut dyn Write,
     output: &'a mut dyn BufRead,
     info: LiveInfo,
-    owners: [Option<Location>; 2],
-    contents: [[u8; PAYLOAD_BYTES]; 2],
+    owners: Vec<Option<Location>>,
+    contents: Vec<[u8; PAYLOAD_BYTES]>,
     completed: usize,
     failed: bool,
 }
@@ -373,12 +393,46 @@ pub fn run_live<T: Send>(
     force_committed: bool,
     operation: impl FnOnce(&mut LivePool<'_>) -> io::Result<T> + Send,
 ) -> io::Result<T> {
+    run_pool(
+        worker,
+        force_committed,
+        PoolConfig {
+            resources: SESSION_RESOURCES,
+            slots: POOL_TILES as u8,
+        },
+        operation,
+    )
+}
+
+/// Open up to eight buffers and backing slots in one scoped native worker.
+/// Each stage supplies one distinct virtual tile per configured slot.
+pub fn run_pool<T: Send>(
+    worker: &Path,
+    force_committed: bool,
+    config: PoolConfig,
+    operation: impl FnOnce(&mut LivePool<'_>) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    if !(1..=MAX_POOL_ITEMS).contains(&config.resources)
+        || !(1..=MAX_POOL_ITEMS).contains(&config.slots)
+        || u32::from(config.slots) > u32::from(config.resources) * VIRTUAL_TILES
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid sparse pool shape",
+        ));
+    }
     let arg = if force_committed {
         "--committed"
     } else {
         "--auto"
     };
-    run_worker_conversation(worker, [arg, "--interactive"], |mut input, output| {
+    let args = [
+        arg.to_owned(),
+        "--pool".to_owned(),
+        config.resources.to_string(),
+        config.slots.to_string(),
+    ];
+    run_worker_conversation(worker, args, |mut input, output| {
         let mut output = BufReader::new(output);
         if read_line(&mut output)? != b"VUMA-SPARSE-OPEN/1" {
             return Err(invalid());
@@ -394,11 +448,8 @@ pub fn run_live<T: Send>(
             return Err(invalid());
         };
         let (mode, tiles) = match *mode {
-            "reserved" if !force_committed => (Mode::Reserved, POOL_TILES),
-            "committed" => (
-                Mode::Committed,
-                u32::from(SESSION_RESOURCES) * VIRTUAL_TILES,
-            ),
+            "reserved" if !force_committed => (Mode::Reserved, u32::from(config.slots)),
+            "committed" => (Mode::Committed, u32::from(config.resources) * VIRTUAL_TILES),
             _ => return Err(invalid()),
         };
         let debug_layer = match *debug {
@@ -411,6 +462,7 @@ pub fn run_live<T: Send>(
             return Err(invalid());
         }
         let info = LiveInfo {
+            config,
             adapter,
             mode,
             debug_layer,
@@ -420,8 +472,8 @@ pub fn run_live<T: Send>(
             input: &mut input,
             output: &mut output,
             info,
-            owners: [None; 2],
-            contents: [[0; PAYLOAD_BYTES]; 2],
+            owners: vec![None; usize::from(config.slots)],
+            contents: vec![[0; PAYLOAD_BYTES]; usize::from(config.slots)],
             completed: 0,
             failed: false,
         };
@@ -444,26 +496,37 @@ impl LivePool<'_> {
 
     /// Assign physical slots while preserving requested tiles and output order.
     pub fn submit(&mut self, stage: &[TileAccess<'_>; 2]) -> io::Result<LiveStage> {
+        let result = self.submit_many(stage)?;
+        Ok(LiveStage {
+            fence: result.fence,
+            mapping_calls: result.mapping_calls,
+            slots: result.slots.try_into().expect("two requests checked"),
+            outputs: result.outputs.try_into().expect("two results confirmed"),
+        })
+    }
+
+    /// Submit one access per slot. Existing tiles retain their physical
+    /// assignments even if the request supplies them in a different order.
+    pub fn submit_many(&mut self, stage: &[TileAccess<'_>]) -> io::Result<PoolStage> {
         if self.failed {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "sparse pool is closed",
             ));
         }
-        if self.completed == MAX_STAGES {
+        if self.completed == MAX_STAGES || stage.len() != self.owners.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "sparse pool stage limit reached",
+                "invalid sparse pool stage size",
             ));
         }
-        let slots = select_slots(stage, self.owners);
-        let physical = if slots == [0, 1] {
-            *stage
-        } else {
-            [stage[1], stage[0]]
-        };
-        let command = encode_stage(&physical, self.owners)?;
-        let mut expected = self.contents;
+        let slots = select_slots(stage, &self.owners);
+        let mut physical = vec![stage[0]; slots.len()];
+        for (access, &slot) in stage.iter().zip(&slots) {
+            physical[slot] = *access;
+        }
+        let command = encode_stage(&physical, &self.owners, self.info.config.resources)?;
+        let mut expected = self.contents.clone();
         let zeros = [0; PAYLOAD_BYTES];
         self.failed = true;
         writeln!(self.input, "{}", command.text)?;
@@ -484,37 +547,49 @@ impl LivePool<'_> {
         {
             return Err(invalid());
         }
-        let mut outputs = [[0; PAYLOAD_BYTES]; 2];
+        let mut outputs = vec![[0; PAYLOAD_BYTES]; slots.len()];
         self.output.read_exact(outputs.as_flattened_mut())?;
         if outputs != expected {
             return Err(invalid());
         }
+        let logical = slots.iter().map(|&slot| outputs[slot]).collect();
         self.completed = fence;
-        self.owners = command.locations.map(Some);
+        self.owners = command.locations.into_iter().map(Some).collect();
         self.contents = outputs;
         self.failed = false;
-        Ok(LiveStage {
+        Ok(PoolStage {
             fence,
             mapping_calls,
             slots,
-            outputs: slots.map(|slot| outputs[slot]),
+            outputs: logical,
         })
     }
 }
 
-fn select_slots(stage: &[TileAccess<'_>; 2], owners: [Option<Location>; 2]) -> [usize; 2] {
-    let owner = |access: TileAccess<'_>| {
-        owners
-            .iter()
-            .position(|&slot| slot == Some((access.resource, access.tile)))
-    };
-    if let Some(first) = owner(stage[0]) {
-        [first, 1 - first]
-    } else if let Some(second) = owner(stage[1]) {
-        [1 - second, second]
-    } else {
-        [0, 1]
-    }
+fn select_slots(stage: &[TileAccess<'_>], owners: &[Option<Location>]) -> Vec<usize> {
+    let mut free = vec![true; owners.len()];
+    let assigned: Vec<_> = stage
+        .iter()
+        .map(|access| {
+            let location = Some((access.resource, access.tile));
+            let found = owners
+                .iter()
+                .zip(&free)
+                .position(|(&owner, &available)| available && owner == location);
+            if let Some(slot) = found {
+                free[slot] = false;
+            }
+            found
+        })
+        .collect();
+    let mut replacement = free
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, &available)| available.then_some(slot));
+    assigned
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| replacement.next().expect("one slot per request")))
+        .collect()
 }
 
 fn read_line(output: impl BufRead) -> io::Result<Vec<u8>> {
@@ -545,13 +620,17 @@ mod tests {
             input: &mut input,
             output: &mut output,
             info: LiveInfo {
+                config: PoolConfig {
+                    resources: 3,
+                    slots: 2,
+                },
                 adapter: "fixture".into(),
                 mode: Mode::Reserved,
                 debug_layer: false,
                 allocated_bytes: 131072,
             },
-            owners: [None; 2],
-            contents: [[0; PAYLOAD_BYTES]; 2],
+            owners: vec![None; 2],
+            contents: vec![[0; PAYLOAD_BYTES]; 2],
             completed: 0,
             failed: false,
         };
@@ -583,7 +662,7 @@ mod tests {
                 upload: None,
             },
         ];
-        let command = encode_stage(&stage, [Some((0, 1)), Some((1, 2))]).unwrap();
+        let command = encode_stage(&stage, &[Some((0, 1)), Some((1, 2))], 3).unwrap();
         assert_eq!(command.text, "011120");
         assert_eq!(command.mappings, 0);
     }

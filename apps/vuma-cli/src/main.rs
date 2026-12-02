@@ -35,6 +35,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, flag] if cmd == "gpu-sparse-live" && flag == "--committed" => {
             hardware::run_sparse_live(worker.as_ref(), true)?
         }
+        [cmd, worker] if cmd == "gpu-sparse-pool" => hardware::run_sparse_pool(worker.as_ref(), false)?,
+        [cmd, worker, flag] if cmd == "gpu-sparse-pool" && flag == "--committed" => {
+            hardware::run_sparse_pool(worker.as_ref(), true)?
+        }
         [cmd, worker, flags @ ..] if cmd == "gpu-sparse-session" => {
             let committed = flags.iter().any(|flag| flag == "--committed");
             let json = flags.iter().any(|flag| flag == "--json");
@@ -100,7 +104,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-live <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-dirty-copy <worker> [failure-worker] | gpu-dirty-session <worker> [failure-worker] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> [local-cap-bytes] | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <shader> <blocks> [--common-start] | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-live <worker> [--committed] | gpu-sparse-pool <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-dirty-copy <worker> [failure-worker] | gpu-dirty-session <worker> [failure-worker] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> [local-cap-bytes] | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <shader> <blocks> [--common-start] | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }
