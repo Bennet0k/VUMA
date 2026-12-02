@@ -22,7 +22,7 @@ static ComPtr<T> open_shared(ID3D12Device* device, const wchar_t* name) {
 }
 
 template <class Char>
-static UINT64 fence_value(std::basic_string_view<Char> value) {
+static UINT64 fence_value(std::basic_string_view<Char> value, bool allow_zero = false) {
     if (value.empty()) throw std::runtime_error("Missing owner fence value");
     UINT64 result = 0;
     for (const auto digit : value) {
@@ -30,13 +30,13 @@ static UINT64 fence_value(std::basic_string_view<Char> value) {
             throw std::runtime_error("Invalid owner fence value");
         result = result * 10 + UINT64(digit - L'0');
     }
-    if (!result || result == UINT64_MAX) throw std::runtime_error("Invalid owner fence value");
+    if ((!allow_zero && !result) || result == UINT64_MAX) throw std::runtime_error("Invalid owner fence value");
     return result;
 }
 
-static void record_read(ID3D12GraphicsCommandList* list, ID3D12Resource* source, ID3D12Resource* destination) {
+static void record_read(ID3D12GraphicsCommandList* list, ID3D12Resource* source, ID3D12Resource* destination, UINT64 offset) {
     transition(list, source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list->CopyBufferRegion(destination, 0, source, 0, Payload);
+    list->CopyBufferRegion(destination, 0, source, offset, Payload);
     transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
 
@@ -67,7 +67,7 @@ struct CopyResources {
 
 static void transfer(const Hardware& hardware, CopyResources& copies, const wchar_t* resource_name, const wchar_t* owner_name,
                      const wchar_t* return_name, UINT64 ready, const PatchPlan& plan,
-                     const Bytes& expected, const Bytes& upload_bytes, bool patch) {
+                     const Bytes& expected, const Bytes& upload_bytes, bool patch, std::optional<UINT64> window = {}) {
     const bool write = return_name != nullptr;
     const char* protocol = patch ? "VUMA-SHARED-PATCH/1" : (write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1");
     const auto& device = hardware.device;
@@ -93,13 +93,15 @@ static void transfer(const Hardware& hardware, CopyResources& copies, const wcha
     }
     const auto source = open_shared<ID3D12Resource>(device.Get(), resource_name);
     const auto desc = source->GetDesc();
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != Payload)
-        throw std::runtime_error("Unsupported shared resource shape");
+    const auto base = window.value_or(0);
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < Payload ||
+        base > desc.Width - Payload || (!window && desc.Width != Payload))
+        throw std::runtime_error("Unsupported shared resource shape or window");
 
     auto& batch = copies.batch;
     const auto& destination = copies.destination;
     if (batch.last_fence()) batch.reopen();
-    record_read(batch.commands(), source.Get(), destination.Get());
+    record_read(batch.commands(), source.Get(), destination.Get(), base);
     batch.finish();
     auto bytes = read_bytes(destination.Get());
     if (hardware.debug_layer) validate_debug_messages(device.Get());
@@ -123,12 +125,12 @@ static void transfer(const Hardware& hardware, CopyResources& copies, const wcha
         auto replacement = bytes;
         UINT offset = 0;
         for (const auto& range : plan.runs) {
-            list->CopyBufferRegion(source.Get(), range.start, upload.Get(), offset, range.length);
+            list->CopyBufferRegion(source.Get(), base + range.start, upload.Get(), offset, range.length);
             std::memcpy(replacement.data() + range.start, upload_bytes.data() + offset, range.length);
             offset += range.length;
         }
         transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        record_read(list, source.Get(), destination.Get());
+        record_read(list, source.Get(), destination.Get(), base);
         batch.finish();
         bytes = read_bytes(destination.Get());
         if (bytes != replacement) throw std::runtime_error("Shared update failed readback verification");
@@ -183,6 +185,12 @@ int wmain(int argc, wchar_t** argv) {
             session(hardware, argv[2], argv[3], argv[4]);
             return 0;
         }
+        std::optional<UINT64> window;
+        if (argc >= 3 && std::wstring_view(argv[1]) == L"--window") {
+            window = fence_value(std::wstring_view(argv[2]), true);
+            argc -= 2;
+            argv += 2;
+        }
         if (argc < 4 || argc > 5 + int(MaxRuns))
             throw std::runtime_error("Expected resource, owner fence, value, optional return fence and byte ranges");
         const bool write = argc >= 5;
@@ -204,7 +212,7 @@ int wmain(int argc, wchar_t** argv) {
         if (_setmode(_fileno(stdout), _O_BINARY) < 0) throw std::runtime_error("Set stdout binary");
         const auto hardware = select_hardware();
         CopyResources copies(hardware.device.Get());
-        transfer(hardware, copies, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch);
+        transfer(hardware, copies, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch, window);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

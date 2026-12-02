@@ -28,6 +28,8 @@ try {
     $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::verifies_buffer_from_independent_d3d12_owner -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Independent D3D12 owner verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::patches_middle_of_shared_allocation_without_touching_neighbors -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Shared buffer window verification failed.' }
     if ($BenchmarkCsv) {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture

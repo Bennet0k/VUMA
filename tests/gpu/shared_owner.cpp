@@ -18,7 +18,10 @@ int main(int argc, char** argv) {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-        const auto desc = buffer_desc(Payload, D3D12_RESOURCE_FLAG_NONE);
+        const bool window = argc == 2 && std::string_view(argv[1]) == "--window";
+        const UINT64 total = window ? 3 * Payload : Payload;
+        const UINT64 base = window ? Payload : 0;
+        const auto desc = buffer_desc(total, D3D12_RESOURCE_FLAG_NONE);
         ComPtr<ID3D12Resource> source;
         check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc,
                                               D3D12_RESOURCE_STATE_COMMON, nullptr,
@@ -47,12 +50,12 @@ int main(int argc, char** argv) {
         const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_RESOURCE_FLAG_NONE);
         const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                     D3D12_RESOURCE_FLAG_NONE);
+                                     D3D12_RESOURCE_FLAG_NONE, total);
         const D3D12_RANGE span{0, Payload}, empty{0, 0};
         DirectBatch batch(device.Get());
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
-        if (argc != 1 && !benchmark) throw std::runtime_error("Invalid shared owner mode");
-        const unsigned rounds = benchmark ? 40 : 3;
+        if (argc != 1 && !benchmark && !window) throw std::runtime_error("Invalid shared owner mode");
+        const unsigned rounds = benchmark ? 40 : (window ? 1 : 3);
         for (unsigned round = 1; round <= rounds; ++round) {
             const auto expected = pattern(round == 1 ? 13 : 7);
             void* ptr = nullptr;
@@ -62,7 +65,8 @@ int main(int argc, char** argv) {
             if (batch.last_fence()) batch.reopen();
             auto* list = batch.commands();
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyBufferRegion(source.Get(), 0, upload.Get(), 0, Payload);
+            for (UINT64 offset = 0; offset < total; offset += Payload)
+                list->CopyBufferRegion(source.Get(), offset, upload.Get(), 0, Payload);
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             batch.finish();
             check(fence->Signal(round), "Publish owner fence");
@@ -81,11 +85,17 @@ int main(int argc, char** argv) {
             batch.reopen();
             list = batch.commands();
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-            list->CopyBufferRegion(readback.Get(), 0, source.Get(), 0, Payload);
+            list->CopyBufferRegion(readback.Get(), 0, source.Get(), 0, total);
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
             batch.finish();
-            check(readback->Map(0, &span, &ptr), "Map owner readback");
-            const bool unchanged = std::memcmp(ptr, result.data(), result.size()) == 0;
+            const D3D12_RANGE whole{0, total};
+            check(readback->Map(0, &whole, &ptr), "Map owner readback");
+            const auto* memory = static_cast<const unsigned char*>(ptr);
+            bool unchanged = true;
+            for (UINT64 offset = 0; offset < total; offset += Payload) {
+                const auto& wanted = offset == base ? result : expected;
+                unchanged = unchanged && std::memcmp(memory + offset, wanted.data(), wanted.size()) == 0;
+            }
             readback->Unmap(0, &empty);
             if (!unchanged) throw std::runtime_error("Unexpected data after caller ownership returned");
             if (hardware.debug_layer) validate_debug_messages(device.Get());

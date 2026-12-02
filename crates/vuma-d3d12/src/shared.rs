@@ -123,6 +123,36 @@ pub fn patch_shared_buffer(
     replacement: &[u8; PAYLOAD_BYTES],
     ranges: &[Range<usize>],
 ) -> io::Result<SharedPatch> {
+    patch_window(worker, handoff, None, expected, replacement, ranges)
+}
+
+/// Patch a 4 KiB window at a byte offset inside a larger shared buffer.
+/// Range offsets are relative to the window. Ownership rules match `patch_shared_buffer`.
+pub fn patch_shared_window(
+    worker: &Path,
+    handoff: SharedHandoff<'_>,
+    offset: u64,
+    expected: &[u8; PAYLOAD_BYTES],
+    replacement: &[u8; PAYLOAD_BYTES],
+    ranges: &[Range<usize>],
+) -> io::Result<SharedPatch> {
+    if offset.checked_add(PAYLOAD_BYTES as u64).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "shared window offset overflows",
+        ));
+    }
+    patch_window(worker, handoff, Some(offset), expected, replacement, ranges)
+}
+
+fn patch_window(
+    worker: &Path,
+    handoff: SharedHandoff<'_>,
+    offset: Option<u64>,
+    expected: &[u8; PAYLOAD_BYTES],
+    replacement: &[u8; PAYLOAD_BYTES],
+    ranges: &[Range<usize>],
+) -> io::Result<SharedPatch> {
     let SharedHandoff {
         resource,
         owner_fence,
@@ -132,7 +162,12 @@ pub fn patch_shared_buffer(
     validate_write_handoff(resource, owner_fence, return_fence, ready)?;
     let (encoded, patch) = encode_shared_patch(expected, replacement, ranges)?;
     let ready_arg = ready.to_string();
-    let mut args = vec![resource, owner_fence, &ready_arg, return_fence];
+    let offset_arg = offset.map(|value| value.to_string());
+    let mut args = Vec::new();
+    if let Some(offset) = offset_arg.as_deref() {
+        args.extend(["--window", offset]);
+    }
+    args.extend([resource, owner_fence, &ready_arg, return_fence]);
     args.extend(encoded.iter().map(String::as_str));
     let payload = [expected.as_slice(), patch.as_slice()].concat();
     let reply = run_worker(worker, args, &payload)?;
@@ -815,6 +850,57 @@ mod tests {
     fn benchmark_median_handles_even_and_odd_sizes() {
         assert_eq!(median_ns(vec![99, 10, 12, 14]), 13);
         assert_eq!(median_ns(vec![15, 2, 8]), 8);
+    }
+
+    #[test]
+    #[ignore = "requires two native processes and a D3D12 hardware adapter"]
+    fn patches_middle_of_shared_allocation_without_touching_neighbors() {
+        let owner = std::env::var_os("VUMA_SHARED_OWNER").unwrap();
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        run_worker_conversation(Path::new(&owner), ["--window"], |mut commands, output| {
+            let mut reader = BufReader::new(output);
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let fields: Vec<_> = line.split_ascii_whitespace().collect();
+            let [resource, owner_fence, return_fence, "1"] = fields.as_slice() else { return Err(invalid_reply()); };
+            let handoff = || SharedHandoff { resource, owner_fence, return_fence, ready: 1 };
+            let bytes = std::array::from_fn(|i| ((i * 13 + 19) % 251) as u8);
+            let mut replacement = bytes;
+            replacement[16..48].fill(0x7f);
+            replacement[2048..2064].fill(0xb5);
+            let ranges = [16..48, 2048..2064];
+            let failed = patch_shared_window(Path::new(&worker), handoff(), 2 * PAYLOAD_BYTES as u64 + 1, &bytes, &replacement, &ranges);
+            assert!(failed.err().unwrap().to_string().contains("shape or window"));
+            let report = patch_shared_window(Path::new(&worker), handoff(), PAYLOAD_BYTES as u64, &bytes, &replacement, &ranges)?;
+            assert_eq!((report.copied_bytes, report.completion.return_fence), (48, 1));
+            assert!(std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_none() || report.completion.debug_layer);
+            commands.write_all(b"P")?;
+            commands.flush()?;
+            line.clear();
+            reader.read_line(&mut line)?;
+            assert!(line.starts_with("owner-verified "));
+            println!("shared window | allocation=12288 | patch_bytes=48 | owner_verified=12288 | out_of_bounds=rejected");
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn rejects_overflowing_shared_window_before_spawning() {
+        let bytes = [0; PAYLOAD_BYTES];
+        let result = patch_shared_window(
+            Path::new("missing-worker"),
+            SharedHandoff {
+                resource: "buffer",
+                owner_fence: "owner",
+                return_fence: "return",
+                ready: 1,
+            },
+            u64::MAX,
+            &bytes,
+            &bytes,
+            std::slice::from_ref(&(0..1)),
+        );
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
     }
 
     #[test]
