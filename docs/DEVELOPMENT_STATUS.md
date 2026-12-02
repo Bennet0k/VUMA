@@ -31,10 +31,12 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` runs the Rust GPU workload and timeout retry, sparse pool and committed control, both residency checks, queue execution and reuse, and native adapter. Its logs and JSON report stay local.
+
 - Documented the verified Windows toolchain, main CLI entry point, and repository layout in [Development setup](DEVELOPMENT_SETUP.md).
 
 - `scripts/build.ps1` built the Cargo workspace.
-- `scripts/test.ps1` checked formatting, Cargo check, fourteen Rust tests, Clippy with warnings denied, and Rustdoc. The ignored profiling test was executed separately in release mode during Phase 2.
+- `scripts/test.ps1` checked formatting, Cargo check, the Rust tests, Clippy with warnings denied, and Rustdoc. The ignored profiling test was executed separately in release mode during Phase 2.
 - `scripts/run-monitor.ps1 -SmokeTest -Screenshot target/monitor.png` verified chart data, table values, and repeat refresh.
 - `scripts/benchmark.ps1 -Raw` produced 200 observations per backend after 20 warm-ups per backend.
 - `scripts/test-gpu.ps1` built HLSL with DXC and the probe with MSVC, then validated GPU results. With Windows Graphics Tools installed, the first debug-layer run flagged the DEFAULT buffer's initial state. The probe now starts that buffer in COMMON, explicitly transitions it to COPY_DEST, and passes debug-layer validation.

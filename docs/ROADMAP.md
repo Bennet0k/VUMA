@@ -10,8 +10,8 @@
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Larger overlap workloads and cross-session resource pooling remain open. |
 | 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. Playback history and broader views remain open. |
-| 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
-| 9 · 0.9-beta | Stabilization | Cross-vendor tests, stress tests, performance profiling, and packaging. |
+| 8 · 0.8 | Compatibility integration | Verified the synchronous C ABI with a native client. External runtime integration remains open. |
+| 9 · 0.9-beta | Stabilization | Repeatable hardware suite is available. Cross-vendor tests, longer stress tests, more profiling, and packaging remain open. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
 
 ## Phase 0 · Research and foundation
@@ -96,3 +96,11 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Define a versioned C ABI for one caller-owned buffer and test it from an independent native program.
 - [x] Verify D3D12 output with the debug layer and confirm that a worker failure leaves input available for CPU fallback.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
+
+
+## Phase 9 · Stabilization
+
+- [x] Run six hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
+- [ ] Stress resource reuse within a longer worker session.
+- [ ] Verify on additional GPU vendors and record the driver matrix.
+- [ ] Package and verify a local Windows build.

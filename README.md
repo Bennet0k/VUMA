@@ -82,6 +82,14 @@ The native adapter test checks a caller-owned buffer through the C ABI, includin
 
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
+## Repeat the hardware checks
+
+```powershell
+.\scripts\test-hardware-suite.ps1 -Passes 3 -RequireSparse
+```
+
+The suite requires the D3D12 debug layer and writes individual logs and a JSON report under `target/hardware-suite`. Omit `-RequireSparse` to allow a verified committed fallback if the adapter lacks sparse resources.
+
 ## License
 
 VUMA is available under the [Mozilla Public License 2.0](LICENSE). See the [contribution and licensing policy](docs/CONTRIBUTING_AND_LICENSE_POLICY.md).
