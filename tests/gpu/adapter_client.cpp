@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstring>
 #include <string_view>
+#include <string>
+#include "../../crates/vuma-d3d12/native/direct_batch.hpp"
 
 template <class Function>
 Function load(HMODULE dll, const char* name) {
@@ -103,8 +105,93 @@ static bool verify_residency(HMODULE dll, const wchar_t* worker_path, uint32_t m
     return true;
 }
 
+struct SharedClient {
+    std::wstring resource, producer, consumer;
+    Bytes expected;
+    unsigned calls = 0;
+    bool complete = true;
+};
+
+template <typename T>
+static ComPtr<T> open_client_object(ID3D12Device* device, const std::wstring& name) {
+    HANDLE handle = nullptr;
+    check(device->OpenSharedHandleByName(name.c_str(), GENERIC_ALL, &handle), "Open client handle");
+    ComPtr<T> object;
+    const HRESULT status = device->OpenSharedHandle(handle, IID_PPV_ARGS(&object));
+    CloseHandle(handle);
+    check(status, "Import client object");
+    return object;
+}
+
+static uint32_t consume_shared(uintptr_t context, uint64_t ready, uint64_t size) {
+    auto& client = *reinterpret_cast<SharedClient*>(context);
+    ++client.calls;
+    try {
+        if (size != 65536 || ready != 1) return 1;
+        const auto hardware = select_hardware();
+        auto* device = hardware.device.Get();
+        const auto source = open_client_object<ID3D12Resource>(device, client.resource);
+        const auto producer = open_client_object<ID3D12Fence>(device, client.producer);
+        const auto consumer = open_client_object<ID3D12Fence>(device, client.consumer);
+        if (producer->GetCompletedValue() != ready) return 1;
+        const auto destination = buffer(device, D3D12_HEAP_TYPE_READBACK,
+                                         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+        DirectBatch batch(device);
+        auto* list = batch.commands();
+        transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(destination.Get(), 0, source.Get(), 0, Payload);
+        transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        batch.finish();
+        void* bytes = nullptr;
+        const D3D12_RANGE span{0, Payload}, empty{0, 0};
+        check(destination->Map(0, &span, &bytes), "Map client allocation readback");
+        const bool valid = std::memcmp(bytes, client.expected.data(), client.expected.size()) == 0;
+        destination->Unmap(0, &empty);
+        if (!valid) return 1;
+        if (hardware.debug_layer) validate_debug_messages(device);
+        if (client.complete) check(consumer->Signal(ready), "Signal client completion");
+        return 0;
+    } catch (const std::exception&) {
+        return 1;
+    }
+}
+
+static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, uint32_t mode) {
+    const auto run = load<decltype(&vuma_adapter_shared_allocate)>(dll, "vuma_adapter_shared_allocate");
+    std::array<char, 32769> worker{};
+    const int length = utf8(worker_path, worker);
+    if (!run || length <= 1) return false;
+    const auto base = std::wstring(L"Local\\VUMA-C-client-") + std::to_wstring(GetCurrentProcessId()) +
+                      L"-" + std::to_wstring(GetTickCount64());
+    SharedClient client{base + L"-buffer", base + L"-ready", base + L"-done", {}};
+    for (size_t i = 0; i < client.expected.size(); ++i)
+        client.expected[i] = static_cast<uint8_t>((i * 13 + 19) % 251);
+    const auto as_utf8 = [](const std::wstring& value) {
+        std::array<char, 32769> data{};
+        const int length = utf8(value.c_str(), data);
+        return length > 1 ? std::string(data.data(), static_cast<size_t>(length - 1)) : std::string{};
+    };
+    const auto resource = as_utf8(client.resource);
+    const auto producer = as_utf8(client.producer);
+    const auto consumer = as_utf8(client.consumer);
+    const auto name = [](const std::string& value) {
+        return vuma_shared_name{reinterpret_cast<const uint8_t*>(value.data()), value.size()};
+    };
+    vuma_shared_request request{
+        {reinterpret_cast<const uint8_t*>(worker.data()), static_cast<size_t>(length - 1)},
+        name(resource), name(producer), name(consumer), client.expected.data(), client.expected.size(), 0
+    };
+    const auto context = reinterpret_cast<uintptr_t>(&client);
+    if (run(mode, &request, consume_shared, context) != VUMA_BUDGET_DENIED || client.calls != 0) return false;
+    request.local_cap = 65536;
+    client.complete = false;
+    if (run(mode, &request, consume_shared, context) != VUMA_HARDWARE_ERROR || client.calls != 1) return false;
+    client.complete = true;
+    return run(mode, &request, consume_shared, context) == VUMA_OK && client.calls == 2;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 5 || argc > 9) return 1;
+    if (argc < 5 || argc > 10) return 1;
     const auto dll = LoadLibraryW(argv[1]);
     if (!dll) return 2;
     const auto version = load<decltype(&vuma_adapter_abi_version)>(dll, "vuma_adapter_abi_version");
@@ -158,9 +245,13 @@ int wmain(int argc, wchar_t** argv) {
             return 12;
         std::puts("C ABI queue recovered after a failed receipt without changing caller outputs");
     }
-    if (argc == 9) {
+    if (argc >= 9) {
         if (!verify_residency(dll, argv[8], mode)) return 13;
         std::puts("C ABI residency verified four requests and unchanged data on failure");
+    }
+    if (argc == 10) {
+        if (!verify_shared_allocation(dll, argv[9], mode)) return 14;
+        std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
     FreeLibrary(dll);
     std::printf("abi=1 bytes_verified=%zu fallback=verified invalid_length=verified debug_required=%d\n",

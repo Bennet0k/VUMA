@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A native C++ client loaded the shared allocation export from the VUMA DLL, verified 4,096 bytes using D3D12, and exercised budget denial and a missing consumer signal.
+
 - The shared pool test on GTX 1660 confirmed that a consumer error after its final signal returns the 64 KiB charge. With the signal missing, the pool still retained the charge.
 
 - A 128 KiB shared allocation pool admitted two live 64 KiB allocations on GTX 1660 and rejected a third until one was confirmed retired. A deliberately unconfirmed retirement kept its 64 KiB charge. Three completed transfers verified 4,096 bytes each.

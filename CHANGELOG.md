@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Exposed fenced VUMA-owned shared allocations through an optional native DLL entry point.
+
 - Return shared memory budget after confirmed GPU retirement even when the client reports an application error.
 
 - Added aggregate accounting for concurrent VUMA-owned shared allocations, with conservative handling of unconfirmed retirement.

@@ -4,10 +4,12 @@
 
 mod queue;
 mod residency;
+mod shared;
 pub use queue::{
     vuma_adapter_queue_close, vuma_adapter_queue_open, vuma_adapter_queue_transform, QueueReceipt,
 };
 pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
+pub use shared::{vuma_adapter_shared_allocate, SharedConsumer, SharedName, SharedRequest};
 
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::{workload, Access, Backend, Runtime, Side};
@@ -183,6 +185,13 @@ fn hardware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_allocation_rejects_missing_callback() {
+        // SAFETY: null inputs are rejected before anything is dereferenced.
+        let result = unsafe { vuma_adapter_shared_allocate(D3D12, std::ptr::null(), None, 0) };
+        assert_eq!(result, INVALID_ARGUMENT);
+    }
 
     #[test]
     fn residency_pair_rejects_bad_slot_without_publishing() {

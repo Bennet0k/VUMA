@@ -50,6 +50,10 @@ Use `with_allocated_shared_buffer` when VUMA should own the allocation. It check
 
 Use `SharedAllocationPool` to apply one cap across concurrent shared allocations. Pass a per-allocation upper limit. The pool first reserves that amount and then charges the actual size reported by the driver. A verified retirement releases its charge even when the client reports an application error. An unconfirmed retirement keeps its charge for the life of the pool. Reusing an unconfirmed charge remains open.
 
+## Native shared allocations
+
+Resolve the optional ABI 1 export `vuma_adapter_shared_allocate`. Supply the shared worker path, three distinct UTF-8 names, initial bytes, a local cap, and a native callback. The callback runs on the exchange thread. It must finish GPU access, signal the consumer fence, and release imported references before returning. VUMA returns a budget-denial status without calling the callback when admission fails. A successful call requires confirmed retirement.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

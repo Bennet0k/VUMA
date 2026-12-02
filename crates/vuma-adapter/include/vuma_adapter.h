@@ -18,6 +18,8 @@ enum {
     VUMA_VERIFY_ERROR = 4,
     VUMA_INTERNAL_ERROR = 5,
     VUMA_BUSY = 6,
+    VUMA_BUDGET_DENIED = 7,
+    VUMA_CALLBACK_ERROR = 8,
     VUMA_REFERENCE = 0,
     VUMA_D3D12 = 1,
     VUMA_D3D12_REQUIRE_DEBUG = 2,
@@ -86,6 +88,32 @@ typedef struct vuma_residency_receipt {
 uint32_t vuma_adapter_residency_pair(uint32_t mode, const uint8_t* worker, size_t worker_length,
                                     const vuma_residency_request* requests, size_t count,
                                     vuma_residency_receipt* receipts);
+
+typedef struct vuma_shared_name {
+    const uint8_t* bytes;
+    size_t length;
+} vuma_shared_name;
+
+typedef struct vuma_shared_request {
+    vuma_shared_name worker;
+    vuma_shared_name resource;
+    vuma_shared_name producer;
+    vuma_shared_name consumer;
+    const uint8_t* initial;
+    size_t initial_length;
+    uint64_t local_cap;
+} vuma_shared_request;
+
+typedef uint32_t (*vuma_shared_consumer)(uintptr_t context, uint64_t ready, uint64_t allocation_bytes);
+
+/* Names are distinct UTF-8 strings. The initial data spans 4 KiB to 1 MiB.
+ * Keep the inputs readable and immutable throughout the call. The callback
+ * runs on a separate thread and must not unwind. Wait for the producer,
+ * finish all GPU use, signal the consumer fence to ready, and release imported
+ * references before returning. A nonzero callback result is reported as
+ * VUMA_CALLBACK_ERROR. VUMA_OK requires confirmed retirement. */
+uint32_t vuma_adapter_shared_allocate(uint32_t mode, const vuma_shared_request* request,
+                                      vuma_shared_consumer consumer, uintptr_t context);
 
 #ifdef __cplusplus
 }
