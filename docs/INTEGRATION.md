@@ -30,6 +30,10 @@ For two buffer streams, use `vuma_d3d12::residency::run_pair`. Requests identify
 
 Use `vuma_d3d12::residency::run_pair_live` when the next payload depends on the current DXGI budget or earlier results. Supply a request count and a callback. It receives the latest budget and only verified earlier steps. It runs on the exchange thread within the worker timeout. Returning an error ends the session at a request boundary and preserves that error for the caller.
 
+## Native residency requests
+
+Native clients can resolve the optional ABI 1 export `vuma_adapter_residency_pair` from the DLL. Supply the packaged residency worker and up to 32 ordered request records. Each record selects slot 0 or 1 and carries 4 KiB of input and a shared local allocation limit. The input array stays read-only. Receipts include the latest observed local budget and usage, placement, evicted slot mask, and completed fence. VUMA writes them only after the entire call passes verification. The worker owns both GPU buffers for the duration of the call.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

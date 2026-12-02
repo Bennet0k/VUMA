@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A native client loaded the optional ABI 1 residency export, verified four ordered requests including a staged transfer and a restoration, and checked that a missing worker or invalid late request preserved every receipt. The extracted Windows package includes the residency worker.
+
 - A live paired session selected three requests using previous verified steps and current budget samples. GTX 1660 with the debug layer verified 16,384 bytes, including one restored payload. A separate run returned the caller's cancellation after one verified step. A simulated corrupt first readback prevented the second callback.
 
 - An eight-request paired session used one live DXGI budget for two buffers. It verified 45,056 bytes across eleven completed transfers on GTX 1660 with the debug layer, including three evictions, three restorations, and a staged request that preserved the previously stored data.

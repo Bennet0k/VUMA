@@ -527,6 +527,7 @@ pub struct PairRequest {
 }
 
 pub struct PairStep {
+    pub fence: u64,
     pub slot: u8,
     pub budget: Snapshot,
     pub placement: Placement,
@@ -684,6 +685,7 @@ fn exchange_live_pair<R: Borrow<PairRequest>>(
             payloads[target] = Some(request.bytes);
         }
         report.steps.push(PairStep {
+            fence,
             slot: *slot,
             budget,
             placement: if mode == b'R' {

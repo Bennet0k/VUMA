@@ -3,9 +3,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod queue;
+mod residency;
 pub use queue::{
     vuma_adapter_queue_close, vuma_adapter_queue_open, vuma_adapter_queue_transform, QueueReceipt,
 };
+pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
 
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::{workload, Access, Backend, Runtime, Side};
@@ -181,6 +183,40 @@ fn hardware(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn residency_pair_rejects_bad_slot_without_publishing() {
+        let request = ResidencyRequest {
+            local_cap: 0,
+            slot: 2,
+            reserved: 0,
+            bytes: [0x5a; workload::PAYLOAD_BYTES],
+        };
+        let mut receipt = ResidencyReceipt {
+            fence: 123,
+            local_budget: 4,
+            local_usage: 5,
+            slot: 6,
+            placement: 7,
+            evicted_mask: 8,
+            restored: 9,
+        };
+        let prior = receipt;
+        let worker = b"missing-worker";
+        // SAFETY: all three ranges are live and disjoint for this synchronous call.
+        let code = unsafe {
+            vuma_adapter_residency_pair(
+                D3D12,
+                worker.as_ptr(),
+                worker.len(),
+                &request,
+                1,
+                &mut receipt,
+            )
+        };
+        assert_eq!(code, INVALID_ARGUMENT);
+        assert_eq!(receipt, prior);
+    }
     use std::ptr::null;
 
     #[test]

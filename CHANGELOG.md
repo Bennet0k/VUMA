@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Exposed paired residency as an optional C ABI 1 entry point and included its D3D12 worker in the Windows package.
+
 - Added live paired residency callbacks with fresh budget snapshots, verified progress, and cancellation between requests.
 
 - Added a paired residency session that shares one live DXGI budget across two independently retained buffers and verifies old data before overwriting a restored buffer.

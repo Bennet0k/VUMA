@@ -64,8 +64,47 @@ static bool verify_queue(HMODULE dll, const wchar_t* worker_path, const char* sh
            actual == before_close && std::memcmp(&receipt, &untouched, sizeof(receipt)) == 0;
 }
 
+static bool verify_residency(HMODULE dll, const wchar_t* worker_path, uint32_t mode) {
+    static_assert(sizeof(vuma_residency_request) == 4112);
+    static_assert(sizeof(vuma_residency_receipt) == 40);
+    const auto run = load<decltype(&vuma_adapter_residency_pair)>(dll, "vuma_adapter_residency_pair");
+    std::array<char, 32769> worker{};
+    const int length = utf8(worker_path, worker);
+    if (!run || length <= 1) return false;
+    const auto* path = reinterpret_cast<const uint8_t*>(worker.data());
+    std::array<vuma_residency_request, 4> requests{};
+    std::array<vuma_residency_receipt, 4> receipts{};
+    for (size_t i = 0; i < requests.size(); ++i) {
+        requests[i].slot = i == 1 ? 1u : 0u;
+        requests[i].local_cap = i == 2 ? 0 : 65536;
+        for (size_t j = 0; j < VUMA_BUFFER_BYTES; ++j)
+            requests[i].bytes[j] = static_cast<uint8_t>((j * (i + 2) + i) % 251);
+    }
+    const auto input = requests;
+    std::memset(receipts.data(), 0x5a, sizeof(receipts));
+    const auto before = receipts;
+    const uint8_t missing[]{'?', ':'};
+    if (run(mode, missing, sizeof(missing), requests.data(), requests.size(), receipts.data()) != VUMA_HARDWARE_ERROR ||
+        std::memcmp(receipts.data(), before.data(), sizeof(receipts)) != 0) return false;
+    requests.back().slot = 2;
+    if (run(mode, path, length - 1, requests.data(), requests.size(), receipts.data()) != VUMA_INVALID_ARGUMENT ||
+        std::memcmp(receipts.data(), before.data(), sizeof(receipts)) != 0) return false;
+    requests.back().slot = input.back().slot;
+    if (run(mode, path, length - 1, requests.data(), requests.size(), receipts.data()) != VUMA_OK ||
+        std::memcmp(requests.data(), input.data(), sizeof(requests)) != 0) return false;
+    const std::array<uint64_t, 4> fences{1, 2, 3, 5};
+    const std::array<uint32_t, 4> masks{0, 1, 0, 2};
+    for (size_t i = 0; i < receipts.size(); ++i) {
+        const auto& receipt = receipts[i];
+        if (receipt.fence != fences[i] || receipt.slot != input[i].slot || receipt.local_budget == 0 ||
+            receipt.evicted_mask != masks[i] || receipt.restored != static_cast<uint32_t>(i == 3) ||
+            receipt.placement != static_cast<uint32_t>(i == 2 ? VUMA_RESIDENCY_STAGED : VUMA_RESIDENCY_LOCAL)) return false;
+    }
+    return true;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 5 || argc > 8) return 1;
+    if (argc < 5 || argc > 9) return 1;
     const auto dll = LoadLibraryW(argv[1]);
     if (!dll) return 2;
     const auto version = load<decltype(&vuma_adapter_abi_version)>(dll, "vuma_adapter_abi_version");
@@ -114,10 +153,14 @@ int wmain(int argc, wchar_t** argv) {
             return 11;
         std::puts("C ABI queue verified three batches, cumulative fences, and stale handle rejection");
     }
-    if (argc == 8) {
+    if (argc >= 8 && std::wstring_view(argv[7]) != L"-") {
         if (!verify_queue(dll, argv[7], shader.data(), static_cast<size_t>(shader_size - 1), mode, true))
             return 12;
         std::puts("C ABI queue recovered after a failed receipt without changing caller outputs");
+    }
+    if (argc == 9) {
+        if (!verify_residency(dll, argv[8], mode)) return 13;
+        std::puts("C ABI residency verified four requests and unchanged data on failure");
     }
     FreeLibrary(dll);
     std::printf("abi=1 bytes_verified=%zu fallback=verified invalid_length=verified debug_required=%d\n",
