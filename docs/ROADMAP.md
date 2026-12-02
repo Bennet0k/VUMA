@@ -118,6 +118,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [x] Measure and publish host-side timings for fresh and pooled queue workers.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.
+- [x] Allow the hardware suite to enumerate and select a physical DXGI adapter.
 - [ ] Verify on additional physical GPU vendors and record the driver matrix.
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.
 

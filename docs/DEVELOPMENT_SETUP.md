@@ -74,3 +74,13 @@ The Rust workflow runs the workspace checks on Windows and Linux for pushes and 
 ```
 
 This runs the standalone compute probe on the Windows WARP software adapter. The probe checks the same 4,096 output bytes as the physical adapter run and labels the adapter in its output. [Microsoft WARP adapter API](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgifactory4-enumwarpadapter)
+
+
+## Select a physical adapter
+
+```powershell
+.\scripts\test-gpu.ps1 -ListAdapters
+.\scripts\test-hardware-suite.ps1 -Passes 3 -RequireSparse -AdapterIndex 0
+```
+
+Choose the ordinal from the DXGI list. The suite passes it to its child processes and records the selection in the local report. An unavailable ordinal fails the requested hardware test. Individual native workers also read the process-local `VUMA_D3D12_ADAPTER_INDEX` setting. [D3D12 device creation](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice)

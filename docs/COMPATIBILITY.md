@@ -9,6 +9,8 @@ The current workspace version is `0.0.1-alpha`. This page records the environmen
 | GitHub-hosted Windows Server 2025 and Ubuntu 24.04 x64 | Formatting, Rust workspace checks, unit and integration tests, Clippy, and Rustdoc | `scripts/test.ps1` |
 | Windows 11 Pro x64, extracted local archive | Manifest verification, CPU CLI smoke test, two-dispatch D3D12 workload, and native client using the packaged DLL | `scripts/package-windows.ps1 -RequireDebugLayer` |
 
+For machines with multiple GPUs, [use the DXGI adapter selector](DEVELOPMENT_SETUP.md#select-a-physical-adapter).
+
 The GitHub workflow runs on pushes and pull requests targeting `main`. Physical GPU validation uses the isolated workers on the development machine. [First verified CPU workflow](https://github.com/Bennet0k/VUMA/actions/runs/46857020634)
 
 ## API entry points

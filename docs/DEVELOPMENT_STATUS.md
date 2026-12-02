@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- DXGI enumerated the GTX 1660 at ordinal 0, vendor ID 0x10DE and device ID 0x2184. All seven hardware checks passed with explicit selection of ordinal 0. An absent ordinal returned an error.
+
 - A common-start fence experiment verified 40 wide GPU runs on GTX 1660 across two job sizes and both launch modes. Estimated compute/upload overlap was zero in each sample. [Method and samples](BENCHMARKING.md#common-start-fence-experiment)
 
 - The native C ABI exercised three queued batches and rejected a closed handle. A separate run interrupted the second worker receipt, preserved both caller outputs, and verified the next request in a new generation.

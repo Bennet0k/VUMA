@@ -92,7 +92,7 @@ For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebug
 .\scripts\test-hardware-suite.ps1 -Passes 3 -RequireSparse
 ```
 
-The suite requires the D3D12 debug layer and writes individual logs and a JSON report under `target/hardware-suite`. Omit `-RequireSparse` to allow a verified committed fallback if the adapter lacks sparse resources.
+The suite requires the D3D12 debug layer and writes individual logs and a JSON report under `target/hardware-suite`. Omit `-RequireSparse` to allow a verified committed fallback if the adapter lacks sparse resources. [Select a specific physical adapter](docs/DEVELOPMENT_SETUP.md#select-a-physical-adapter)
 
 For a separate D3D12 software control, run `.\scripts\test-gpu.ps1 -Warp -RequireDebugLayer`.
 

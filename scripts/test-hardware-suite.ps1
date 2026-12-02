@@ -2,7 +2,8 @@
 
 param(
     [ValidateRange(1, 50)][int]$Passes = 1,
-    [switch]$RequireSparse
+    [switch]$RequireSparse,
+    [ValidateRange(0, 65535)][int]$AdapterIndex
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,10 @@ $scripts = @(
     'test-gpu-adapter',
     'test-gpu-texture'
 )
+$adapterSelection = 'VUMA_D3D12_ADAPTER_INDEX'
+$previousAdapter = [Environment]::GetEnvironmentVariable($adapterSelection, 'Process')
+$overrideAdapter = $PSBoundParameters.ContainsKey('AdapterIndex')
+$selectedAdapter = if ($overrideAdapter) { [string]$AdapterIndex } else { $previousAdapter }
 $results = @()
 for ($pass = 1; $pass -le $Passes; $pass++) {
     foreach ($name in $scripts) {
@@ -35,10 +40,12 @@ for ($pass = 1; $pass -le $Passes; $pass++) {
         try {
             $ErrorActionPreference = 'Continue'
             $PSNativeCommandUseErrorActionPreference = $false
+            if ($overrideAdapter) { [Environment]::SetEnvironmentVariable($adapterSelection, $selectedAdapter, 'Process') }
             & $engine @arguments *> $log
             $code = $LASTEXITCODE
         } finally {
             $ErrorActionPreference = $previousErrorPreference
+            if ($overrideAdapter) { [Environment]::SetEnvironmentVariable($adapterSelection, $previousAdapter, 'Process') }
             $stopwatch.Stop()
         }
         $status = if ($code -eq 0) { 'passed' } else { 'failed' }
@@ -59,6 +66,7 @@ $report = [pscustomobject]@{
     debug_layer_required = $true
     sparse_required = [bool]$RequireSparse
     passes = $Passes
+    requested_dxgi_index = $selectedAdapter
     adapters = @(Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion)
     results = $results
 }

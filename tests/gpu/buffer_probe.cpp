@@ -3,10 +3,26 @@
 #include "../../crates/vuma-d3d12/native/compute.hpp"
 #include <string_view>
 
+static void list_adapters() {
+    ComPtr<IDXGIFactory4> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
+    for (const auto& info : physical_adapters(factory.Get())) {
+        const auto supported = SUCCEEDED(D3D12CreateDevice(info.adapter.Get(), D3D_FEATURE_LEVEL_11_0,
+                                                          __uuidof(ID3D12Device), nullptr));
+        std::wprintf(L"index=%u | vendor=0x%04X | device=0x%04X | d3d12=%ls | %ls\n",
+                     info.index, info.desc.VendorId, info.desc.DeviceId,
+                     supported ? L"supported" : L"unavailable", info.desc.Description);
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--list-adapters") {
+            list_adapters();
+            return 0;
+        }
         const bool warp = argc == 3 && std::wstring_view(argv[2]) == L"--warp";
-        if (argc != 2 && !warp) throw std::runtime_error("Usage: buffer-probe <shader.dxil> [--warp]");
+        if (argc != 2 && !warp) throw std::runtime_error("Usage: buffer-probe <shader.dxil> [--warp] or buffer-probe --list-adapters");
 
         Bytes input{};
         for (size_t i = 0; i < input.size(); ++i)

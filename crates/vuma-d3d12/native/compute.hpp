@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <fstream>
 #include <iterator>
 #include <stdexcept>
@@ -120,6 +121,39 @@ struct Hardware {
     bool debug_layer;
 };
 
+struct AdapterInfo {
+    UINT index;
+    ComPtr<IDXGIAdapter1> adapter;
+    DXGI_ADAPTER_DESC1 desc;
+};
+
+static std::vector<AdapterInfo> physical_adapters(IDXGIFactory4* factory) {
+    std::vector<AdapterInfo> adapters;
+    for (UINT index = 0; ; ++index) {
+        AdapterInfo info{index, nullptr, {}};
+        const HRESULT result = factory->EnumAdapters1(index, &info.adapter);
+        if (result == DXGI_ERROR_NOT_FOUND) return adapters;
+        check(result, "EnumAdapters1");
+        check(info.adapter->GetDesc1(&info.desc), "GetDesc1");
+        if (!(info.desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) adapters.push_back(std::move(info));
+    }
+}
+
+static std::optional<UINT> requested_adapter() {
+    wchar_t text[6]{};
+    SetLastError(ERROR_SUCCESS);
+    const auto length = GetEnvironmentVariableW(L"VUMA_D3D12_ADAPTER_INDEX", text, 6);
+    if (!length && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return std::nullopt;
+    if (!length || length > 5) throw std::runtime_error("Invalid VUMA_D3D12_ADAPTER_INDEX");
+    UINT index = 0;
+    for (DWORD i = 0; i < length; ++i) {
+        if (text[i] < L'0' || text[i] > L'9') throw std::runtime_error("Invalid VUMA_D3D12_ADAPTER_INDEX");
+        index = 10 * index + UINT(text[i] - L'0');
+    }
+    if (index > 65535) throw std::runtime_error("Invalid VUMA_D3D12_ADAPTER_INDEX");
+    return index;
+}
+
 static Hardware select_hardware(bool warp = false) {
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
@@ -140,22 +174,14 @@ static Hardware select_hardware(bool warp = false) {
               "Create WARP device");
         return {device, selected_adapter, selected, debug != nullptr};
     }
-    for (UINT index = 0; ; ++index) {
-        ComPtr<IDXGIAdapter1> adapter;
-        const HRESULT result = factory->EnumAdapters1(index, &adapter);
-        if (result == DXGI_ERROR_NOT_FOUND) break;
-        check(result, "EnumAdapters1");
-        DXGI_ADAPTER_DESC1 desc{};
-        check(adapter->GetDesc1(&desc), "GetDesc1");
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
-        if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
-            selected = desc;
-            selected_adapter = adapter;
-            break;
-        }
+    const auto requested = requested_adapter();
+    for (const auto& candidate : physical_adapters(factory.Get())) {
+        if (requested && candidate.index != *requested) continue;
+        if (SUCCEEDED(D3D12CreateDevice(candidate.adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+            return {device, candidate.adapter, candidate.desc, debug != nullptr};
     }
-    if (!device) throw std::runtime_error("No hardware D3D12 adapter found");
-    return {device, selected_adapter, selected, debug != nullptr};
+    throw std::runtime_error(requested ? "Requested DXGI adapter is unavailable for D3D12" :
+                                        "No hardware D3D12 adapter found");
 }
 
 struct WorkloadPipeline {
