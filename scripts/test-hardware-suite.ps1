@@ -17,7 +17,8 @@ $scripts = @(
     'test-gpu-residency',
     'test-gpu-adaptive',
     'test-gpu-queues',
-    'test-gpu-adapter'
+    'test-gpu-adapter',
+    'test-gpu-texture'
 )
 $results = @()
 for ($pass = 1; $pass -le $Passes; $pass++) {

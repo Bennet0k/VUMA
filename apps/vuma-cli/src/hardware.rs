@@ -404,3 +404,47 @@ pub fn run_queue_live(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>
         if receipt.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_texture(worker: &Path) -> Result<(), Box<dyn Error>> {
+    use vuma_core::texture::{Rect, Rgba8Layout};
+    let pitch = 160;
+    let layout = Rgba8Layout::new(37, 19, pitch)?;
+    let rect = Rect {
+        x: 7,
+        y: 3,
+        width: 23,
+        height: 11,
+    };
+    let initial: Vec<_> = (0..layout.packed_len())
+        .map(|i| ((i * 13 + 19) % 253) as u8)
+        .collect();
+    let replacement: Vec<_> = initial.iter().map(|byte| !byte).collect();
+    let mut guest = vec![0x5a; layout.byte_len()];
+    layout.write_packed(&mut guest, &initial)?;
+    let mut runtime = Runtime::new(Backend::Lazy);
+    let id = runtime.create_buffer(guest.len() as u64)?;
+    let page = runtime.create_page()?;
+    runtime.map_buffer_page(id, 0, page, Access::ReadWrite)?;
+    runtime.write_buffer(Side::Cpu, id, 0, &guest)?;
+
+    let receipt = runtime.transform_buffer(id, 0, guest.len(), |staging| {
+        let packed = layout.pack(staging).map_err(io::Error::other)?;
+        let result = vuma_d3d12::texture::execute(worker, layout, rect, &packed, &replacement)?;
+        layout
+            .write_packed(staging, &result.patched)
+            .map_err(io::Error::other)?;
+        Ok::<_, io::Error>(result)
+    })?;
+    runtime.read_buffer(Side::Cpu, id, 0, &mut guest)?;
+    if layout.pack(&guest)? != receipt.patched
+        || guest
+            .chunks_exact(pitch)
+            .any(|row| row[layout.row_bytes()..].iter().any(|&byte| byte != 0x5a))
+    {
+        return Err(vuma_core::Error::VerificationFailed.into());
+    }
+    println!("PASS | guest_pitch={pitch} | native_pitch={} | bytes_verified={} | padding=preserved | debug_layer={}",
+        receipt.row_pitch, receipt.verified_bytes,
+        if receipt.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- `scripts/test-gpu-texture.ps1 -RequireDebugLayer` passed on GTX 1660. The runtime round-tripped and patched a 37 × 19 RGBA8 texture, verified 5,624 readback bytes, and preserved guest row padding. The guest pitch was 160 bytes and D3D12 reported a copy pitch of 256 bytes.
+
 - The interactive queue session verified three independently supplied batches on GTX 1660. The host used each verified output in the next request. Copy fence 12, compute fence 6, and 24,576 bytes passed validation. A worker that exited before its second receipt was discarded, and the same Rust queue started a replacement.
 
 - Monitor smoke tests passed for simulation, file replay, and live capture history. The history test kept a selected capture during a new arrival and returned to the newest report on request.
@@ -45,7 +47,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer -Stress` checked a 32-batch session on GTX 1660. It verified 262,144 bytes with copy fence 128 and compute fence 64.
 
-- `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` runs the Rust GPU workload and timeout retry, sparse pool and committed control, both residency checks, queue execution and reuse, and native adapter. Its logs and JSON report stay local.
+- `scripts/test-hardware-suite.ps1 -Passes 3 -RequireSparse` runs the Rust GPU workload and timeout retry, sparse pool and committed control, both residency checks, queue execution and reuse, native adapter, and RGBA8 copy. Its logs and JSON report stay local.
 
 - Documented the verified Windows toolchain, main CLI entry point, and repository layout in [Development setup](DEVELOPMENT_SETUP.md).
 

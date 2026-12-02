@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use crate::Error;
+
+const RGBA_BYTES: usize = 4;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rgba8Layout {
+    width: usize,
+    height: usize,
+    pitch: usize,
+    byte_len: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Rgba8Layout {
+    pub fn new(width: usize, height: usize, pitch: usize) -> Result<Self, Error> {
+        let row_bytes = width.checked_mul(RGBA_BYTES).ok_or(Error::Overflow)?;
+        if width == 0 || height == 0 || pitch < row_bytes {
+            return Err(Error::InvalidSize);
+        }
+        let byte_len = pitch.checked_mul(height).ok_or(Error::Overflow)?;
+        Ok(Self {
+            width,
+            height,
+            pitch,
+            byte_len,
+        })
+    }
+
+    pub fn width(self) -> usize {
+        self.width
+    }
+    pub fn height(self) -> usize {
+        self.height
+    }
+    pub fn byte_len(self) -> usize {
+        self.byte_len
+    }
+    pub fn row_bytes(self) -> usize {
+        self.width * RGBA_BYTES
+    }
+    pub fn packed_len(self) -> usize {
+        self.row_bytes() * self.height
+    }
+
+    pub fn check_rect(self, rect: Rect) -> Result<(), Error> {
+        if rect.width == 0
+            || rect.height == 0
+            || rect
+                .x
+                .checked_add(rect.width)
+                .is_none_or(|right| right > self.width)
+            || rect
+                .y
+                .checked_add(rect.height)
+                .is_none_or(|bottom| bottom > self.height)
+        {
+            return Err(Error::OutOfBounds);
+        }
+        Ok(())
+    }
+
+    /// Copy the visible texels to a tightly packed row layout.
+    pub fn pack(self, image: &[u8]) -> Result<Vec<u8>, Error> {
+        if image.len() != self.byte_len {
+            return Err(Error::InvalidSize);
+        }
+        let mut packed = Vec::with_capacity(self.packed_len());
+        for row in image.chunks_exact(self.pitch) {
+            packed.extend_from_slice(&row[..self.row_bytes()]);
+        }
+        Ok(packed)
+    }
+
+    /// Replace the visible texels while retaining the caller's row padding.
+    pub fn write_packed(self, image: &mut [u8], packed: &[u8]) -> Result<(), Error> {
+        if image.len() != self.byte_len || packed.len() != self.packed_len() {
+            return Err(Error::InvalidSize);
+        }
+        for (destination, source) in image
+            .chunks_exact_mut(self.pitch)
+            .zip(packed.chunks_exact(self.row_bytes()))
+        {
+            destination[..self.row_bytes()].copy_from_slice(source);
+        }
+        Ok(())
+    }
+
+    /// Copy a rectangle from the same coordinates of a second packed image.
+    pub fn patch_packed(self, image: &mut [u8], source: &[u8], rect: Rect) -> Result<(), Error> {
+        if image.len() != self.packed_len() || source.len() != self.packed_len() {
+            return Err(Error::InvalidSize);
+        }
+        self.check_rect(rect)?;
+        for row in rect.y..(rect.y + rect.height) {
+            let start = row * self.row_bytes() + rect.x * RGBA_BYTES;
+            let range = start..start + rect.width * RGBA_BYTES;
+            image[range.clone()].copy_from_slice(&source[range]);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_only_the_selected_pixels_and_preserves_guest_padding() {
+        let layout = Rgba8Layout::new(3, 2, 15).unwrap();
+        let mut guest = vec![0x5a; layout.byte_len()];
+        let mut packed = vec![0x44; layout.packed_len()];
+        let source = vec![0x77; layout.packed_len()];
+        let invalid = Rect {
+            x: 2,
+            y: 1,
+            width: 2,
+            height: 1,
+        };
+        assert_eq!(
+            layout.patch_packed(&mut packed, &source, invalid),
+            Err(Error::OutOfBounds)
+        );
+        assert_eq!(packed, [0x44; 24]);
+        layout
+            .patch_packed(
+                &mut packed,
+                &source,
+                Rect {
+                    x: 1,
+                    y: 1,
+                    width: 1,
+                    height: 1,
+                },
+            )
+            .unwrap();
+        assert_eq!(&packed[16..20], &[0x77; 4]);
+        assert_eq!(&packed[..16], &[0x44; 16]);
+        assert_eq!(&packed[20..], &[0x44; 4]);
+        layout.write_packed(&mut guest, &packed).unwrap();
+        assert_eq!(&guest[12..15], &[0x5a; 3]);
+        assert_eq!(&guest[27..30], &[0x5a; 3]);
+        assert_eq!(layout.pack(&guest).unwrap(), packed);
+    }
+}

@@ -5,6 +5,7 @@
 mod address;
 mod coherency;
 mod resources;
+pub mod texture;
 pub mod workload;
 
 pub use address::{Access, Allocation, GuestAddress, PhysicalPageId, Translation, PAGE_SIZE};

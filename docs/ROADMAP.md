@@ -102,12 +102,13 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 
 - [x] Define a versioned C ABI for one caller-owned buffer and test it from an independent native program.
 - [x] Verify D3D12 output with the debug layer and confirm that a worker failure leaves input available for CPU fallback.
+- [x] Verify a single-mip RGBA8 round trip and a rectangular update across different guest and D3D12 row pitches.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
 
 
 ## Phase 9 · Stabilization
 
-- [x] Run six hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
+- [x] Run seven hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [ ] Verify on additional GPU vendors and record the driver matrix.
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.
