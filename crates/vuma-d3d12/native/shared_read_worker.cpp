@@ -274,6 +274,13 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
             throw std::runtime_error("Report shared eviction");
         const auto restore = std::fgetc(stdin);
         if (restore == EOF && !std::ferror(stdin)) return;
+        if (restore == 'X') {
+            if (std::fgetc(stdin) != EOF || std::ferror(stdin))
+                throw std::runtime_error("Unexpected input after evicted retirement");
+            if (std::puts("retired-evicted") == EOF || std::fflush(stdout) != 0)
+                throw std::runtime_error("Report evicted retirement");
+            return;
+        }
         if (restore != 'R' || !local_has_space(query(adapter.Get()), info.SizeInBytes))
             throw std::runtime_error("Shared restoration could not be admitted");
         check(device->MakeResident(1, pages), "Restore VUMA-owned shared buffer");

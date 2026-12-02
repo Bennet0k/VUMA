@@ -87,6 +87,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Repeat shared-buffer eviction and restoration on the same allocation while a separate process uses the GPU between handoffs.
 - [x] Verify two live shared allocations surviving overlapping eviction windows with distinct data.
 - [x] Apply a common resident-byte cap to shared migration and verify that eviction makes room for a different allocation.
+- [x] Confirm retirement of evicted shared allocations without requiring space to restore them.
 - [ ] Select eviction victims automatically across shared buffers and coordinate restoration requests.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 

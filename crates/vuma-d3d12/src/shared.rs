@@ -99,6 +99,14 @@ pub enum SharedMigration<'a> {
     Restored { ready: u64 },
 }
 
+/// Action requested after a migration event. Retirement is available only
+/// after a confirmed eviction, while no GPU client holds the allocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MigrationAction {
+    Continue,
+    RetireEvicted,
+}
+
 /// Exercise a placement cycle on a VUMA-owned read-only payload. Complete
 /// each resident handoff by signaling and dropping all imported references.
 /// Use the evicted step for other work without accessing this buffer.
@@ -120,9 +128,11 @@ pub fn run_shared_migration_cycles(
     local_cap: u64,
     initial: &[u8],
     cycles: u8,
-    step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+    mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
-    migrate_shared(worker, names, local_cap, initial, cycles, None, step)
+    migrate_shared(worker, names, local_cap, initial, cycles, None, |event| {
+        step(event).map(|()| MigrationAction::Continue)
+    })
 }
 
 fn migrate_shared(
@@ -132,7 +142,7 @@ fn migrate_shared(
     initial: &[u8],
     cycles: u8,
     pool: Option<&SharedAllocationPool>,
-    mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+    mut step: impl FnMut(SharedMigration<'_>) -> io::Result<MigrationAction> + Send,
 ) -> io::Result<()> {
     if !(1..=32).contains(&cycles) {
         return Err(io::Error::new(
@@ -184,7 +194,7 @@ fn migrate_shared(
                 pool.release(charged - allocation.allocation_bytes);
                 charged = allocation.allocation_bytes;
             }
-            step(SharedMigration::Ready(&allocation))?;
+            require_resident_handoff(step(SharedMigration::Ready(&allocation))?)?;
             for ready in 2..=u64::from(cycles) + 1 {
                 input.write_all(b"E")?;
                 input.flush()?;
@@ -200,7 +210,17 @@ fn migrate_shared(
                     pool.release(charged);
                     charged = 0;
                 }
-                step(SharedMigration::Evicted { local_usage })?;
+                if step(SharedMigration::Evicted { local_usage })? == MigrationAction::RetireEvicted
+                {
+                    input.write_all(b"X")?;
+                    drop(input);
+                    if shared_line(&mut output)? != b"retired-evicted\n"
+                        || !output.fill_buf()?.is_empty()
+                    {
+                        return Err(invalid_reply());
+                    }
+                    return Ok(());
+                }
                 if let Some(pool) = pool {
                     pool.reserve(allocation.allocation_bytes)?;
                     charged = allocation.allocation_bytes;
@@ -208,7 +228,7 @@ fn migrate_shared(
                 input.write_all(b"R")?;
                 input.flush()?;
                 parse_restored(&shared_line(&mut output)?, ready, initial.len())?;
-                step(SharedMigration::Restored { ready })?;
+                require_resident_handoff(step(SharedMigration::Restored { ready })?)?;
             }
             drop(input);
             if shared_line(&mut output)?
@@ -226,6 +246,16 @@ fn migrate_shared(
         }
     }
     result
+}
+
+fn require_resident_handoff(action: MigrationAction) -> io::Result<()> {
+    match action {
+        MigrationAction::Continue => Ok(()),
+        MigrationAction::RetireEvicted => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "can only retire without restoration after eviction",
+        )),
+    }
 }
 
 fn parse_restored(line: &[u8], ready: u64, size: usize) -> io::Result<u64> {
@@ -378,7 +408,23 @@ impl SharedAllocationPool {
         allocation_cap: u64,
         initial: &[u8],
         cycles: u8,
-        step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+        mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+    ) -> io::Result<()> {
+        self.control_migration(worker, names, allocation_cap, initial, cycles, |event| {
+            step(event).map(|()| MigrationAction::Continue)
+        })
+    }
+
+    /// Drive the same migration with the option to retire directly from an
+    /// evicted state. No resident bytes are reserved for that retirement.
+    pub fn control_migration(
+        &self,
+        worker: &Path,
+        names: [&str; 3],
+        allocation_cap: u64,
+        initial: &[u8],
+        cycles: u8,
+        step: impl FnMut(SharedMigration<'_>) -> io::Result<MigrationAction> + Send,
     ) -> io::Result<()> {
         migrate_shared(
             worker,
@@ -2043,6 +2089,34 @@ mod tests {
                 "inner restored",
                 "outer restored",
             ]
+        );
+        pool.control_migration(
+            worker,
+            outer_names,
+            65536,
+            &outer_data,
+            1,
+            |event| match event {
+                SharedMigration::Ready(allocation) => {
+                    verify(outer_names, allocation.ready, &outer_data)?;
+                    Ok(MigrationAction::Continue)
+                }
+                SharedMigration::Evicted { .. } => {
+                    assert_eq!(pool.used_bytes(), 0);
+                    Ok(MigrationAction::RetireEvicted)
+                }
+                SharedMigration::Restored { .. } => {
+                    panic!("evicted retirement must skip restoration")
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(pool.used_bytes(), 0);
+        let reopened =
+            verify_shared_range(worker, outer_names[0], outer_names[1], 1, 0, &outer_data);
+        assert!(
+            reopened.is_err(),
+            "retirement must close the exported handles"
         );
         println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");
     }
