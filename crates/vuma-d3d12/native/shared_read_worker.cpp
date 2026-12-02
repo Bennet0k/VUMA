@@ -323,15 +323,52 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     }
 }
 
+static void dispatch_shared(const Hardware& hardware, wchar_t** argv) {
+    const auto& device = hardware.device;
+    const auto ready = fence_value(std::wstring_view(argv[5]));
+    const auto producer = open_shared<ID3D12Fence>(device.Get(), argv[3]);
+    const auto consumer = open_shared<ID3D12Fence>(device.Get(), argv[4]);
+    if (producer->GetCompletedValue() != ready || consumer->GetCompletedValue() >= ready)
+        throw std::runtime_error("Invalid shared shader handoff");
+    const auto data = open_shared<ID3D12Resource>(device.Get(), argv[2]);
+    const auto desc = data->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != Payload ||
+        !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+        throw std::runtime_error("Invalid shared shader buffer");
+    const auto program = workload_pipeline(device.Get(), argv[6]);
+    CopyResources copies(device.Get());
+    auto* list = copies.batch.commands();
+    list->SetPipelineState(program.pipeline.Get());
+    transition(list, data.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    record_workload(list, data.Get(), program.root.Get());
+    transition(list, data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    record_read(list, data.Get(), copies.destination.Get(), 0);
+    copies.batch.finish();
+    if (hardware.debug_layer) validate_debug_messages(device.Get());
+    const auto bytes = read_bytes(copies.destination.Get());
+    check(consumer->Signal(ready), "Publish shared shader completion");
+    if (std::printf("VUMA-SHARED-READ/1\n%u %llu %llu\n", unsigned(hardware.debug_layer), ready,
+                    copies.batch.last_fence()) < 0 ||
+        std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size() || std::fflush(stdout) != 0)
+        throw std::runtime_error("Report shared shader result");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size") {
+        if (argc == 7 && std::wstring_view(argv[1]) == L"--dispatch-shared") {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set shader output binary");
+            dispatch_shared(select_hardware(), argv);
+            return 0;
+        }
+        const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";
+        if (uav_size || (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size")) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set allocation size output binary");
             const auto size = fence_value(std::wstring_view(argv[2]));
             if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
             const auto hardware = select_hardware();
-            const auto desc = buffer_desc(size, D3D12_RESOURCE_FLAG_NONE);
+            const auto desc = buffer_desc(size, uav_size ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
             const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
             if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
                 throw std::runtime_error("Invalid shared allocation size");
@@ -347,7 +384,8 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         const bool uav_allocation = argc == 7 && std::wstring_view(argv[1]) == L"--allocate-uav";
-        const bool capture_writes = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle-writable";
+        const bool uav_cycle = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle-uav";
+        const bool capture_writes = uav_cycle || (argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle-writable");
         const bool cycle = capture_writes || (argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle");
         if (cycle || uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
@@ -355,7 +393,7 @@ int wmain(int argc, wchar_t** argv) {
             const auto cycles = cycle ? fence_value(std::wstring_view(argv[7])) : 0;
             if (cycles > 32) throw std::runtime_error("Invalid migration cycle count");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
-                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation, cycles, capture_writes);
+                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation || uav_cycle, cycles, capture_writes);
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";

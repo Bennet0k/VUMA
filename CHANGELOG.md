@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Preserve writes made by D3D12 compute shaders when VUMA evicts and restores shared UAV buffers.
 - Support migration of copy-writable shared buffers by verifying the most recent completed payload after restoration.
 - Keep multiple shared buffers resident and evict least-recently-used allocations only when the next request needs space.
 - Accept arbitrary ordered requests across up to eight shared buffers. Repeated access advances the fence without evicting the buffer.

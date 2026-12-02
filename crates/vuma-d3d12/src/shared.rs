@@ -139,9 +139,16 @@ pub fn run_shared_migration_cycles(
 }
 
 #[derive(Clone, Copy)]
+enum MigrationAccess {
+    ReadOnly,
+    CopyWrite,
+    ShaderWrite,
+}
+
+#[derive(Clone, Copy)]
 struct MigrationPool<'a> {
     pool: &'a SharedAllocationPool,
-    capture_writes: bool,
+    access: MigrationAccess,
 }
 
 fn migrate_shared(
@@ -171,10 +178,10 @@ fn migrate_shared(
     let size = initial.len().to_string();
     let cycle_arg = cycles.to_string();
     let pool = mode.map(|mode| mode.pool);
-    let command = if mode.is_some_and(|mode| mode.capture_writes) {
-        "--allocate-cycle-writable"
-    } else {
-        "--allocate-cycle"
+    let command = match mode.map(|mode| mode.access) {
+        Some(MigrationAccess::ShaderWrite) => "--allocate-cycle-uav",
+        Some(MigrationAccess::CopyWrite) => "--allocate-cycle-writable",
+        _ => "--allocate-cycle",
     };
     let mut charged = local_cap;
     let mut published = false;
@@ -457,7 +464,7 @@ impl SharedAllocationPool {
             cycles,
             Some(MigrationPool {
                 pool: self,
-                capture_writes: false,
+                access: MigrationAccess::ReadOnly,
             }),
             step,
         )
@@ -567,7 +574,14 @@ pub fn run_resident_buffers(
     slots: &[usize],
     use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
-    schedule_shared_buffers(worker, cap, buffers, slots, false, use_buffer)
+    schedule_shared_buffers(
+        worker,
+        cap,
+        buffers,
+        slots,
+        MigrationAccess::ReadOnly,
+        use_buffer,
+    )
 }
 
 /// Schedule copy-writable buffers. VUMA snapshots each completed payload
@@ -580,7 +594,33 @@ pub fn run_writable_resident_buffers(
     slots: &[usize],
     use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
-    schedule_shared_buffers(worker, cap, buffers, slots, true, use_buffer)
+    schedule_shared_buffers(
+        worker,
+        cap,
+        buffers,
+        slots,
+        MigrationAccess::CopyWrite,
+        use_buffer,
+    )
+}
+
+/// Schedule buffers that clients can bind as UAVs. The same completion
+/// and COMMON-state handoff contract as copy-writable buffers applies.
+pub fn run_shader_resident_buffers(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    slots: &[usize],
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+) -> io::Result<Vec<SharedEviction>> {
+    schedule_shared_buffers(
+        worker,
+        cap,
+        buffers,
+        slots,
+        MigrationAccess::ShaderWrite,
+        use_buffer,
+    )
 }
 
 fn schedule_shared_buffers(
@@ -588,7 +628,7 @@ fn schedule_shared_buffers(
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
     slots: &[usize],
-    capture_writes: bool,
+    access: MigrationAccess,
     mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
     use crate::residency::{admit, Admission, Resident};
@@ -618,10 +658,7 @@ fn schedule_shared_buffers(
                     bytes,
                     buffer.initial,
                     32,
-                    Some(MigrationPool {
-                        pool,
-                        capture_writes,
-                    }),
+                    Some(MigrationPool { pool, access }),
                     move |event| {
                         let ready = match event {
                             SharedMigration::Ready(allocation) => Some(allocation.ready),
@@ -650,7 +687,8 @@ fn schedule_shared_buffers(
                 let bytes = match sizes[slot] {
                     Some(bytes) => bytes,
                     None => {
-                        let bytes = probe_shared_allocation(worker, buffers[slot].initial.len())?;
+                        let bytes =
+                            probe_shared_allocation(worker, buffers[slot].initial.len(), access)?;
                         sizes[slot] = Some(bytes);
                         bytes
                     }
@@ -727,14 +765,19 @@ fn schedule_shared_buffers(
     })
 }
 
-fn probe_shared_allocation(worker: &Path, size: usize) -> io::Result<u64> {
+fn probe_shared_allocation(worker: &Path, size: usize, access: MigrationAccess) -> io::Result<u64> {
     if !(PAYLOAD_BYTES..=1024 * 1024).contains(&size) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected 4 KiB to 1 MiB",
         ));
     }
-    let reply = run_worker(worker, ["--allocation-size", &size.to_string()], &[])?;
+    let command = if matches!(access, MigrationAccess::ShaderWrite) {
+        "--allocation-size-uav"
+    } else {
+        "--allocation-size"
+    };
+    let reply = run_worker(worker, [command, &size.to_string()], &[])?;
     let bytes = std::str::from_utf8(&reply)
         .map_err(|_| invalid_reply())?
         .strip_suffix('\n')
@@ -2453,6 +2496,71 @@ mod tests {
             evictions.len()
         );
         println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 hardware, the native shared worker and a compiled shader"]
+    fn shader_writes_survive_shared_buffer_eviction() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let shader = std::env::var_os("VUMA_SHARED_TEST_SHADER").unwrap();
+        let id = std::process::id();
+        let names = |slot| {
+            ["buffer", "ready", "done"].map(|role| format!("Local\\VUMA-shader-{id}-{slot}-{role}"))
+        };
+        let first = names(0);
+        let second = names(1);
+        let initial = [vuma_core::workload::initial(), vec![0x67; PAYLOAD_BYTES]];
+        let buffers = [
+            SharedBufferRequest {
+                names: first.each_ref().map(String::as_str),
+                initial: &initial[0],
+            },
+            SharedBufferRequest {
+                names: second.each_ref().map(String::as_str),
+                initial: &initial[1],
+            },
+        ];
+        let mut current = initial.clone();
+        let evictions = run_shader_resident_buffers(
+            worker,
+            65536,
+            &buffers,
+            &[0, 1, 0, 1, 1, 0],
+            |slot, ready| {
+                let [resource, producer, consumer] = buffers[slot].names;
+                verify_shared_range(worker, resource, producer, ready, 0, &current[slot])?;
+                let next = vuma_core::workload::run_with_input(
+                    vuma_core::Backend::Reference,
+                    &current[slot],
+                )
+                .map_err(|error| io::Error::other(format!("{error:?}")))?
+                .output;
+                let ready_arg = ready.to_string();
+                let args = [
+                    "--dispatch-shared",
+                    resource,
+                    producer,
+                    consumer,
+                    &ready_arg,
+                ]
+                .map(std::ffi::OsStr::new);
+                let reply = run_worker(
+                    worker,
+                    args.into_iter().chain(std::iter::once(shader.as_os_str())),
+                    &[],
+                )?;
+                let receipt = verify_reply(&reply, ready, &next)?;
+                if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                    assert!(receipt.debug_layer);
+                }
+                current[slot] = next;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(evictions.len(), 4);
+        println!("shader shared residency | dispatches=12 | verified_output_bytes=24576 | confirmed_evictions=4");
     }
 
     #[test]

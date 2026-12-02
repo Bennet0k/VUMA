@@ -92,6 +92,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Serve arbitrary shared-buffer requests under a one-buffer cap and reuse residency across consecutive requests to the same slot.
 - [x] Select least-recently-used shared allocations for eviction and coordinate restoration requests under a common cap in a bounded session.
 - [x] Preserve completed client writes across shared-buffer eviction and restoration under the common cap.
+- [x] Preserve external compute shader writes across eviction and restoration under the common cap.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution

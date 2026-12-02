@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'target/gpu-shared'
 $owner = Join-Path $out 'owner.exe'
+$shader = Join-Path $out 'buffer_write.dxil'
+Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
 
 Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_owner.cpp') -Output $owner
 if ($WorkerPath) {
@@ -15,6 +17,7 @@ if ($WorkerPath) {
     Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $worker
 }
 
+$previousShader = $env:VUMA_SHARED_TEST_SHADER
 $previousOwner = $env:VUMA_SHARED_OWNER
 $previousWorker = $env:VUMA_SHARED_WORKER
 $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
@@ -23,6 +26,7 @@ if ($BenchmarkCsv) { $BenchmarkCsv = [IO.Path]::GetFullPath($BenchmarkCsv) }
 if ($ReuseBenchmarkCsv) { $ReuseBenchmarkCsv = [IO.Path]::GetFullPath($ReuseBenchmarkCsv) }
 Push-Location $root
 try {
+    $env:VUMA_SHARED_TEST_SHADER = $shader
     $env:VUMA_SHARED_OWNER = $owner
     $env:VUMA_SHARED_WORKER = $worker
     $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
@@ -40,6 +44,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Owned shared buffer migration verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::two_owned_buffers_keep_distinct_data_through_nested_migration -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Two-buffer migration verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::shader_writes_survive_shared_buffer_eviction -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Shader shared migration verification failed.' }
     if ($BenchmarkCsv) {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture
@@ -51,6 +57,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Shared worker reuse benchmark failed.' }
     }
 } finally {
+    $env:VUMA_SHARED_TEST_SHADER = $previousShader
     $env:VUMA_SHARED_OWNER = $previousOwner
     $env:VUMA_SHARED_WORKER = $previousWorker
     $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
