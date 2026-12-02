@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The native C ABI exercised three queued batches and rejected a closed handle. A separate run interrupted the second worker receipt, preserved both caller outputs, and verified the next request in a new generation.
+
 - The RGBA8 mip test verified 7,272 bytes on GTX 1660. It replaced level 2 of a four-level chain, checked the other levels byte for byte, and preserved guest row padding. D3D12 reported copy offsets 0, 5,120, 7,680, and 8,704 bytes.
 
 - The Windows x64 package uses a statically linked C runtime. The manifest lists direct imports for each binary. All hashes and both CLI and adapter smoke tests passed after extraction.

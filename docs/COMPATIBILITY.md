@@ -15,9 +15,9 @@ The GitHub workflow runs on pushes and pull requests targeting `main`. Physical 
 
 - `vuma_core::Runtime` provides checked byte-buffer handles, explicit pages and mappings, and CPU coherency models.
 - `vuma_d3d12::queues` provides bounded worker sessions, dual-fence receipts, and a one-worker lease pool. Two 4 KiB jobs fit in each interactive request.
-- `vuma-adapter` exposes C ABI version 1 for a caller-owned 4 KiB buffer. Use the supplied header to check the ABI version, choose the CPU or D3D12 path, and handle status codes. [Integration guide](INTEGRATION.md)
+- `vuma-adapter` exposes C ABI version 1 for a caller-owned 4 KiB buffer. Use the supplied header to check the ABI version, choose the CPU or D3D12 path, and handle status codes. The same header exposes queue handles for two-buffer requests. [Integration guide](INTEGRATION.md)
 
-The local ZIP contains the x64 CLI, adapter DLL, native worker, DXIL shader, C header, license, and a manifest of SHA-256 hashes and imported DLLs. Its three binaries use a static C runtime. The shader runs through the Windows D3D12 driver. [Rust linkage reference](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
+The local ZIP contains the x64 CLI, adapter DLL, compute and queue workers, DXIL shader, C header, license, and a manifest of SHA-256 hashes and imported DLLs. Its executables and DLL use a static C runtime. The shader runs through the Windows D3D12 driver. [Rust linkage reference](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
 
 ## Open coverage
 

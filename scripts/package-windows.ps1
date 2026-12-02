@@ -23,7 +23,9 @@ try {
 
     $worker = Join-Path $out 'vuma-d3d12-worker.exe'
     Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/worker.cpp') -Output $worker
-    Copy-Item -LiteralPath $worker -Destination $stage
+    $queueWorker = Join-Path $out 'vuma-d3d12-queue.exe'
+    Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $queueWorker
+    Copy-Item -LiteralPath $worker,$queueWorker -Destination $stage
     Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output (Join-Path $stage 'buffer_write.dxil')
 
     $cliPackage = $metadata.packages | Where-Object { $_.name -eq 'vuma-cli' }
@@ -70,7 +72,8 @@ try {
 
     $client = Join-Path $out 'adapter-client.exe'
     Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/adapter_client.cpp') -Output $client
-    & $client (Join-Path $verify 'vuma_adapter.dll') $worker $shader ([int][bool]$RequireDebugLayer)
+    $queueWorker = Join-Path $verify 'vuma-d3d12-queue.exe'
+    & $client (Join-Path $verify 'vuma_adapter.dll') $worker $shader ([int][bool]$RequireDebugLayer) '-' $queueWorker
     if ($LASTEXITCODE -ne 0) { throw 'Packaged adapter check failed.' }
     Write-Output "Verified local archive $archive"
 } finally { Pop-Location }

@@ -13,7 +13,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
         Mutex, MutexGuard, TryLockError,
     },
-    thread,
+    thread::{self, JoinHandle},
 };
 use vuma_core::workload::PAYLOAD_BYTES;
 
@@ -139,6 +139,14 @@ impl Lease<'_> {
         self.slot.generation
     }
 
+    pub fn debug_layer(&self) -> bool {
+        self.slot
+            .connection
+            .as_ref()
+            .expect("lease owns a connection")
+            .debug_layer
+    }
+
     pub fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
         self.slot
             .connection
@@ -152,6 +160,7 @@ struct Connection {
     child: Child,
     input: Option<SyncSender<Batch>>,
     replies: Receiver<io::Result<Reply>>,
+    pipes: Option<JoinHandle<()>>,
     debug_layer: bool,
     completed: usize,
 }
@@ -183,7 +192,7 @@ impl Connection {
         let stdout = child.stdout.take().expect("piped stdout");
         let (input, batches) = mpsc::sync_channel(1);
         let (results, replies) = mpsc::channel();
-        if let Err(error) = thread::Builder::new()
+        let pipes = match thread::Builder::new()
             .name("vuma-queue-pipes".into())
             .spawn(move || {
                 if let Err(error) = exchange(
@@ -195,16 +204,19 @@ impl Connection {
                 ) {
                     let _ = results.send(Err(error));
                 }
-            })
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+            }) {
+            Ok(pipes) => pipes,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         let mut session = Self {
             child,
             input: Some(input),
             replies,
+            pipes: Some(pipes),
             debug_layer: false,
             completed: 0,
         };
@@ -257,7 +269,9 @@ impl Connection {
 
     fn finish(mut self) -> io::Result<()> {
         self.input.take();
-        if wait_bounded(&mut self.child)?.success() {
+        let exit = wait_bounded(&mut self.child)?;
+        self.join_pipes()?;
+        if exit.success() {
             Ok(())
         } else {
             Err(io::Error::other("GPU worker did not exit successfully"))
@@ -270,6 +284,16 @@ impl Connection {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+        let _ = self.join_pipes();
+    }
+
+    fn join_pipes(&mut self) -> io::Result<()> {
+        if let Some(pipes) = self.pipes.take() {
+            pipes
+                .join()
+                .map_err(|_| io::Error::other("GPU pipe thread panicked"))?;
+        }
+        Ok(())
     }
 }
 

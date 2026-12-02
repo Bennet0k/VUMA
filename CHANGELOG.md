@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Extended the C ABI with reusable queue handles and generation-scoped fence receipts. The native client verified recovery after a failed receipt.
+
 - Added hardware verification for four RGBA8 mip levels and isolated replacement of one level.
 
 - Added binary import checks and static C runtime linkage to the local Windows package, and documented the verified compatibility scope.

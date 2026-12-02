@@ -2,6 +2,11 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod queue;
+pub use queue::{
+    vuma_adapter_queue_close, vuma_adapter_queue_open, vuma_adapter_queue_transform, QueueReceipt,
+};
+
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::{workload, Access, Backend, Runtime, Side};
 
@@ -48,22 +53,9 @@ pub unsafe extern "C" fn vuma_adapter_transform(
     }
     let result = catch_unwind(|| {
         let paths = if mode != REFERENCE {
-            if worker.is_null()
-                || shader.is_null()
-                || !(1..=MAX_PATH_BYTES).contains(&worker_length)
-                || !(1..=MAX_PATH_BYTES).contains(&shader_length)
-            {
-                return Err(INVALID_ARGUMENT);
-            }
-            // SAFETY: the C contract guarantees both initialized byte ranges.
-            // Copy them to owned strings before writing the caller's payload.
-            let (worker, shader) = unsafe {
-                (
-                    copy_path(worker, worker_length)?,
-                    copy_path(shader, shader_length)?,
-                )
-            };
-            Some((worker, shader))
+            // SAFETY: the C contract guarantees readable initialized ranges.
+            // They are copied into owned strings before any payload write.
+            Some(unsafe { owned_paths(worker, worker_length, shader, shader_length) }?)
         } else {
             None
         };
@@ -92,10 +84,38 @@ pub unsafe extern "C" fn vuma_adapter_transform(
         unsafe { std::ptr::copy_nonoverlapping(output.as_ptr(), buffer, length) };
         Ok(())
     });
+    status(result)
+}
+
+fn status(result: std::thread::Result<Result<(), u32>>) -> u32 {
     match result {
         Ok(Ok(())) => OK,
         Ok(Err(code)) => code,
         Err(_) => PANIC,
+    }
+}
+
+/// Non-null path buffers must be readable for the supplied lengths.
+unsafe fn owned_paths(
+    worker: *const u8,
+    worker_length: usize,
+    shader: *const u8,
+    shader_length: usize,
+) -> Result<(String, String), u32> {
+    if worker.is_null()
+        || shader.is_null()
+        || !(1..=MAX_PATH_BYTES).contains(&worker_length)
+        || !(1..=MAX_PATH_BYTES).contains(&shader_length)
+    {
+        return Err(INVALID_ARGUMENT);
+    }
+    // SAFETY: pointer ranges are guaranteed by the caller and the lengths have
+    // been checked. The returned strings do not borrow the caller's memory.
+    unsafe {
+        Ok((
+            copy_path(worker, worker_length)?,
+            copy_path(shader, shader_length)?,
+        ))
     }
 }
 

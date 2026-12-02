@@ -10,7 +10,7 @@ The caller checks the ABI version, then selects the CPU reference path or the D3
 
 The standalone native client dynamically loads the Rust DLL. The test checks an invalid length, recovery from a missing worker and an unsignaled GPU fence, and successful hardware output.
 
-The ABI is synchronous and supports one fixed workload. Caller-owned D3D12 resources and integration with external runtimes remain open. [Adapter RFC](RFC/0008-compatibility-adapters.md)
+The ABI uses synchronous requests. Caller-owned D3D12 resources and integration with external runtimes remain open. [Adapter RFC](RFC/0008-compatibility-adapters.md)
 
 
 ## Rust queue sessions
@@ -20,3 +20,10 @@ Use `vuma_d3d12::queues::SessionPool` to hold one native worker for an executabl
 ```powershell
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer -Stress
 ```
+
+
+## Native queue handles
+
+C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.
+
+Use the receipt generation together with its copy and compute fences. A busy handle returns `VUMA_BUSY` and remains valid. Close handles with `vuma_adapter_queue_close` before unloading the DLL. The queue entry points extend ABI version 1. The single-buffer CPU fallback remains available through `vuma_adapter_transform`.

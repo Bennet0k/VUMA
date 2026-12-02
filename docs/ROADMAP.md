@@ -10,7 +10,7 @@
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Three larger workloads passed calibrated timing checks. A bounded pool retains one GPU worker across independent sessions. |
 | 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. The follow view retains 30 captures. File replay covers queue sessions, DXGI residency, and sparse mappings. |
-| 8 · 0.8 | Compatibility integration | Verified the synchronous C ABI with a native client. External runtime integration remains open. |
+| 8 · 0.8 | Compatibility integration | Verified single-buffer and queue C ABI calls with a native client. External runtime integration remains open. |
 | 9 · 0.9-beta | Stabilization | The hardware suite, 32-batch queue stress, and local Windows package passed on GTX 1660. Cross-vendor tests and broader profiling remain open. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
 
@@ -106,6 +106,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Verify D3D12 output with the debug layer and confirm that a missing worker and an unsignaled GPU fence leave input available for CPU fallback.
 - [x] Verify a single-mip RGBA8 round trip and a rectangular update across different guest and D3D12 row pitches.
 - [x] Verify four RGBA8 mip levels and replace one level while preserving the other three.
+- [x] Verify native queue handles, fence receipts, and worker restart without changing caller data on failure.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
 
 
