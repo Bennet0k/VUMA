@@ -96,7 +96,8 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Follow successive verified local report replacements via a desktop timer.
 - [x] Browse previously received captures while the feed continues.
 - [x] Replay a verified five-step DXGI placement and residency session.
-- [ ] Add diagnostic views for sparse mappings and capture files from longer sessions.
+- [x] Replay sparse mapping calls, buffer accesses, and committed controls by completed fence.
+- [ ] Import captures from longer queue sessions.
 
 
 ## Phase 8 · Compatibility integration
@@ -109,7 +110,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 
 ## Phase 9 · Stabilization
 
-- [ ] Verify automated CPU workspace checks on Windows and Linux.
+- [x] Verify automated CPU workspace checks on Windows and Linux.
 - [x] Run seven hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.

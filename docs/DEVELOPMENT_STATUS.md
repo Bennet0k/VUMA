@@ -31,6 +31,9 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- Monitor checked four sparse stage receipts, each with a completed fence. It replayed a reserved capture and its committed control. The CPU, queue, and DXGI views passed their smoke tests.
+- The first GitHub Actions run passed on Windows Server 2025 and Ubuntu 24.04. It ran the workspace formatting, check, tests, Clippy, and Rustdoc steps. [GitHub Actions result](https://github.com/Bennet0k/VUMA/actions/runs/46857020634)
+
 - The queue pool admitted 33 separate leases on GTX 1660. The first 32 continued one native fence sequence. The next lease received a fresh worker generation with copy fence 4 and compute fence 2. All 270,336 bytes matched CPU Reference.
 
 - All 21 entries passed in a three-pass run of the seven-check hardware suite on GTX 1660 with the debug layer and sparse resources required.

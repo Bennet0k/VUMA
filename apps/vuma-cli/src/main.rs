@@ -30,11 +30,13 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, flag] if cmd == "gpu-sparse" && flag == "--committed" => {
             hardware::run_sparse(worker.as_ref(), true)?
         }
-        [cmd, worker] if cmd == "gpu-sparse-session" => {
-            hardware::run_sparse_session(worker.as_ref(), false)?
-        }
-        [cmd, worker, flag] if cmd == "gpu-sparse-session" && flag == "--committed" => {
-            hardware::run_sparse_session(worker.as_ref(), true)?
+        [cmd, worker, flags @ ..] if cmd == "gpu-sparse-session" => {
+            let committed = flags.iter().any(|flag| flag == "--committed");
+            let json = flags.iter().any(|flag| flag == "--json");
+            if flags.len() != usize::from(committed) + usize::from(json) {
+                return Err("expected optional --committed and --json flags".into());
+            }
+            hardware::run_sparse_session(worker.as_ref(), committed, json)?
         }
         [cmd, worker] if cmd == "gpu-residency-session" => {
             hardware::run_residency_session(worker.as_ref(), false)?
@@ -70,7 +72,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

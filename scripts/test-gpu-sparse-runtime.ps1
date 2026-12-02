@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer, [switch]$RequireSparse)
+param([switch]$RequireDebugLayer, [switch]$RequireSparse, [string]$ReportPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
+if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
 $worker = Join-Path $root 'target/gpu-sparse-runtime/worker.exe'
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/sparse_worker.cpp') -Output $worker
 
@@ -39,5 +40,17 @@ try {
             throw 'Sparse pool session failed verification.'
         }
         $session
+    }
+    if ($ReportPath) {
+        $json = cargo run --quiet --locked -p vuma-cli -- gpu-sparse-session $worker --json
+        if ($LASTEXITCODE -ne 0) { throw 'Sparse capture failed.' }
+        $capture = $json | ConvertFrom-Json
+        if ($capture.schema -ne 1 -or $capture.mode -ne 'hardware-sparse' -or
+            !$capture.correct -or $capture.stages.Count -ne 4 -or
+            ($RequireSparse -and $capture.allocation -ne 'reserved') -or
+            ($RequireDebugLayer -and !$capture.debug_layer)) {
+            throw 'Sparse capture did not pass validation.'
+        }
+        [IO.File]::WriteAllText($ReportPath, ($json -join "`n"))
     }
 } finally { Pop-Location }

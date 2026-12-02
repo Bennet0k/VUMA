@@ -123,6 +123,8 @@ static void run(const Hardware& hardware, bool sparse, bool session,
     std::vector<Payloads> output(stages.size());
     UINT64 completed = 0;
     unsigned map_calls = 0;
+    std::vector<std::pair<UINT64, unsigned>> receipts;
+    receipts.reserve(stages.size());
     for (size_t pass = 0; pass < stages.size(); ++pass) {
         if (pass != 0) {
             if (completed != pass) throw std::runtime_error("Tile still in flight");
@@ -130,6 +132,7 @@ static void run(const Hardware& hardware, bool sparse, bool session,
             check(list->Reset(allocator.Get(), nullptr), "Reset completed list");
         }
         const auto& stage = stages[pass];
+        const auto previous_map_calls = map_calls;
         const D3D12_RANGE empty{0, 0};
         const D3D12_RANGE written{0, 2 * Payload};
         const D3D12_RANGE payload{0, 2 * Payload};
@@ -180,6 +183,7 @@ static void run(const Hardware& hardware, bool sparse, bool session,
         std::memcpy(output[pass][0].data(), read, Payload);
         std::memcpy(output[pass][1].data(), read + Payload, Payload);
         readback->Unmap(0, &empty);
+        receipts.emplace_back(completed, map_calls - previous_map_calls);
     }
     if (hardware.debug_layer) validate_debug_messages(device.Get());
     char adapter[512]{};
@@ -188,12 +192,18 @@ static void run(const Hardware& hardware, bool sparse, bool session,
         throw std::runtime_error("Cannot encode D3D12 adapter name");
     const auto* mode = sparse ? "reserved" : "committed";
     const auto written = session
-        ? std::printf("VUMA-SPARSE-SESSION/1\n%s\n%s %u %llu %u %llu\n", adapter, mode,
+        ? std::printf("VUMA-SPARSE-SESSION/2\n%s\n%s %u %llu %u %llu\n", adapter, mode,
                       unsigned(hardware.debug_layer), completed, map_calls, allocated)
         : std::printf("VUMA-SPARSE/1\n%s\n%s %u 1 %llu %u %llu\n", adapter, mode,
                       unsigned(hardware.debug_layer), completed, map_calls, allocated);
-    if (written < 0 ||
-        std::fwrite(output.data(), sizeof(Payloads), output.size(), stdout) != output.size() ||
+    if (written < 0) throw std::runtime_error("Cannot report sparse completion");
+    if (session) {
+        for (const auto& [fence_value, mappings] : receipts) {
+            if (std::printf("%llu %u\n", fence_value, mappings) < 0)
+                throw std::runtime_error("Cannot report sparse stage completion");
+        }
+    }
+    if (std::fwrite(output.data(), sizeof(Payloads), output.size(), stdout) != output.size() ||
         std::fflush(stdout) != 0)
         throw std::runtime_error("Cannot write sparse completion");
 }

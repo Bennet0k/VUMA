@@ -157,6 +157,12 @@ pub struct Session {
     pub allocated_bytes: u64,
     pub mapping_calls: usize,
     pub verified_bytes: usize,
+    pub stages: Vec<StageReceipt>,
+}
+
+pub struct StageReceipt {
+    pub fence: usize,
+    pub mapping_calls: usize,
 }
 
 /// Run a bounded session with two backing slots and up to three live buffers.
@@ -171,7 +177,7 @@ pub fn execute_session(
         plan,
         data,
         expected,
-        mapping_calls,
+        mappings,
     } = encode_session(stages)?;
     let args = [
         if force_committed {
@@ -182,8 +188,8 @@ pub fn execute_session(
         &plan,
     ];
     let reply = run_worker_with_reply_limit(worker, args, &data, expected.len() as u64 + 1024)?;
-    let mut fields = reply.splitn(4, |&byte| byte == b'\n');
-    if fields.next() != Some(b"VUMA-SPARSE-SESSION/1".as_slice()) {
+    let mut fields = reply.splitn(4 + stages.len(), |&byte| byte == b'\n');
+    if fields.next() != Some(b"VUMA-SPARSE-SESSION/2".as_slice()) {
         return Err(invalid());
     }
     let adapter = std::str::from_utf8(fields.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
@@ -196,7 +202,7 @@ pub fn execute_session(
         return Err(invalid());
     };
     let (mode, tiles, expected_maps) = match *mode {
-        "reserved" if !force_committed => (Mode::Reserved, POOL_TILES, mapping_calls),
+        "reserved" if !force_committed => (Mode::Reserved, POOL_TILES, mappings.iter().sum()),
         "committed" => (
             Mode::Committed,
             u32::from(SESSION_RESOURCES) * VIRTUAL_TILES,
@@ -214,8 +220,23 @@ pub fn execute_session(
     if fence.parse::<usize>().ok() != Some(completed_fence)
         || maps.parse::<usize>().ok() != Some(expected_maps)
         || allocated.parse::<u64>().ok() != Some(allocated_bytes)
-        || fields.next() != Some(expected.as_slice())
     {
+        return Err(invalid());
+    }
+    let mut receipts = Vec::with_capacity(mappings.len());
+    for (index, planned) in mappings.into_iter().enumerate() {
+        let fence = index + 1;
+        let mapping_calls = if mode == Mode::Reserved { planned } else { 0 };
+        let receipt = format!("{fence} {mapping_calls}");
+        if fields.next() != Some(receipt.as_bytes()) {
+            return Err(invalid());
+        }
+        receipts.push(StageReceipt {
+            fence,
+            mapping_calls,
+        });
+    }
+    if fields.next() != Some(expected.as_slice()) {
         return Err(invalid());
     }
     Ok(Session {
@@ -226,6 +247,7 @@ pub fn execute_session(
         completed_fence,
         mapping_calls: expected_maps,
         verified_bytes: expected.len(),
+        stages: receipts,
     })
 }
 
@@ -233,7 +255,7 @@ struct EncodedSession {
     plan: String,
     data: Vec<u8>,
     expected: Vec<u8>,
-    mapping_calls: usize,
+    mappings: Vec<usize>,
 }
 
 fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> {
@@ -244,10 +266,11 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
     let mut plan = String::new();
     let mut data = Vec::new();
     let mut expected = Vec::new();
-    let mut mapping_calls = 0;
+    let mut mappings = Vec::with_capacity(stages.len());
     let mut owners = [None; 2];
     let zeros = [0; PAYLOAD_BYTES];
     for stage in stages {
+        let mut mapping_calls = 0;
         if stage[0].resource == stage[1].resource {
             return Err(invalid_plan());
         }
@@ -273,12 +296,13 @@ fn encode_session(stages: &[[TileAccess<'_>; 2]]) -> io::Result<EncodedSession> 
                 if access.upload.is_some() { '1' } else { '0' },
             ]);
         }
+        mappings.push(mapping_calls);
     }
     Ok(EncodedSession {
         plan,
         data,
         expected,
-        mapping_calls,
+        mappings,
     })
 }
 #[cfg(test)]

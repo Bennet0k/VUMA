@@ -33,3 +33,13 @@ The producer validates each hardware result before replacing the report. The Mon
 ```
 
 The chart shows reported local and non-local memory usage in MiB. The table shows exact usage and budget in bytes alongside the placement for each step. The status shows eviction and restoration counts.
+
+
+## Sparse tile mapping replay
+
+```powershell
+.\scripts\test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse -ReportPath target/sparse.json
+.\scripts\run-monitor.ps1 -SparseReport target/sparse.json
+```
+
+The chart shows mapping calls and uploads by completed fence. The table shows which buffer and virtual tile each stage accessed. The footer shows virtual, allocated, and verified bytes. A capture from the committed control shows zero mapping calls.

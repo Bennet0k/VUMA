@@ -118,7 +118,11 @@ pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Er
     Ok(())
 }
 
-pub fn run_sparse_session(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Error>> {
+pub fn run_sparse_session(
+    worker: &Path,
+    force_committed: bool,
+    json: bool,
+) -> Result<(), Box<dyn Error>> {
     use vuma_d3d12::sparse::{execute_session, TileAccess};
     const LEN: usize = workload::PAYLOAD_BYTES;
     let inputs: [[u8; LEN]; 5] =
@@ -138,6 +142,42 @@ pub fn run_sparse_session(worker: &Path, force_committed: bool) -> Result<(), Bo
         [access(1, 0, Some(&inputs[4])), access(0, 3, None)],
     ];
     let report = execute_session(worker, &stages, force_committed)?;
+    if json {
+        use std::io::Write;
+        use vuma_d3d12::sparse::Mode;
+        let mode = match report.mode {
+            Mode::Reserved => "reserved",
+            Mode::Committed => "committed",
+        };
+        let mut out = io::stdout().lock();
+        write!(
+            out,
+            r#"{{"schema":1,"mode":"hardware-sparse","correct":true,"debug_layer":{},"allocation":"{mode}","virtual_bytes":{},"allocated_bytes":{},"mapping_calls":{},"bytes_verified":{},"stages":["#,
+            report.debug_layer,
+            12 * PAGE_SIZE,
+            report.allocated_bytes,
+            report.mapping_calls,
+            report.verified_bytes
+        )?;
+        for (index, ([first, second], receipt)) in stages.iter().zip(&report.stages).enumerate() {
+            if index != 0 {
+                write!(out, ",")?;
+            }
+            write!(
+                out,
+                r#"{{"fence":{},"mapping_calls":{},"uploads":{},"first_resource":{},"first_tile":{},"second_resource":{},"second_tile":{}}}"#,
+                receipt.fence,
+                receipt.mapping_calls,
+                usize::from(first.upload.is_some()) + usize::from(second.upload.is_some()),
+                first.resource,
+                first.tile,
+                second.resource,
+                second.tile
+            )?;
+        }
+        writeln!(out, "]}}")?;
+        return Ok(());
+    }
     println!(
         "Hardware sparse session | adapter={} | debug_layer={} | mode={:?} | fence={}",
         report.adapter,

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added Monitor replay for verified sparse mapping calls, uploads, and buffer accesses by fence.
+
 - Added GitHub Actions checks for the CPU workspace on Windows and Linux.
 
 - Added a one-worker D3D12 session pool with exclusive leases and bounded rotation.
