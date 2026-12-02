@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- One session patched three windows of a single 12 KiB shared allocation on GTX 1660. It wrote 144 bytes in total, and the owner verified all 36,864 bytes across the three handoffs.
+
 - On GTX 1660, VUMA wrote 48 bytes in the middle 4 KiB of a 12 KiB shared buffer. The owner checked all 12,288 bytes after the handoff. A window extending beyond the allocation was rejected.
 
 - Reusing the shared worker's copy queue and staging buffers brought the median of 20 warm 48-byte patches to 0.88 ms on GTX 1660 with the debug layer. The same run measured 297.25 ms for 20 fresh workers and 256.34 ms to open the reusable session. The earlier device-only reuse run measured a 23.57 ms warm median. Both modes verify the whole buffer before and after each write. [Raw samples](benchmarks/shared-copy-cache.csv)

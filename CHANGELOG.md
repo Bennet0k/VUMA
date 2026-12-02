@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added multiple window offsets to a persistent shared-buffer transfer session.
+
 - Added bounded patches to 4 KiB windows inside larger caller-owned D3D12 buffers.
 
 - Reused the shared-buffer session's copy queue and staging buffers, with a new verified queue fence for each transfer.

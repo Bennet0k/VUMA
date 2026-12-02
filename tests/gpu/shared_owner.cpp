@@ -18,9 +18,9 @@ int main(int argc, char** argv) {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap.CreationNodeMask = heap.VisibleNodeMask = 1;
-        const bool window = argc == 2 && std::string_view(argv[1]) == "--window";
+        const bool windows = argc == 2 && std::string_view(argv[1]) == "--windows";
+        const bool window = windows || (argc == 2 && std::string_view(argv[1]) == "--window");
         const UINT64 total = window ? 3 * Payload : Payload;
-        const UINT64 base = window ? Payload : 0;
         const auto desc = buffer_desc(total, D3D12_RESOURCE_FLAG_NONE);
         ComPtr<ID3D12Resource> source;
         check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc,
@@ -55,8 +55,10 @@ int main(int argc, char** argv) {
         DirectBatch batch(device.Get());
         const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
         if (argc != 1 && !benchmark && !window) throw std::runtime_error("Invalid shared owner mode");
-        const unsigned rounds = benchmark ? 40 : (window ? 1 : 3);
+        const unsigned rounds = benchmark ? 40 : (window && !windows ? 1 : 3);
         for (unsigned round = 1; round <= rounds; ++round) {
+            constexpr std::array<UINT64, 3> offsets{Payload, 0, 2 * Payload};
+            const UINT64 base = windows ? offsets[round - 1] : (window ? Payload : 0);
             const auto expected = pattern(round == 1 ? 13 : 7);
             void* ptr = nullptr;
             check(upload->Map(0, &empty, &ptr), "Map caller upload");

@@ -206,6 +206,7 @@ pub struct SharedPatchSession<'a> {
     completed: usize,
     last_ready: u64,
     cumulative_fences: bool,
+    windows: bool,
     failed: bool,
 }
 
@@ -227,14 +228,31 @@ pub fn run_shared_patch_session<T: Send>(
     )
 }
 
+/// Keep a worker open while patching different 4 KiB windows of one shared resource.
+pub fn run_shared_window_session<T: Send>(
+    worker: &Path,
+    resource: &str,
+    owner_fence: &str,
+    return_fence: &str,
+    operation: impl FnOnce(&mut SharedPatchSession<'_>) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    validate_write_handoff(resource, owner_fence, return_fence, 1)?;
+    run_worker_conversation(
+        worker,
+        ["--window-session", resource, owner_fence, return_fence],
+        |input, output| exchange_shared_session(input, BufReader::new(output), operation),
+    )
+}
+
 fn exchange_shared_session<T>(
     mut input: impl Write,
     mut output: impl BufRead,
     operation: impl FnOnce(&mut SharedPatchSession<'_>) -> io::Result<T>,
 ) -> io::Result<T> {
-    let cumulative_fences = match shared_line(&mut output)?.as_slice() {
-        b"VUMA-SHARED-SESSION/2\n" => true,
-        b"VUMA-SHARED-SESSION/1\n" => false,
+    let (cumulative_fences, windows) = match shared_line(&mut output)?.as_slice() {
+        b"VUMA-SHARED-SESSION/3\n" => (true, true),
+        b"VUMA-SHARED-SESSION/2\n" => (true, false),
+        b"VUMA-SHARED-SESSION/1\n" => (false, false),
         _ => return Err(invalid_reply()),
     };
     let mut session = SharedPatchSession {
@@ -243,6 +261,7 @@ fn exchange_shared_session<T>(
         completed: 0,
         last_ready: 0,
         cumulative_fences,
+        windows,
         failed: false,
     };
     let result = operation(&mut session)?;
@@ -264,6 +283,35 @@ impl SharedPatchSession<'_> {
         replacement: &[u8; PAYLOAD_BYTES],
         ranges: &[Range<usize>],
     ) -> io::Result<SharedPatch> {
+        self.patch_at(ready, None, expected, replacement, ranges)
+    }
+
+    /// Submit ranges relative to the selected window, under a fresh owner fence.
+    pub fn patch_window(
+        &mut self,
+        ready: u64,
+        offset: u64,
+        expected: &[u8; PAYLOAD_BYTES],
+        replacement: &[u8; PAYLOAD_BYTES],
+        ranges: &[Range<usize>],
+    ) -> io::Result<SharedPatch> {
+        if !self.windows || offset.checked_add(PAYLOAD_BYTES as u64).is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid window or session does not support windows",
+            ));
+        }
+        self.patch_at(ready, Some(offset), expected, replacement, ranges)
+    }
+
+    fn patch_at(
+        &mut self,
+        ready: u64,
+        offset: Option<u64>,
+        expected: &[u8; PAYLOAD_BYTES],
+        replacement: &[u8; PAYLOAD_BYTES],
+        ranges: &[Range<usize>],
+    ) -> io::Result<SharedPatch> {
         if self.failed {
             return Err(invalid_reply());
         }
@@ -275,7 +323,8 @@ impl SharedPatchSession<'_> {
         }
         let (encoded, patch) = encode_shared_patch(expected, replacement, ranges)?;
         self.failed = true;
-        writeln!(self.input, "{ready} {}", encoded.join(" "))?;
+        let window = offset.map_or_else(String::new, |offset| format!(" @{offset}"));
+        writeln!(self.input, "{ready}{window} {}", encoded.join(" "))?;
         self.input.write_all(expected)?;
         self.input.write_all(&patch)?;
         self.input.flush()?;
@@ -882,6 +931,68 @@ mod tests {
             println!("shared window | allocation=12288 | patch_bytes=48 | owner_verified=12288 | out_of_bounds=rejected");
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires two native processes and a D3D12 hardware adapter"]
+    fn patches_three_windows_in_one_hardware_session() {
+        let owner = std::env::var_os("VUMA_SHARED_OWNER").unwrap();
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+        run_worker_conversation(Path::new(&owner), ["--windows"], |mut commands, output| {
+            let mut reader = BufReader::new(output);
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let names: Vec<_> = line.split_ascii_whitespace().map(str::to_owned).collect();
+            let [resource, owner_fence, return_fence, _] = names.as_slice() else { return Err(invalid_reply()); };
+            run_shared_window_session(Path::new(&worker), resource, owner_fence, return_fence, |session| {
+                for (index, offset) in [4096, 0, 8192].into_iter().enumerate() {
+                    if index != 0 {
+                        line.clear();
+                        reader.read_line(&mut line)?;
+                    }
+                    let ready = index as u64 + 1;
+                    assert_eq!(line.trim_end(), format!("{resource} {owner_fence} {return_fence} {ready}"));
+                    let seed = if index == 0 { 13 } else { 7 };
+                    let bytes = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
+                    let mut replacement = bytes;
+                    replacement[16..48].fill(0x7f);
+                    replacement[2048..2064].fill(0xb5);
+                    let report = session.patch_window(ready, offset, &bytes, &replacement, &[16..48, 2048..2064])?;
+                    assert_eq!((report.copied_bytes, report.completion.return_fence), (48, ready));
+                    assert!(!require_debug || report.completion.debug_layer);
+                    commands.write_all(b"P")?;
+                    commands.flush()?;
+                }
+                Ok(())
+            })?;
+            line.clear();
+            reader.read_line(&mut line)?;
+            assert!(line.trim_end() == "owner-verified 1" || (!require_debug && line.trim_end() == "owner-verified 0"));
+            println!("shared window session | handoffs=3 | bytes_written=144 | owner_bytes_verified=36864");
+            Ok(())
+        }).unwrap();
+    }
+
+    #[test]
+    fn window_session_sends_each_offset_and_checks_completion() {
+        let bytes = [17; PAYLOAD_BYTES];
+        let mut reply = b"VUMA-SHARED-SESSION/3\nVUMA-SHARED-PATCH/1\n1 2 2 2 1 1\n".to_vec();
+        reply.extend_from_slice(&bytes);
+        reply.extend_from_slice(b"VUMA-SHARED-PATCH/1\n1 3 4 3 1 1\n");
+        reply.extend_from_slice(&bytes);
+        let mut requests = Vec::new();
+        exchange_shared_session(&mut requests, reply.as_slice(), |session| {
+            let ranges = std::slice::from_ref(&(0..1));
+            session.patch_window(2, 4096, &bytes, &bytes, ranges)?;
+            session.patch_window(3, 8192, &bytes, &bytes, ranges)?;
+            Ok(())
+        })
+        .unwrap();
+        let first = b"2 @4096 0:1\n";
+        let second = first.len() + PAYLOAD_BYTES + 1;
+        assert!(requests.starts_with(first));
+        assert!(requests[second..].starts_with(b"3 @8192 0:1\n"));
     }
 
     #[test]

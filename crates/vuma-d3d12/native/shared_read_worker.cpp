@@ -146,9 +146,9 @@ static void transfer(const Hardware& hardware, CopyResources& copies, const wcha
 }
 
 static void session(const Hardware& hardware, const wchar_t* resource_name, const wchar_t* owner_name,
-                    const wchar_t* return_name) {
+                    const wchar_t* return_name, bool windows) {
     CopyResources copies(hardware.device.Get());
-    if (std::printf("VUMA-SHARED-SESSION/2\n") < 0 || std::fflush(stdout) != 0)
+    if (std::printf("VUMA-SHARED-SESSION/%u\n", windows ? 3u : 2u) < 0 || std::fflush(stdout) != 0)
         throw std::runtime_error("Report shared session start");
     for (unsigned count = 0; count < 32; ++count) {
         char line[128];
@@ -164,13 +164,20 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
         if (!(fields >> token)) throw std::runtime_error("Missing shared session fence");
         const auto ready = fence_value(std::string_view(token));
         PatchPlan plan;
+        std::optional<UINT64> window;
+        if (fields >> token) {
+            if (windows && !token.empty() && token.front() == '@')
+                window = fence_value(std::string_view(token).substr(1), true);
+            else
+                plan.add(std::string_view(token));
+        }
         while (fields >> token) plan.add(std::string_view(token));
         Bytes expected{}, patch{};
         if (plan.runs.empty() ||
             std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() ||
             std::fread(patch.data(), 1, plan.bytes, stdin) != plan.bytes || std::ferror(stdin))
             throw std::runtime_error("Incomplete shared session request");
-        transfer(hardware, copies, resource_name, owner_name, return_name, ready, plan, expected, patch, true);
+        transfer(hardware, copies, resource_name, owner_name, return_name, ready, plan, expected, patch, true, window);
     }
     if (std::fgetc(stdin) != EOF || std::ferror(stdin))
         throw std::runtime_error("Shared session request limit exceeded");
@@ -178,11 +185,12 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 5 && std::wstring_view(argv[1]) == L"--patch-session") {
+        const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";
+        if (windows || (argc == 5 && std::wstring_view(argv[1]) == L"--patch-session")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared session streams binary");
             const auto hardware = select_hardware();
-            session(hardware, argv[2], argv[3], argv[4]);
+            session(hardware, argv[2], argv[3], argv[4], windows);
             return 0;
         }
         std::optional<UINT64> window;

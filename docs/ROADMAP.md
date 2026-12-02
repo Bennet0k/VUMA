@@ -126,7 +126,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Measure the end-to-end wall time of full and partial shared-buffer writes using identical data changes.
 - [x] Reuse the shared-buffer worker across handoffs and compare live timings with fresh workers.
 - [x] Patch a window inside a larger caller-owned allocation and verify the untouched neighboring bytes.
-- [ ] Integrate the verified handoff with an external runtime's normal workloads.
+- [x] Reuse one transfer session for multiple windows of the same caller-owned allocation.
+- [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
 ## Phase 9 · Stabilization
