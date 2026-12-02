@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reused the shared-buffer session's copy queue and staging buffers, with a new verified queue fence for each transfer.
+
 - Reuse one D3D12 worker and device for up to 32 shared-buffer patches, with a measured comparison against fresh workers.
 
 - Added a repeatable wall-time comparison of full and partial writes to a caller-owned D3D12 buffer.

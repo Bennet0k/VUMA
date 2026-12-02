@@ -136,7 +136,7 @@ pub fn patch_shared_buffer(
     args.extend(encoded.iter().map(String::as_str));
     let payload = [expected.as_slice(), patch.as_slice()].concat();
     let reply = run_worker(worker, args, &payload)?;
-    verify_patch_reply(&reply, ready, replacement, patch.len(), ranges.len())
+    verify_patch_reply(&reply, ready, replacement, patch.len(), ranges.len(), 2)
 }
 
 fn verify_patch_reply(
@@ -145,6 +145,7 @@ fn verify_patch_reply(
     replacement: &[u8; PAYLOAD_BYTES],
     copied_bytes: usize,
     runs: usize,
+    transfer_fence: usize,
 ) -> io::Result<SharedPatch> {
     let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-PATCH/1")?;
     let suffix = format!(" {copied_bytes} {runs}");
@@ -153,7 +154,7 @@ fn verify_patch_reply(
     } else {
         header.strip_suffix(&suffix).ok_or_else(invalid_reply)?
     };
-    let completion = check_write_receipt(header, bytes, ready, replacement)?;
+    let completion = check_write_receipt(header, bytes, ready, replacement, transfer_fence)?;
     Ok(SharedPatch {
         completion,
         copied_bytes,
@@ -169,6 +170,7 @@ pub struct SharedPatchSession<'a> {
     output: &'a mut dyn BufRead,
     completed: usize,
     last_ready: u64,
+    cumulative_fences: bool,
     failed: bool,
 }
 
@@ -195,14 +197,17 @@ fn exchange_shared_session<T>(
     mut output: impl BufRead,
     operation: impl FnOnce(&mut SharedPatchSession<'_>) -> io::Result<T>,
 ) -> io::Result<T> {
-    if shared_line(&mut output)? != b"VUMA-SHARED-SESSION/1\n" {
-        return Err(invalid_reply());
-    }
+    let cumulative_fences = match shared_line(&mut output)?.as_slice() {
+        b"VUMA-SHARED-SESSION/2\n" => true,
+        b"VUMA-SHARED-SESSION/1\n" => false,
+        _ => return Err(invalid_reply()),
+    };
     let mut session = SharedPatchSession {
         input: &mut input,
         output: &mut output,
         completed: 0,
         last_ready: 0,
+        cumulative_fences,
         failed: false,
     };
     let result = operation(&mut session)?;
@@ -250,7 +255,19 @@ impl SharedPatchSession<'_> {
             self.output.read_exact(&mut returned)?;
             reply.extend_from_slice(&returned);
         }
-        let verified = verify_patch_reply(&reply, ready, replacement, patch.len(), ranges.len())?;
+        let transfer_fence = if self.cumulative_fences {
+            2 * (self.completed + 1)
+        } else {
+            2
+        };
+        let verified = verify_patch_reply(
+            &reply,
+            ready,
+            replacement,
+            patch.len(),
+            ranges.len(),
+            transfer_fence,
+        )?;
         self.completed += 1;
         self.last_ready = ready;
         self.failed = false;
@@ -292,7 +309,7 @@ fn verify_write_reply(
     replacement: &[u8; PAYLOAD_BYTES],
 ) -> io::Result<SharedWrite> {
     let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-WRITE/1")?;
-    check_write_receipt(header, bytes, ready, replacement)
+    check_write_receipt(header, bytes, ready, replacement, 2)
 }
 
 fn check_write_receipt(
@@ -300,6 +317,7 @@ fn check_write_receipt(
     bytes: &[u8],
     ready: u64,
     replacement: &[u8; PAYLOAD_BYTES],
+    transfer_fence: usize,
 ) -> io::Result<SharedWrite> {
     if header == "mismatch" && bytes.is_empty() {
         return Err(io::Error::new(
@@ -308,11 +326,12 @@ fn check_write_receipt(
         ));
     }
     let fields: Vec<_> = header.split_ascii_whitespace().collect();
-    let [debug, owner, "2", returned] = fields.as_slice() else {
+    let [debug, owner, transfer, returned] = fields.as_slice() else {
         return Err(invalid_reply());
     };
     let debug_layer = debug_value(debug)?;
-    if owner.parse::<u64>().ok() != Some(ready)
+    if transfer.parse::<usize>().ok() != Some(transfer_fence)
+        || owner.parse::<u64>().ok() != Some(ready)
         || returned.parse::<u64>().ok() != Some(ready)
         || bytes != replacement
     {
@@ -754,6 +773,25 @@ mod tests {
         println!("shared worker reuse | samples=20+20 | fresh_median_ns={} | reused_median_ns={} | session_start_ns={session_start_ns}",
             median_ns(fresh), median_ns(reused));
         std::fs::write(report, csv).unwrap();
+    }
+
+    #[test]
+    fn reused_queue_rejects_repeated_completion() {
+        let bytes = [17; PAYLOAD_BYTES];
+        let mut reply = b"VUMA-SHARED-SESSION/2\nVUMA-SHARED-PATCH/1\n1 2 2 2 4 1\n".to_vec();
+        reply.extend_from_slice(&bytes);
+        reply.extend_from_slice(b"VUMA-SHARED-PATCH/1\n1 3 2 3 4 1\n");
+        reply.extend_from_slice(&bytes);
+        let mut first_verified = false;
+        let result = exchange_shared_session(io::sink(), reply.as_slice(), |session| {
+            let ranges = std::slice::from_ref(&(16..20));
+            session.patch(2, &bytes, &bytes, ranges)?;
+            first_verified = true;
+            assert!(session.patch(3, &bytes, &bytes, ranges).is_err());
+            Ok(())
+        });
+        assert!(first_verified);
+        assert!(result.is_err());
     }
 
     #[test]

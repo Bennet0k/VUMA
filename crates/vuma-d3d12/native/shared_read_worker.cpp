@@ -55,7 +55,17 @@ static void no_data(const char* protocol, const char* status) {
         throw std::runtime_error("Report shared transfer status");
 }
 
-static void transfer(const Hardware& hardware, const wchar_t* resource_name, const wchar_t* owner_name,
+struct CopyResources {
+    explicit CopyResources(ID3D12Device* device)
+        : batch(device),
+          destination(buffer(device, D3D12_HEAP_TYPE_READBACK,
+                             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)) {}
+    DirectBatch batch;
+    ComPtr<ID3D12Resource> destination;
+    ComPtr<ID3D12Resource> upload;
+};
+
+static void transfer(const Hardware& hardware, CopyResources& copies, const wchar_t* resource_name, const wchar_t* owner_name,
                      const wchar_t* return_name, UINT64 ready, const PatchPlan& plan,
                      const Bytes& expected, const Bytes& upload_bytes, bool patch) {
     const bool write = return_name != nullptr;
@@ -86,9 +96,9 @@ static void transfer(const Hardware& hardware, const wchar_t* resource_name, con
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != Payload)
         throw std::runtime_error("Unsupported shared resource shape");
 
-    const auto destination = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK,
-                                    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
-    DirectBatch batch(device.Get());
+    auto& batch = copies.batch;
+    const auto& destination = copies.destination;
+    if (batch.last_fence()) batch.reopen();
     record_read(batch.commands(), source.Get(), destination.Get());
     batch.finish();
     auto bytes = read_bytes(destination.Get());
@@ -98,8 +108,9 @@ static void transfer(const Hardware& hardware, const wchar_t* resource_name, con
         return;
     }
     if (write) {
-        const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                   D3D12_RESOURCE_FLAG_NONE);
+        auto& upload = copies.upload;
+        if (!upload) upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                     D3D12_RESOURCE_FLAG_NONE);
         const D3D12_RANGE span{0, plan.bytes}, empty{0, 0};
         void* ptr = nullptr;
         check(upload->Map(0, &empty, &ptr), "Map shared replacement");
@@ -134,7 +145,8 @@ static void transfer(const Hardware& hardware, const wchar_t* resource_name, con
 
 static void session(const Hardware& hardware, const wchar_t* resource_name, const wchar_t* owner_name,
                     const wchar_t* return_name) {
-    if (std::printf("VUMA-SHARED-SESSION/1\n") < 0 || std::fflush(stdout) != 0)
+    CopyResources copies(hardware.device.Get());
+    if (std::printf("VUMA-SHARED-SESSION/2\n") < 0 || std::fflush(stdout) != 0)
         throw std::runtime_error("Report shared session start");
     for (unsigned count = 0; count < 32; ++count) {
         char line[128];
@@ -156,7 +168,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
             std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() ||
             std::fread(patch.data(), 1, plan.bytes, stdin) != plan.bytes || std::ferror(stdin))
             throw std::runtime_error("Incomplete shared session request");
-        transfer(hardware, resource_name, owner_name, return_name, ready, plan, expected, patch, true);
+        transfer(hardware, copies, resource_name, owner_name, return_name, ready, plan, expected, patch, true);
     }
     if (std::fgetc(stdin) != EOF || std::ferror(stdin))
         throw std::runtime_error("Shared session request limit exceeded");
@@ -191,7 +203,8 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Invalid shared update payload");
         if (_setmode(_fileno(stdout), _O_BINARY) < 0) throw std::runtime_error("Set stdout binary");
         const auto hardware = select_hardware();
-        transfer(hardware, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch);
+        CopyResources copies(hardware.device.Get());
+        transfer(hardware, copies, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

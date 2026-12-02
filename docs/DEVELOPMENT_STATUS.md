@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- Reusing the shared worker's copy queue and staging buffers brought the median of 20 warm 48-byte patches to 0.88 ms on GTX 1660 with the debug layer. The same run measured 297.25 ms for 20 fresh workers and 256.34 ms to open the reusable session. The earlier device-only reuse run measured a 23.57 ms warm median. Both modes verify the whole buffer before and after each write. [Raw samples](benchmarks/shared-copy-cache.csv)
+
 - On GTX 1660 with the debug layer, 20 partial writes using fresh workers had a 298.80 ms median wall time. Twenty writes using an open shared worker had a 23.57 ms median. Opening that session took 228.98 ms once. Both modes copied 48 bytes and verified the whole buffer before and after the write. [Raw samples](benchmarks/shared-worker-reuse.csv)
 
 - On GTX 1660 with the debug layer, 20 full and 20 partial one-shot writes had median wall times of 301.75 ms and 298.62 ms. Both performed two full 4 KiB readbacks and started a fresh worker per call. The partial path wrote 48 bytes instead of 4,096. This run measures the whole call and does not establish a speedup. [Raw samples](benchmarks/shared-write-baseline.csv)
