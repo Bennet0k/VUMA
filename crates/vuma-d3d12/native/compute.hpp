@@ -180,18 +180,19 @@ static WorkloadPipeline workload_pipeline(ID3D12Device* device, const std::files
     return {root, pipeline};
 }
 
-static void record_workload(ID3D12GraphicsCommandList* list, ID3D12Resource* data, ID3D12RootSignature* root) {
+static void record_workload(ID3D12GraphicsCommandList* list, ID3D12Resource* data, ID3D12RootSignature* root,
+                            UINT blocks = 1) {
     list->SetComputeRootSignature(root);
     list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
     list->SetComputeRoot32BitConstant(1, 0, 0);
-    list->Dispatch(8, 1, 1);
+    list->Dispatch(8, blocks, 1);
 
     D3D12_RESOURCE_BARRIER uav{};
     uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
     uav.UAV.pResource = data;
     list->ResourceBarrier(1, &uav);
     list->SetComputeRoot32BitConstant(1, 1, 0);
-    list->Dispatch(8, 1, 1);
+    list->Dispatch(8, blocks, 1);
 }
 
 [[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {

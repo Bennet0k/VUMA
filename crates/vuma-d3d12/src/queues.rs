@@ -11,6 +11,7 @@ use vuma_core::workload::PAYLOAD_BYTES;
 
 pub const MAX_JOBS: usize = 2;
 pub const MAX_BATCHES: usize = 32;
+pub const MAX_BLOCKS: usize = 2048;
 
 #[derive(Default)]
 pub struct Queue {
@@ -24,6 +25,13 @@ pub struct Completed {
     pub compute_fence: usize,
     pub outputs: Vec<[u8; PAYLOAD_BYTES]>,
     pub timings: Option<Vec<JobTiming>>,
+}
+
+#[derive(Debug)]
+pub struct WideCompleted {
+    pub debug_layer: bool,
+    pub timings: Option<Vec<JobTiming>>,
+    pub outputs: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +115,40 @@ impl Queue {
         decode_session(&reply, batches)
     }
 
+    /// Submit two larger buffers built from independent 4 KiB blocks.
+    pub fn try_submit_wide(
+        &self,
+        worker: &Path,
+        shader: &Path,
+        blocks: usize,
+        inputs: &[u8],
+    ) -> io::Result<WideCompleted> {
+        if !(2..=MAX_BLOCKS).contains(&blocks) || inputs.len() != 2 * blocks * PAYLOAD_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid wide batch size",
+            ));
+        }
+        let _admission = self.admit()?;
+        let shader = shader.canonicalize()?;
+        let plan = workload_plan(2)?;
+        let size = format!("--wide={blocks}");
+        let args = [
+            shader.as_os_str(),
+            "2".as_ref(),
+            plan.as_ref(),
+            size.as_ref(),
+        ];
+        let response =
+            run_worker_with_reply_limit(worker, args, inputs, inputs.len() as u64 + 1024)?;
+        let receipt = decode_receipt(&response, 2, inputs.len())?;
+        Ok(WideCompleted {
+            debug_layer: receipt.debug_layer,
+            timings: receipt.timings,
+            outputs: receipt.payload.to_vec(),
+        })
+    }
+
     fn admit(&self) -> io::Result<MutexGuard<'_, ()>> {
         self.active.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => {
@@ -183,6 +225,23 @@ fn workload_plan(count: usize) -> io::Result<String> {
 }
 
 fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
+    let receipt = decode_receipt(reply, jobs, jobs * PAYLOAD_BYTES)?;
+    Ok(Completed {
+        debug_layer: receipt.debug_layer,
+        copy_fence: jobs * 2,
+        compute_fence: jobs,
+        outputs: receipt.payload.as_chunks::<PAYLOAD_BYTES>().0.to_vec(),
+        timings: receipt.timings,
+    })
+}
+
+struct Receipt<'a> {
+    debug_layer: bool,
+    timings: Option<Vec<JobTiming>>,
+    payload: &'a [u8],
+}
+
+fn decode_receipt(reply: &[u8], jobs: usize, payload_bytes: usize) -> io::Result<Receipt<'_>> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid GPU queue completion");
     let (body, has_trace) = if let Some(body) = reply.strip_prefix(b"VUMA-QUEUES/2\n") {
         (body, true)
@@ -212,17 +271,14 @@ fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
         || *copy_fence != 2 * jobs
         || *compute_fence != jobs
         || *debug > 1
-        || bytes.len() != jobs * PAYLOAD_BYTES
+        || bytes.len() != payload_bytes
     {
         return Err(invalid());
     }
-    let outputs = bytes.as_chunks::<PAYLOAD_BYTES>().0.to_vec();
-    Ok(Completed {
+    Ok(Receipt {
         debug_layer: *debug == 1,
-        copy_fence: *copy_fence,
-        compute_fence: *compute_fence,
-        outputs,
         timings,
+        payload: bytes,
     })
 }
 

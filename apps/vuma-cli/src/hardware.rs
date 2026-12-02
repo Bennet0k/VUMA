@@ -284,6 +284,58 @@ fn queues_json(completed: &vuma_d3d12::queues::Completed) -> io::Result<()> {
     writeln!(out, "}}")
 }
 
+pub fn run_queue_wide(worker: &Path, shader: &Path, blocks: usize) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::queues::{Queue, MAX_BLOCKS};
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    if !(2..=MAX_BLOCKS).contains(&blocks) {
+        return Err("wide queue jobs require 2 to 2048 blocks".into());
+    }
+    // A fixed seed with distinct blocks catches skipped or repeated dispatch groups.
+    let mut state = 0x9835_19abu32;
+    let input: Vec<u8> = (0..2 * blocks * LEN)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let result = Queue::default().try_submit_wide(worker, shader, blocks, &input)?;
+    for (source, output) in input
+        .as_chunks::<LEN>()
+        .0
+        .iter()
+        .zip(result.outputs.as_chunks::<LEN>().0)
+    {
+        if workload::run_with_input(Backend::Reference, source)?.output != *output {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+    }
+    println!(
+        "PASS | jobs=2 | bytes_per_job={} | bytes_verified={} | debug_layer={}",
+        blocks * LEN,
+        result.outputs.len(),
+        if result.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        }
+    );
+    if let Some(timings) = result.timings {
+        let [first, second] = timings.as_slice() else {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        };
+        println!(
+            "GPU timing | compute_begin_ns={} | compute_end_ns={} | upload_begin_ns={} | upload_end_ns={} | estimated_overlap_ns={}",
+            first.compute.begin_ns,
+            first.compute.end_ns,
+            second.upload.begin_ns,
+            second.upload.end_ns,
+            first.compute.overlap_ns(second.upload)
+        );
+    } else {
+        println!("GPU timing | unavailable on this adapter");
+    }
+    Ok(())
+}
 pub fn run_queue_session(
     worker: &Path,
     shader: &Path,

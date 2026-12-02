@@ -4,6 +4,7 @@ param(
     [switch]$RequireDebugLayer,
     [switch]$Stress,
     [string]$ReportPath,
+    [string]$OverlapReport,
     [ValidateRange(1, 120)][int]$Captures = 1,
     [ValidateRange(250, 60000)][int]$IntervalMilliseconds = 1000
 )
@@ -14,6 +15,7 @@ $out = Join-Path $root 'target/gpu-queues'
 $worker = Join-Path $out 'worker.exe'
 $shader = Join-Path $out 'buffer_write.dxil'
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
+if ($OverlapReport) { $OverlapReport = [IO.Path]::GetFullPath($OverlapReport) }
 if ($Captures -gt 1 -and !$ReportPath) { throw 'Multiple captures require a report path.' }
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $worker
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
@@ -40,6 +42,31 @@ try {
             throw 'Queue session stress check failed verification.'
         }
         $stressResult
+    }
+    if ($OverlapReport) {
+        $rows = foreach ($blocks in 16,256,2048) {
+            for ($run = 1; $run -le 5; $run++) {
+                $wide = cargo run --quiet --locked --release -p vuma-cli -- gpu-queue-wide $worker $shader $blocks
+                if ($LASTEXITCODE -ne 0 -or !($wide -match "bytes_per_job=$($blocks * 4096) \| bytes_verified=$($blocks * 8192)") -or
+                    ($RequireDebugLayer -and !($wide -match 'debug_layer=enabled'))) {
+                    throw 'Wide queue comparison failed.'
+                }
+                $timing = ($wide -match 'estimated_overlap_ns=' | Select-Object -First 1)
+                $match = [regex]::Match([string]$timing, 'compute_begin_ns=(-?\d+) \| compute_end_ns=(-?\d+) \| upload_begin_ns=(-?\d+) \| upload_end_ns=(-?\d+) \| estimated_overlap_ns=(\d+)')
+                if (!$match.Success) { throw 'The wide queue benchmark requires calibrated timestamps.' }
+                [pscustomobject]@{
+                    run = $run
+                    bytes_per_job = $blocks * 4096
+                    compute1_begin_ns = [long]$match.Groups[1].Value
+                    compute1_end_ns = [long]$match.Groups[2].Value
+                    upload2_begin_ns = [long]$match.Groups[3].Value
+                    upload2_end_ns = [long]$match.Groups[4].Value
+                    estimated_overlap_ns = [long]$match.Groups[5].Value
+                }
+            }
+        }
+        $rows | Export-Csv -LiteralPath $OverlapReport -NoTypeInformation -Encoding UTF8
+        Write-Output "Wide queue timing report $OverlapReport"
     }
     if ($ReportPath) {
         for ($index = 1; $index -le $Captures; $index++) {

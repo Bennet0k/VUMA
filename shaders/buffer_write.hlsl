@@ -10,7 +10,7 @@ cbuffer Parameters : register(b0)
 [numthreads(64, 1, 1)]
 void main(uint3 thread : SV_DispatchThreadID)
 {
-    uint offset = thread.x * 4 + (Phase == 0 ? 0 : 1024);
+    uint offset = thread.y * 4096 + thread.x * 4 + (Phase == 0 ? 0 : 1024);
     uint value = Data.Load(offset);
     if (Phase == 0)
     {

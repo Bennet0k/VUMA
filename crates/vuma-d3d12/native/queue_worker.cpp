@@ -8,6 +8,7 @@
 
 static constexpr unsigned Capacity = 2;
 static constexpr unsigned MaxRounds = 32;
+static constexpr unsigned MaxBlocks = 2048;
 
 struct Clock {
     UINT64 gpu{};
@@ -110,11 +111,11 @@ struct WorkItem {
     Commands readback;
 };
 
-static WorkItem allocate(ID3D12Device* device, const WorkloadPipeline& program) {
+static WorkItem allocate(ID3D12Device* device, const WorkloadPipeline& program, UINT bytes) {
     return {
-        buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE),
-        buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS),
-        buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE),
+        buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, bytes),
+        buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, bytes),
+        buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, bytes),
         open(device, D3D12_COMMAND_LIST_TYPE_COPY),
         open(device, D3D12_COMMAND_LIST_TYPE_COMPUTE, program.pipeline.Get()),
         open(device, D3D12_COMMAND_LIST_TYPE_COPY)
@@ -126,8 +127,9 @@ static void reset(Commands& commands, ID3D12PipelineState* pipeline = nullptr) {
     check(commands.list->Reset(commands.allocator.Get(), pipeline), "Reset completed command list");
 }
 
-static void record(WorkItem& item, const WorkloadPipeline& program, const Bytes& input,
+static void record(WorkItem& item, const WorkloadPipeline& program, const unsigned char* input, UINT blocks,
                    const Trace& copy, const Trace& compute, UINT job, UINT count, bool reuse) {
+    const auto bytes = Payload * blocks;
     if (reuse) {
         reset(item.upload);
         reset(item.compute, program.pipeline.Get());
@@ -135,27 +137,27 @@ static void record(WorkItem& item, const WorkloadPipeline& program, const Bytes&
     }
     void* mapped = nullptr;
     const D3D12_RANGE empty{0, 0};
-    const D3D12_RANGE payload{0, Payload};
+    const D3D12_RANGE payload{0, bytes};
     check(item.staging->Map(0, &empty, &mapped), "Map upload");
-    std::memcpy(mapped, input.data(), input.size());
+    std::memcpy(mapped, input, bytes);
     item.staging->Unmap(0, &payload);
 
     // Buffer copy promotion and decay allow the copy queue handoff in COMMON.
     copy.start(item.upload.list.Get(), job);
-    item.upload.list->CopyBufferRegion(item.gpu.Get(), 0, item.staging.Get(), 0, Payload);
+    item.upload.list->CopyBufferRegion(item.gpu.Get(), 0, item.staging.Get(), 0, bytes);
     copy.stop(item.upload.list.Get(), job);
     check(item.upload.list->Close(), "Close upload");
 
     auto* list = item.compute.list.Get();
     compute.start(list, job);
     transition(list, item.gpu.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    record_workload(list, item.gpu.Get(), program.root.Get());
+    record_workload(list, item.gpu.Get(), program.root.Get(), blocks);
     transition(list, item.gpu.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     compute.stop(list, job);
     check(list->Close(), "Close compute");
 
     copy.start(item.readback.list.Get(), count + job);
-    item.readback.list->CopyBufferRegion(item.output.Get(), 0, item.gpu.Get(), 0, Payload);
+    item.readback.list->CopyBufferRegion(item.output.Get(), 0, item.gpu.Get(), 0, bytes);
     copy.stop(item.readback.list.Get(), count + job);
     check(item.readback.list->Close(), "Close readback");
 }
@@ -192,8 +194,8 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
     return actions;
 }
 
-static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds,
-                const std::vector<Bytes>& input,
+static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds, UINT blocks,
+                const std::vector<unsigned char>& input,
                 const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
@@ -215,19 +217,20 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         copy_trace = trace(device.Get(), copy.Get(), D3D12_QUERY_HEAP_TYPE_COPY_QUEUE_TIMESTAMP, count * 2);
         compute_trace = trace(device.Get(), compute.Get(), D3D12_QUERY_HEAP_TYPE_TIMESTAMP, count);
     }
+    const auto bytes = Payload * blocks;
     std::array<WorkItem, Capacity> work;
-    for (unsigned i = 0; i < count; ++i) work[i] = allocate(device.Get(), program);
+    for (unsigned i = 0; i < count; ++i) work[i] = allocate(device.Get(), program, bytes);
 
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
-    std::vector<Bytes> output(input.size());
+    std::vector<unsigned char> output(input.size());
     const D3D12_RANGE empty{0, 0};
-    const D3D12_RANGE payload{0, Payload};
+    const D3D12_RANGE payload{0, bytes};
     UINT64 copy_completed = 0;
     UINT64 compute_completed = 0;
     for (unsigned round = 0; round < rounds; ++round) {
         for (unsigned i = 0; i < count; ++i)
-            record(work[i], program, input[round * count + i], copy_trace, compute_trace, i, count, round != 0);
+            record(work[i], program, input.data() + (round * count + i) * bytes, blocks, copy_trace, compute_trace, i, count, round != 0);
 
         const auto copy_target = copy_completed + 2 * count;
         const auto compute_target = compute_completed + count;
@@ -255,7 +258,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         for (unsigned i = 0; i < count; ++i) {
             void* mapped = nullptr;
             check(work[i].output->Map(0, &payload, &mapped), "Map readback");
-            std::memcpy(output[round * count + i].data(), mapped, Payload);
+            std::memcpy(output.data() + (round * count + i) * bytes, mapped, bytes);
             work[i].output->Unmap(0, &empty);
         }
     }
@@ -279,7 +282,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         std::printf("unavailable\n");
     }
     }
-    if (std::fwrite(output.data(), sizeof(Bytes), count * rounds, stdout) != count * rounds ||
+    if (std::fwrite(output.data(), 1, output.size(), stdout) != output.size() ||
         std::fflush(stdout) != 0) throw std::runtime_error("Cannot write queue result");
 }
 
@@ -292,22 +295,28 @@ int wmain(int argc, wchar_t** argv) {
         const auto count = static_cast<unsigned>(arg[0] - L'0');
         const auto schedule = parse_schedule(argv[3], count);
         unsigned rounds = 1;
+        UINT blocks = 1;
         if (argc == 5) {
-            const std::wstring_view text = argv[4];
-            if (text.empty() || text.size() > 2) throw std::runtime_error("Invalid round count");
-            rounds = 0;
+            std::wstring_view text = argv[4];
+            const bool wide = text.substr(0, 7) == L"--wide=";
+            if (wide) text.remove_prefix(7);
+            if (text.empty() || text.size() > 4) throw std::runtime_error("Invalid work size");
+            unsigned size = 0;
             for (const auto digit : text) {
-                if (digit < L'0' || digit > L'9') throw std::runtime_error("Invalid round count");
-                rounds = rounds * 10 + static_cast<unsigned>(digit - L'0');
+                if (digit < L'0' || digit > L'9') throw std::runtime_error("Invalid work size");
+                size = size * 10 + static_cast<unsigned>(digit - L'0');
             }
-            if (rounds < 2 || rounds > MaxRounds) throw std::runtime_error("Session exceeds round capacity");
+            if (size < 2 || size > (wide ? MaxBlocks : MaxRounds))
+                throw std::runtime_error("Work size exceeds capacity");
+            if (wide) blocks = size;
+            else rounds = size;
         }
-        std::vector<Bytes> input(count * rounds);
+        std::vector<unsigned char> input(size_t{count} * rounds * blocks * Payload);
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
-            std::fread(input.data(), sizeof(Bytes), count * rounds, stdin) != count * rounds ||
+            std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, rounds, input, schedule);
+        run(argv[1], count, rounds, blocks, input, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

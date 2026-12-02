@@ -78,7 +78,7 @@ The queue test sends independent buffers through copy and compute queues. A seco
 
 Add `-ReportPath target/queues.json` to capture the hardware timeline. Open it with `.\scripts\run-monitor.ps1 -QueueReport target/queues.json`.
 
-The Monitor can also follow new local captures as a test runs. [Capture feed instructions](docs/MONITOR.md#follow-a-local-capture-feed)
+For wider overlap measurements at three buffer sizes, use `-OverlapReport target/queue-wide.csv`. The Monitor can also follow new local captures as a test runs. [Capture feed instructions](docs/MONITOR.md#follow-a-local-capture-feed)
 
 The native adapter test checks a caller-owned buffer through the C ABI, including recovery from a missing worker. [Integration and test command](docs/INTEGRATION.md)
 
