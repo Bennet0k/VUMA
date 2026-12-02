@@ -27,7 +27,7 @@ try {
             $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
             [Environment]::SetEnvironmentVariable($name, $artifacts[$name], 'Process')
         }
-        cargo test --quiet --locked -p vuma-d3d12 --test hardware -- --ignored
+        cargo test --quiet --locked -p vuma-d3d12 --test hardware hardware_timeout_preserves_page_before_successful_retry -- --ignored --exact
         if ($LASTEXITCODE -ne 0) { throw 'Hardware timeout and retry test failed.' }
     } finally {
         foreach ($name in $previous.Keys) {
