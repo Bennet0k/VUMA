@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Drive multi-buffer admission from live DXGI budgets and verify eviction, direct placement, and staged fallback on hardware.
+
 - Reclaim alignment padding and the released tail of guest virtual address space.
 
 - Added DXGI adapter inventory and explicit physical adapter selection for the hardware suite.

@@ -616,3 +616,24 @@ pub fn run_texture_mips(worker: &Path) -> Result<(), Box<dyn Error>> {
         layouts.len(), report.verified_bytes, if report.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_adaptive(worker: &Path, pinned: u64, cap: u64) -> Result<(), Box<dyn Error>> {
+    let result = vuma_d3d12::residency::exercise_admission_with_cap(worker, pinned, cap)?;
+    let budget = result.budget;
+    println!("DXGI admission | local_budget={} | local_usage={} | non_local_budget={} | non_local_usage={} | policy_cap_bytes={cap}",
+        budget.local.bytes, budget.local.usage, budget.non_local.bytes, budget.non_local.usage);
+    let mode = if let Some(victim) = result.victim {
+        format!("victim={victim}")
+    } else {
+        format!("placement={:?}", result.placement)
+    };
+    println!(
+        "PASS | pinned={pinned} {mode} | fences=3 | bytes_verified=24576 | debug_layer={}",
+        if result.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        }
+    );
+    Ok(())
+}

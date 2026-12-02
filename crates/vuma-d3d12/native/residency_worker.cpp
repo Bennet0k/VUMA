@@ -1,27 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#include "compute.hpp"
+#include "budget.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
-
-struct Budget {
-    DXGI_QUERY_VIDEO_MEMORY_INFO local{};
-    DXGI_QUERY_VIDEO_MEMORY_INFO non_local{};
-};
-
-static Budget query(IDXGIAdapter3* adapter) {
-    Budget info{};
-    check(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info.local), "Query local budget");
-    check(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info.non_local), "Query non-local budget");
-    return info;
-}
-
-static void print_budget(const Budget& info) {
-    if (std::printf("%llu %llu %llu %llu\n", info.local.Budget, info.local.CurrentUsage,
-                    info.non_local.Budget, info.non_local.CurrentUsage) < 0)
-        throw std::runtime_error("Cannot report DXGI budget");
-}
 
 class Transfer {
 public:
@@ -102,17 +84,10 @@ private:
     UINT64 completed = 0;
 };
 
-static constexpr UINT64 AllocationBytes = 65536;
-static constexpr UINT64 Headroom = 16 * 1024 * 1024;
-
-static bool can_place(const Budget& budget, UINT64 cap) {
-    return cap >= AllocationBytes && budget.local.Budget >= budget.local.CurrentUsage &&
-           budget.local.Budget - budget.local.CurrentUsage >= Headroom + AllocationBytes;
-}
 static void run(const Hardware& hardware, IDXGIAdapter3* adapter, bool resident, const Bytes& input) {
     const auto& device = hardware.device;
     const auto before = query(adapter);
-    if (resident && !can_place(before, AllocationBytes))
+    if (resident && !local_has_space(before, AllocationBytes))
         throw std::runtime_error("Local budget declined before allocation");
 
     Transfer transfer(device.Get());
@@ -163,7 +138,7 @@ static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter) {
             std::fread(input.data(), 1, input.size(), stdin) != input.size() || std::ferror(stdin))
             throw std::runtime_error("Expected a complete residency request");
         const bool resident = command == 'R';
-        if (resident && !can_place(query(adapter), AllocationBytes))
+        if (resident && !local_has_space(query(adapter), AllocationBytes))
             throw std::runtime_error("Local budget declined before the residency request");
         const char* action = "none";
         std::array<Bytes, 2> output{};

@@ -20,7 +20,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Standalone sparse D3D12 probe | HARDWARE_VALIDATED | GTX 1660, 262,144-byte reserved buffer backed by one 65,536-byte heap tile, three mapping calls, and 8,192 checked bytes |
 | Rust-driven sparse pool | HARDWARE_VALIDATED | Two live buffers, two heap tiles, fences 1 and 2, four mapping operations and 16,384 checked bytes. Committed control passed. |
 | DXGI budget and residency probe | HARDWARE_VALIDATED | Local and non-local budget snapshots, one controlled Evict/MakeResident cycle, and a staged copy with a zero local policy cap. Both paths verified 4,096 bytes. |
-| Adaptive residency admission | HARDWARE_VALIDATED | Rust rejected admission before fence 1, then selected the unpinned buffer from two resident allocations. Both pinned variants verified 24,576 bytes through eviction, admission and restoration. |
+| Adaptive residency admission | HARDWARE_VALIDATED | Rust chooses after the worker reports fence 1 and current DXGI usage. Both pinned variants and the spare-capacity and staged controls verified 24,576 bytes each. |
 | Bounded cross-queue execution | HARDWARE_VALIDATED | GTX 1660, copy fence 4 and compute fence 2, two 4,096-byte outputs matching CPU Reference. Rust tests check admission pressure and reject incomplete fence receipts. |
 | Rust dependency graph | HARDWARE_VALIDATED | Rust generates the upload/compute/readback submission order and fence operations. The native worker validates them before submission. Unit tests cover cycles, invalid dependencies and cross-engine fence selection. |
 | Reusable D3D12 queue session | HARDWARE_VALIDATED | One worker reused two sets of buffers and allocators across two batches. Copy fence 8, compute fence 4 and 16,384 verified bytes on GTX 1660 with debug validation. |
@@ -30,6 +30,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Compatibility adapters | PARTIAL | Native client verified the synchronous C ABI with D3D12 and CPU fallback. External runtime integration remains open. |
 
 ## Verification
+
+- Adaptive admission used the live DXGI snapshot with two existing local buffers. Both victim choices, direct admission, and staged admission passed on GTX 1660 with debug validation.
 
 - A fixed-seed test exercised 4,096 reserve and release operations with mixed sizes and alignments. It checked live interval separation and reclaimed the entire address space after releasing the remaining handles.
 

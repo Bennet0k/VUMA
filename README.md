@@ -63,7 +63,7 @@ The Rust-driven sparse test keeps two buffers alive in one tile heap and verifie
 
 The same sparse test also rotates two physical slots among three live buffers over four stages and checks both the sparse and committed results.
 
-The residency test reports the current DXGI budget, evicts and restores a completed buffer, and checks a staged copy under an artificial local cap. A second run rechecks the budget at each step and validates two eviction and restoration cycles.
+The residency test reports the current DXGI budget, evicts and restores a completed buffer, and checks a staged copy under an artificial local cap. A second run rechecks the budget at each step and validates two eviction and restoration cycles. The adaptive test chooses among direct placement, eviction, and staged fallback with two live buffers.
 
 ```powershell
 .\scripts\test-gpu-residency.ps1 -RequireDebugLayer

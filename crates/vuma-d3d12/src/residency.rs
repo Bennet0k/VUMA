@@ -151,8 +151,49 @@ pub fn exercise(
     })
 }
 
-/// Verify an adaptive plan against two live allocations and one newcomer.
+/// Apply the process cap and the available local segment budget together.
+/// The reported usage includes the tracked local allocations in the plan.
+pub fn admit_with_budget(
+    local: Budget,
+    policy_cap: u64,
+    demand: u64,
+    completed_fence: u64,
+    residents: &[Resident],
+) -> Admission {
+    let owned = residents
+        .iter()
+        .fold(0u64, |sum, resident| sum.saturating_add(resident.bytes));
+    let untracked = local.usage.saturating_sub(owned);
+    let allowed = local
+        .bytes
+        .saturating_sub(untracked)
+        .saturating_sub(LOCAL_HEADROOM);
+    admit(allowed.min(policy_cap), demand, completed_fence, residents)
+}
+
+pub struct AdaptiveCompleted {
+    pub placement: Placement,
+    pub victim: Option<u64>,
+    pub debug_layer: bool,
+    pub budget: Snapshot,
+}
+
+/// Verify an eviction plan against two live allocations and one newcomer.
 pub fn exercise_admission(worker: &Path, pinned: u64) -> io::Result<(u64, bool)> {
+    let completed = exercise_admission_with_cap(worker, pinned, 2 * LOCAL_ALLOCATION_BYTES)?;
+    let victim = completed
+        .victim
+        .ok_or_else(|| io::Error::other("local budget requires staged admission"))?;
+    Ok((victim, completed.debug_layer))
+}
+
+/// Feed Rust a fresh DXGI budget after the first real fence and return only
+/// after the chosen path has verified the newcomer and the two live buffers.
+pub fn exercise_admission_with_cap(
+    worker: &Path,
+    pinned: u64,
+    cap: u64,
+) -> io::Result<AdaptiveCompleted> {
     if pinned > 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -166,58 +207,58 @@ pub fn exercise_admission(worker: &Path, pinned: u64) -> io::Result<(u64, bool)>
         busy_until: 1,
         pinned: id == pinned,
     });
-    if admit(
-        2 * LOCAL_ALLOCATION_BYTES,
-        LOCAL_ALLOCATION_BYTES,
-        0,
-        &residents,
-    ) != Admission::Staged
-    {
-        return Err(io::Error::other(
-            "in-flight allocation selected for eviction",
-        ));
-    }
-    let Admission::Local { evict } = admit(
-        2 * LOCAL_ALLOCATION_BYTES,
-        LOCAL_ALLOCATION_BYTES,
-        1,
-        &residents,
-    ) else {
-        return Err(io::Error::other("no eligible completed buffer"));
-    };
-    let [victim] = *evict.as_slice() else {
-        return Err(invalid());
-    };
-    let input: [[u8; PAYLOAD_BYTES]; 3] =
+    let payload: [[u8; PAYLOAD_BYTES]; 3] =
         [7, 17, 41].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
-    let reply = run_worker(worker, [victim.to_string()], input.as_flattened())?;
-    let body = reply
-        .strip_prefix(b"VUMA-ADAPTIVE/1\n")
-        .ok_or_else(invalid)?;
-    let split = body.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
-    let yes = format!("{victim} 1 2 1 3");
-    let no = format!("{victim} 0 2 1 3");
-    let debug = match &body[..split] {
-        value if value == yes.as_bytes() => true,
-        value if value == no.as_bytes() => false,
-        _ => return Err(invalid()),
-    };
-    let expected = [
-        input[0],
-        input[1],
-        input[2],
-        input[pinned as usize],
-        input[0],
-        input[1],
-    ];
-    if &body[split + 1..] != expected.as_flattened() {
-        return Err(io::Error::other(
-            "adaptive readback did not preserve all expected bytes",
-        ));
-    }
-    Ok((victim, debug))
+    run_worker_conversation(worker, [pinned.to_string()], |mut input, output| {
+        input.write_all(payload.as_flattened())?;
+        let mut output = BufReader::new(output);
+        if frame_line(&mut output)? != b"VUMA-ADAPTIVE/2" {
+            return Err(invalid());
+        }
+        let debug_layer = match frame_line(&mut output)?.as_slice() {
+            b"0 1" => false,
+            b"1 1" => true,
+            _ => return Err(invalid()),
+        };
+        let budget = snapshot(&frame_line(&mut output)?)?;
+        let (choice, victim, placement) =
+            match admit_with_budget(budget.local, cap, LOCAL_ALLOCATION_BYTES, 1, &residents) {
+                Admission::Staged => (b'S', None, Placement::Staged),
+                Admission::Local { evict } => match evict.as_slice() {
+                    [] => (b'A', None, Placement::Resident),
+                    &[victim] if victim < 2 && victim != pinned => {
+                        (b'0' + victim as u8, Some(victim), Placement::Resident)
+                    }
+                    _ => return Err(invalid()),
+                },
+            };
+        input.write_all(&[choice])?;
+        drop(input);
+        let receipt = format!("VUMA-ADAPTIVE-RESULT/2 {} 3", char::from(choice));
+        if frame_line(&mut output)? != receipt.as_bytes() {
+            return Err(invalid());
+        }
+        let expected = [
+            payload[0],
+            payload[1],
+            payload[2],
+            payload[pinned as usize],
+            payload[0],
+            payload[1],
+        ];
+        let mut bytes = [[0; PAYLOAD_BYTES]; 6];
+        output.read_exact(bytes.as_flattened_mut())?;
+        if bytes != expected || !output.fill_buf()?.is_empty() {
+            return Err(invalid());
+        }
+        Ok(AdaptiveCompleted {
+            placement,
+            victim,
+            debug_layer,
+            budget,
+        })
+    })
 }
-
 pub struct Session {
     pub debug_layer: bool,
     pub steps: Vec<(Snapshot, Placement)>,
@@ -419,6 +460,38 @@ mod tests {
                 u64::MAX
             ),
             Placement::Staged
+        );
+    }
+
+    #[test]
+    fn dxgi_usage_restricts_admission_before_and_after_a_fence() {
+        let allocation = LOCAL_ALLOCATION_BYTES;
+        let residents = [0, 1].map(|id| Resident {
+            id,
+            bytes: allocation,
+            last_use: id,
+            busy_until: 1,
+            pinned: id == 1,
+        });
+        let budget = Budget {
+            bytes: LOCAL_HEADROOM + 4 * allocation,
+            usage: 4 * allocation,
+        };
+        assert_eq!(
+            admit_with_budget(budget, u64::MAX, allocation, 0, &residents),
+            Admission::Staged
+        );
+        assert_eq!(
+            admit_with_budget(budget, u64::MAX, allocation, 1, &residents),
+            Admission::Local { evict: vec![0] }
+        );
+        let smaller = Budget {
+            bytes: budget.bytes - 1,
+            ..budget
+        };
+        assert_eq!(
+            admit_with_budget(smaller, u64::MAX, allocation, 1, &residents),
+            Admission::Staged
         );
     }
 

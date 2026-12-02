@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#include "compute.hpp"
+#include "budget.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
 
-static void run(const Hardware& hardware, unsigned victim, const std::array<Bytes, 3>& input) {
+static void run(const Hardware& hardware, unsigned pinned, const std::array<Bytes, 3>& input) {
     const auto& device = hardware.device;
     ComPtr<IDXGIAdapter3> adapter;
     check(hardware.dxgi.As(&adapter), "Query IDXGIAdapter3");
-    DXGI_QUERY_VIDEO_MEMORY_INFO budget{};
-    check(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &budget), "Query local budget");
-    if (budget.CurrentUsage >= budget.Budget ||
-        budget.Budget - budget.CurrentUsage < 16 * 1024 * 1024 + 2 * 65536)
+    if (!local_has_space(query(adapter.Get()), 2 * AllocationBytes))
         throw std::runtime_error("Insufficient local headroom for the adaptive test");
 
     const auto local_buffer = [&] {
@@ -82,37 +79,59 @@ static void run(const Hardware& hardware, unsigned victim, const std::array<Byte
     record(0, 0, true);
     record(1, 1, true);
     finish(0);
-    ID3D12Pageable* evicted[]{local[victim].Get()};
-    check(device->Evict(1, evicted), "Evict selected completed buffer");
-    local[2] = local_buffer();
+    std::printf("VUMA-ADAPTIVE/2\n%u 1\n", unsigned(hardware.debug_layer));
+    print_budget(query(adapter.Get()));
+    if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report the admission budget");
+    const int choice = std::fgetc(stdin);
+    const bool staged = choice == 'S';
+    const bool evict = choice == int('0' + (1 - pinned));
+    if ((!staged && !evict && choice != 'A') || std::fgetc(stdin) != EOF || std::ferror(stdin))
+        throw std::runtime_error("Invalid admission decision");
+    const auto victim = 1 - pinned;
+
     reopen();
-    record(2, 0, true);
-    record(1 - victim, 1, false);
+    if (staged) {
+        list->CopyBufferRegion(readback.Get(), 0, upload.Get(), 2 * Payload, Payload);
+    } else {
+        if (evict) {
+            ID3D12Pageable* evicted[]{local[victim].Get()};
+            check(device->Evict(1, evicted), "Evict selected completed buffer");
+        }
+        if (!local_has_space(query(adapter.Get()), AllocationBytes))
+            throw std::runtime_error("Insufficient budget for newcomer");
+        local[2] = local_buffer();
+        record(2, 0, true);
+    }
+    record(pinned, 1, false);
     finish(1);
 
-    ID3D12Pageable* newest[]{local[2].Get()};
-    check(device->Evict(1, newest), "Evict completed newcomer");
-    check(device->MakeResident(1, evicted), "Restore selected buffer");
+    if (evict) {
+        ID3D12Pageable* newest[]{local[2].Get()};
+        ID3D12Pageable* evicted[]{local[victim].Get()};
+        check(device->Evict(1, newest), "Evict completed newcomer");
+        if (!local_has_space(query(adapter.Get()), AllocationBytes))
+            throw std::runtime_error("Insufficient budget for restoration");
+        check(device->MakeResident(1, evicted), "Restore selected buffer");
+    }
     reopen();
     record(0, 0, false);
     record(1, 1, false);
     finish(2);
 
     if (hardware.debug_layer) validate_debug_messages(device.Get());
-    std::printf("VUMA-ADAPTIVE/1\n%u %u 2 1 3\n", victim, unsigned(hardware.debug_layer));
+    std::printf("VUMA-ADAPTIVE-RESULT/2 %c 3\n", choice);
     if (std::fwrite(output.data(), sizeof(Bytes), output.size(), stdout) != output.size() || std::fflush(stdout) != 0)
         throw std::runtime_error("Cannot write adaptive results");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 2) throw std::runtime_error("Expected selected victim index");
+        if (argc != 2) throw std::runtime_error("Expected pinned buffer index");
         const std::wstring_view argument = argv[1];
-        if (argument != L"0" && argument != L"1") throw std::runtime_error("Invalid victim index");
+        if (argument != L"0" && argument != L"1") throw std::runtime_error("Invalid pinned buffer index");
         std::array<Bytes, 3> input{};
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
-            std::fread(input.data(), sizeof(Bytes), input.size(), stdin) != input.size() ||
-            std::fgetc(stdin) != EOF || std::ferror(stdin))
+            std::fread(input.data(), sizeof(Bytes), input.size(), stdin) != input.size() || std::ferror(stdin))
             throw std::runtime_error("Invalid adaptive input");
         run(select_hardware(), argument == L"0" ? 0u : 1u, input);
         return 0;

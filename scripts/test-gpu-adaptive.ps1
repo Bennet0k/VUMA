@@ -18,4 +18,13 @@ try {
         }
         $report
     }
+    foreach ($case in @(@{ Cap = 0; Placement = 'Staged' }, @{ Cap = 196608; Placement = 'Resident' })) {
+        $report = cargo run --quiet --locked -p vuma-cli -- gpu-adaptive $worker 0 $case.Cap
+        $expected = 'pinned=0 placement={0} \| fences=3 \| bytes_verified=24576' -f $case.Placement
+        if ($LASTEXITCODE -ne 0 -or !($report -match $expected) -or
+            ($RequireDebugLayer -and !($report -match 'debug_layer=enabled'))) {
+            throw 'Adaptive cap control failed verification.'
+        }
+        $report
+    }
 } finally { Pop-Location }
