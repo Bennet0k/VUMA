@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reclaim alignment padding and the released tail of guest virtual address space.
+
 - Added DXGI adapter inventory and explicit physical adapter selection for the hardware suite.
 
 - Added a measured comparison of incremental GPU submission and release behind a common start fence.

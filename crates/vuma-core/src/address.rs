@@ -43,7 +43,7 @@ pub struct Translation {
 
 struct Reservation {
     allocation: Allocation,
-    end: u64,
+    reserved: Range<u64>,
     mappings: BTreeMap<u64, (PhysicalPageId, Access)>,
 }
 
@@ -69,11 +69,12 @@ impl AddressSpace {
             let end = base.checked_add(span)?;
             (end <= limit).then_some((start, limit, base, end))
         });
-        let (base, end) = if let Some((_, _, base, end)) = reused {
-            (base, end)
+        let (start, base, end) = if let Some((_, _, base, end)) = reused {
+            (base, base, end)
         } else {
-            let base = align_up(self.next_address.max(PAGE), alignment)?;
-            (base, base.checked_add(span).ok_or(Error::Overflow)?)
+            let start = self.next_address.max(PAGE);
+            let base = align_up(start, alignment)?;
+            (start, base, base.checked_add(span).ok_or(Error::Overflow)?)
         };
         let allocation = Allocation {
             id: AllocationId(crate::next_id()?),
@@ -96,7 +97,7 @@ impl AddressSpace {
             allocation.id,
             Reservation {
                 allocation,
-                end,
+                reserved: start..end,
                 mappings: BTreeMap::new(),
             },
         );
@@ -162,7 +163,7 @@ impl AddressSpace {
             .reservations
             .remove(&allocation.id)
             .expect("validated allocation");
-        self.reclaim(allocation.base.0, reservation.end);
+        self.reclaim(reservation.reserved.start, reservation.reserved.end);
         Ok(reservation.mappings.into_values().map(|(page, _)| page))
     }
 
@@ -181,7 +182,11 @@ impl AddressSpace {
                 end = limit;
             }
         }
-        self.free.insert(start, end);
+        if end == self.next_address {
+            self.next_address = start;
+        } else {
+            self.free.insert(start, end);
+        }
     }
 
     pub fn translate(&self, allocation: Allocation, offset: u64) -> Result<Translation, Error> {
@@ -269,5 +274,53 @@ mod tests {
         assert_ne!(merged, original);
         assert_eq!(space.translate(original, 0), Err(Error::UnknownAllocation));
         assert_eq!(space.translate(merged, 0), Err(Error::Unmapped));
+    }
+
+    #[test]
+    fn dropping_the_tail_reclaims_alignment_padding_for_a_larger_reservation() {
+        let mut space = AddressSpace::default();
+        let first = space.reserve(PAGE, PAGE).unwrap();
+        let aligned = space.reserve(PAGE, 8 * PAGE).unwrap();
+        assert_eq!(aligned.base().0, 8 * PAGE);
+        assert_eq!(space.release(aligned).unwrap().count(), 0);
+        let larger = space.reserve(16 * PAGE, PAGE).unwrap();
+        assert_eq!(larger.base().0, first.base().0 + PAGE);
+        assert_eq!(space.translate(aligned, 0), Err(Error::UnknownAllocation));
+    }
+
+    #[test]
+    fn fixed_seed_reservation_churn_has_no_live_overlaps() {
+        let mut space = AddressSpace::default();
+        let mut live: Vec<(Allocation, Range<u64>)> = Vec::new();
+        let mut state = 0x5caab173_u64;
+        for _ in 0..4096 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            if !live.is_empty() && (live.len() == 64 || state & 3 == 0) {
+                let (allocation, _) = live.swap_remove((state as usize) % live.len());
+                assert_eq!(space.release(allocation).unwrap().count(), 0);
+                assert_eq!(
+                    space.translate(allocation, 0),
+                    Err(Error::UnknownAllocation)
+                );
+            } else {
+                let size = 1 + (state >> 8) % (8 * PAGE);
+                let alignment = PAGE << ((state >> 4) & 3);
+                let allocation = space.reserve(size, alignment).unwrap();
+                let base = allocation.base().0;
+                let end = base + align_up(size, PAGE).unwrap();
+                assert!(base.is_multiple_of(alignment));
+                assert!(live
+                    .iter()
+                    .all(|(_, occupied)| occupied.end <= base || end <= occupied.start));
+                live.push((allocation, base..end));
+            }
+        }
+        for (allocation, _) in live {
+            assert_eq!(space.release(allocation).unwrap().count(), 0);
+        }
+        assert!(space.free.is_empty());
+        assert_eq!(space.next_address, PAGE);
     }
 }
