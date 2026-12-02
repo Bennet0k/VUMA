@@ -31,10 +31,39 @@ static UINT64 fence_value(std::wstring_view value) {
     return result;
 }
 
+static void record_read(ID3D12GraphicsCommandList* list, ID3D12Resource* source, ID3D12Resource* destination) {
+    transition(list, source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(destination, 0, source, 0, Payload);
+    transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+}
+
+static Bytes read_bytes(ID3D12Resource* destination) {
+    const D3D12_RANGE span{0, Payload}, empty{0, 0};
+    void* mapped = nullptr;
+    check(destination->Map(0, &span, &mapped), "Map shared readback");
+    Bytes bytes{};
+    std::memcpy(bytes.data(), mapped, bytes.size());
+    destination->Unmap(0, &empty);
+    return bytes;
+}
+
+static void no_data(const char* protocol, const char* status) {
+    if (std::printf("%s\n%s\n", protocol, status) < 0 || std::fflush(stdout) != 0)
+        throw std::runtime_error("Report shared transfer status");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 4) throw std::runtime_error("Expected resource name, fence name and ready value");
+        if (argc != 4 && argc != 5) throw std::runtime_error("Expected resource, owner fence, value and optional return fence");
+        const bool write = argc == 5;
+        const char* protocol = write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1";
         const auto ready = fence_value(argv[3]);
+        Bytes expected{}, replacement{};
+        if (write && (_setmode(_fileno(stdin), _O_BINARY) < 0 ||
+            std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() ||
+            std::fread(replacement.data(), 1, replacement.size(), stdin) != replacement.size() ||
+            std::fgetc(stdin) != EOF || std::ferror(stdin)))
+            throw std::runtime_error("Invalid shared update payload");
         if (_setmode(_fileno(stdout), _O_BINARY) < 0) throw std::runtime_error("Set stdout binary");
         const auto hardware = select_hardware();
         const auto& device = hardware.device;
@@ -43,14 +72,21 @@ int wmain(int argc, wchar_t** argv) {
         const auto started = GetTickCount64();
         while (completed < ready) {
             if (GetTickCount64() - started >= 250) {
-                if (std::printf("VUMA-SHARED-READ/1\nnot-ready\n") < 0 || std::fflush(stdout) != 0)
-                    throw std::runtime_error("Report owner timeout");
+                no_data(protocol, "not-ready");
                 return 0;
             }
             Sleep(1);
             completed = fence->GetCompletedValue();
         }
         if (completed < ready || completed == UINT64_MAX) throw std::runtime_error("Invalid owner fence completion");
+        ComPtr<ID3D12Fence> returned;
+        if (write) {
+            if (completed != ready || std::wstring_view(argv[2]) == argv[4])
+                throw std::runtime_error("Invalid shared write handoff");
+            returned = open_shared<ID3D12Fence>(device.Get(), argv[4]);
+            if (returned->GetCompletedValue() >= ready)
+                throw std::runtime_error("Return fence already reached this handoff");
+        }
         const auto source = open_shared<ID3D12Resource>(device.Get(), argv[1]);
         const auto desc = source->GetDesc();
         if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width != Payload)
@@ -59,20 +95,38 @@ int wmain(int argc, wchar_t** argv) {
         const auto destination = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK,
                                         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
         DirectBatch batch(device.Get());
-        auto* list = batch.commands();
-        transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        list->CopyBufferRegion(destination.Get(), 0, source.Get(), 0, Payload);
-        transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        record_read(batch.commands(), source.Get(), destination.Get());
         batch.finish();
-        const D3D12_RANGE span{0, Payload}, empty{0, 0};
-        void* mapped = nullptr;
-        check(destination->Map(0, &span, &mapped), "Map shared readback");
-        Bytes bytes{};
-        std::memcpy(bytes.data(), mapped, bytes.size());
-        destination->Unmap(0, &empty);
+        auto bytes = read_bytes(destination.Get());
         if (hardware.debug_layer) validate_debug_messages(device.Get());
-        if (std::printf("VUMA-SHARED-READ/1\n%u %llu %llu\n", unsigned(hardware.debug_layer),
+        if (write && bytes != expected) {
+            no_data(protocol, "mismatch");
+            return 0;
+        }
+        if (write) {
+            const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                       D3D12_RESOURCE_FLAG_NONE);
+            const D3D12_RANGE span{0, Payload}, empty{0, 0};
+            void* ptr = nullptr;
+            check(upload->Map(0, &empty, &ptr), "Map shared replacement");
+            std::memcpy(ptr, replacement.data(), replacement.size());
+            upload->Unmap(0, &span);
+
+            batch.reopen();
+            auto* list = batch.commands();
+            transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(source.Get(), 0, upload.Get(), 0, Payload);
+            transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+            record_read(list, source.Get(), destination.Get());
+            batch.finish();
+            bytes = read_bytes(destination.Get());
+            if (bytes != replacement) throw std::runtime_error("Shared update failed readback verification");
+            if (hardware.debug_layer) validate_debug_messages(device.Get());
+            check(returned->Signal(ready), "Publish verified return fence");
+        }
+        if (std::printf("%s\n%u %llu %llu", protocol, unsigned(hardware.debug_layer),
                         completed, batch.last_fence()) < 0 ||
+            (write && std::printf(" %llu", ready) < 0) || std::putchar('\n') == EOF ||
             std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size() || std::fflush(stdout) != 0)
             throw std::runtime_error("Report shared readback");
         return 0;

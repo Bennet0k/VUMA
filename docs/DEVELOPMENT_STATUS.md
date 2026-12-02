@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- An independent D3D12 owner verified a guarded 4 KiB writeback on GTX 1660. The return fence confirmed when the owner could reuse the allocation. A stale input left the original bytes intact and a repeated write to a completed handoff was rejected.
+
 - A separate D3D12 owner process shared one 4 KiB buffer and its producer fence. On GTX 1660, VUMA verified two payloads, 8,192 bytes total, and rejected an unsignaled producer target before copying. The owner read the same allocation after each handoff and confirmed its contents on return.
 
 - A native client loaded the optional ABI 1 residency export, verified four ordered requests including a staged transfer and a restoration, and checked that a missing worker or invalid late request preserved every receipt. The extracted Windows package includes the residency worker.

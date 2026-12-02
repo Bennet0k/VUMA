@@ -22,14 +22,17 @@ int main() {
         check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc,
                                               D3D12_RESOURCE_STATE_COMMON, nullptr,
                                               IID_PPV_ARGS(&source)), "Create caller buffer");
-        ComPtr<ID3D12Fence> fence;
+        ComPtr<ID3D12Fence> fence, returned;
         check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)), "Create owner fence");
+        check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&returned)), "Create return fence");
         const auto suffix = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
         const auto resource_name = L"Local\\VUMA-shared-buffer-" + suffix;
         const auto fence_name = L"Local\\VUMA-shared-fence-" + suffix;
+        const auto return_name = L"Local\\VUMA-shared-return-" + suffix;
         struct Names {
-            HANDLE resource{}, fence{};
+            HANDLE resource{}, fence{}, returned{};
             ~Names() {
+                if (returned) CloseHandle(returned);
                 if (fence) CloseHandle(fence);
                 if (resource) CloseHandle(resource);
             }
@@ -38,6 +41,8 @@ int main() {
                                          &named.resource), "Share caller buffer");
         check(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, fence_name.c_str(),
                                          &named.fence), "Share owner fence");
+        check(device->CreateSharedHandle(returned.Get(), nullptr, GENERIC_ALL, return_name.c_str(),
+                                         &named.returned), "Share return fence");
         const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                    D3D12_RESOURCE_FLAG_NONE);
         const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
@@ -57,9 +62,13 @@ int main() {
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             batch.finish();
             check(fence->Signal(round), "Publish owner fence");
-            if (std::printf("%ls %ls %u\n", resource_name.c_str(), fence_name.c_str(), round) < 0 ||
-                std::fflush(stdout) != 0) throw std::runtime_error("Report owner names");
-            if (std::fgetc(stdin) != 'V') throw std::runtime_error("Missing readback acknowledgement");
+            if (std::printf("%ls %ls %ls %u\n", resource_name.c_str(), fence_name.c_str(), return_name.c_str(),
+                            round) < 0 || std::fflush(stdout) != 0) throw std::runtime_error("Report owner names");
+            const int ack = std::fgetc(stdin);
+            if (ack != 'V' && ack != 'W') throw std::runtime_error("Missing transfer acknowledgement");
+            if (returned->GetCompletedValue() != (ack == 'W' ? round : 0))
+                throw std::runtime_error("Owner did not observe the expected return fence");
+            const auto result = ack == 'W' ? pattern(29) : expected;
             batch.reopen();
             list = batch.commands();
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -67,9 +76,9 @@ int main() {
             transition(list, source.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
             batch.finish();
             check(readback->Map(0, &span, &ptr), "Map owner readback");
-            const bool unchanged = std::memcmp(ptr, expected.data(), expected.size()) == 0;
+            const bool unchanged = std::memcmp(ptr, result.data(), result.size()) == 0;
             readback->Unmap(0, &empty);
-            if (!unchanged) throw std::runtime_error("Caller data was changed");
+            if (!unchanged) throw std::runtime_error("Unexpected data after caller ownership returned");
             if (hardware.debug_layer) validate_debug_messages(device.Get());
         }
         if (std::printf("owner-verified %u\n", unsigned(hardware.debug_layer)) < 0 ||

@@ -24,8 +24,17 @@ pub fn verify_shared_buffer(
     ready: u64,
     expected: &[u8; PAYLOAD_BYTES],
 ) -> io::Result<SharedRead> {
-    let valid_name =
-        |name: &str| !name.is_empty() && name.encode_utf16().count() <= 240 && !name.contains('\0');
+    validate_handoff(resource, fence, ready)?;
+    let ready_arg = ready.to_string();
+    let reply = run_worker(worker, [resource, fence, &ready_arg], &[])?;
+    verify_reply(&reply, ready, expected)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.encode_utf16().count() <= 240 && !name.contains('\0')
+}
+
+fn validate_handoff(resource: &str, fence: &str, ready: u64) -> io::Result<()> {
     if !valid_name(resource)
         || !valid_name(fence)
         || resource == fence
@@ -37,18 +46,79 @@ pub fn verify_shared_buffer(
             "invalid shared names or fence value",
         ));
     }
-    let ready_arg = ready.to_string();
-    let reply = run_worker(worker, [resource, fence, &ready_arg], &[])?;
-    verify_reply(&reply, ready, expected)
+    Ok(())
 }
 
-fn verify_reply(
-    reply: &[u8],
+pub struct SharedWrite {
+    pub debug_layer: bool,
+    pub return_fence: u64,
+    pub bytes_verified: usize,
+}
+
+/// Replace a caller-owned buffer only when it matches the expected old bytes.
+/// The buffer remains in COMMON state when the separate return fence advances.
+/// The caller keeps all handles alive and grants exclusive access as for
+/// [verify_shared_buffer]. Only the reader/writer may signal the return fence.
+/// An unconfirmed write must not be retried without inspecting the return fence.
+pub fn replace_shared_buffer(
+    worker: &Path,
+    resource: &str,
+    owner_fence: &str,
+    return_fence: &str,
     ready: u64,
     expected: &[u8; PAYLOAD_BYTES],
-) -> io::Result<SharedRead> {
+    replacement: &[u8; PAYLOAD_BYTES],
+) -> io::Result<SharedWrite> {
+    validate_handoff(resource, owner_fence, ready)?;
+    if !valid_name(return_fence) || return_fence == resource || return_fence == owner_fence {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid shared return fence name",
+        ));
+    }
+    let payload = [expected.as_slice(), replacement.as_slice()].concat();
+    let ready_arg = ready.to_string();
+    let reply = run_worker(
+        worker,
+        [resource, owner_fence, &ready_arg, return_fence],
+        &payload,
+    )?;
+    verify_write_reply(&reply, ready, replacement)
+}
+
+fn verify_write_reply(
+    reply: &[u8],
+    ready: u64,
+    replacement: &[u8; PAYLOAD_BYTES],
+) -> io::Result<SharedWrite> {
+    let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-WRITE/1")?;
+    if header == "mismatch" && bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "shared buffer does not match expected old data",
+        ));
+    }
+    let fields: Vec<_> = header.split_ascii_whitespace().collect();
+    let [debug, owner, "2", returned] = fields.as_slice() else {
+        return Err(invalid_reply());
+    };
+    let debug_layer = debug_value(debug)?;
+    if owner.parse::<u64>().ok() != Some(ready)
+        || returned.parse::<u64>().ok() != Some(ready)
+        || bytes != replacement
+    {
+        return Err(invalid_reply());
+    }
+    Ok(SharedWrite {
+        debug_layer,
+        return_fence: ready,
+        bytes_verified: bytes.len(),
+    })
+}
+
+fn shared_reply<'a>(reply: &'a [u8], protocol: &[u8]) -> io::Result<(&'a str, &'a [u8])> {
     let mut fields = reply.splitn(3, |&byte| byte == b'\n');
-    if fields.next() != Some(b"VUMA-SHARED-READ/1".as_slice()) {
+    if fields.next() != Some(protocol) {
         return Err(invalid_reply());
     }
     let header = fields.next().ok_or_else(invalid_reply)?;
@@ -59,16 +129,31 @@ fn verify_reply(
             "shared owner fence did not complete",
         ));
     }
-    let header = std::str::from_utf8(header).map_err(|_| invalid_reply())?;
+    Ok((
+        std::str::from_utf8(header).map_err(|_| invalid_reply())?,
+        bytes,
+    ))
+}
+
+fn debug_value(value: &str) -> io::Result<bool> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(invalid_reply()),
+    }
+}
+
+fn verify_reply(
+    reply: &[u8],
+    ready: u64,
+    expected: &[u8; PAYLOAD_BYTES],
+) -> io::Result<SharedRead> {
+    let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-READ/1")?;
     let fields: Vec<_> = header.split_ascii_whitespace().collect();
     let [debug, owner, "1"] = fields.as_slice() else {
         return Err(invalid_reply());
     };
-    let debug_layer = match *debug {
-        "0" => false,
-        "1" => true,
-        _ => return Err(invalid_reply()),
-    };
+    let debug_layer = debug_value(debug)?;
     let owner_fence = owner.parse::<u64>().map_err(|_| invalid_reply())?;
     if owner_fence < ready || owner_fence == u64::MAX || bytes != expected {
         return Err(invalid_reply());
@@ -101,7 +186,7 @@ mod tests {
                 line.clear();
                 reader.read_line(&mut line)?;
                 let fields: Vec<_> = line.split_ascii_whitespace().collect();
-                let [resource, fence, ready] = fields.as_slice() else { return Err(invalid_reply()); };
+                let [resource, fence, returned, ready] = fields.as_slice() else { return Err(invalid_reply()); };
                 let ready = ready.parse::<u64>().map_err(|_| invalid_reply())?;
                 assert_eq!(ready, index as u64 + 1);
                 let bytes = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
@@ -112,7 +197,23 @@ mod tests {
                 let report = verify_shared_buffer(Path::new(&worker), resource, fence, ready, &bytes)?;
                 assert_eq!((report.owner_fence, report.read_fence, report.bytes_verified), (ready, 1, PAYLOAD_BYTES));
                 assert!(!require_debug || report.debug_layer);
-                commands.write_all(b"V")?;
+                let acknowledgement = if index == 0 {
+                    b"V"
+                } else {
+                    let replacement = std::array::from_fn(|i| ((i * 29 + 19) % 251) as u8);
+                    let wrong = [0; PAYLOAD_BYTES];
+                    let refused = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &wrong, &replacement);
+                    assert!(matches!(refused, Err(e) if e.kind() == io::ErrorKind::InvalidData));
+                    let after_refusal = verify_shared_buffer(Path::new(&worker), resource, fence, ready, &bytes)?;
+                    assert_eq!(after_refusal.bytes_verified, PAYLOAD_BYTES);
+                    let report = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &bytes, &replacement)?;
+                    assert_eq!((report.return_fence, report.bytes_verified), (ready, PAYLOAD_BYTES));
+                    assert!(!require_debug || report.debug_layer);
+                    let repeated = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &replacement, &wrong);
+                    assert!(repeated.is_err());
+                    b"W"
+                };
+                commands.write_all(acknowledgement)?;
                 commands.flush()?;
             }
             line.clear();
@@ -123,9 +224,25 @@ mod tests {
                 _ => return Err(invalid_reply()),
             }
             assert!(reader.fill_buf()?.is_empty());
-            println!("shared D3D12 | owner_rounds=2 | bytes_verified=8192 | owner_timeout=verified | owner_reuse=verified");
+            println!("shared D3D12 | owner_rounds=2 | bytes_verified=8192 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected");
             Ok(())
         }).unwrap();
+    }
+
+    #[test]
+    fn write_reply_requires_readback_and_return_fence() {
+        let expected = [17; PAYLOAD_BYTES];
+        let mut reply = b"VUMA-SHARED-WRITE/1\n1 2 2 1\n".to_vec();
+        reply.extend_from_slice(&expected);
+        assert!(verify_write_reply(&reply, 2, &expected).is_err());
+        let mut reply = b"VUMA-SHARED-WRITE/1\n1 2 2 2\n".to_vec();
+        reply.extend_from_slice(&expected);
+        let receipt = verify_write_reply(&reply, 2, &expected).unwrap();
+        assert_eq!(receipt.return_fence, 2);
+        *reply.last_mut().unwrap() ^= 1;
+        assert!(verify_write_reply(&reply, 2, &expected).is_err());
+        let conflict = verify_write_reply(b"VUMA-SHARED-WRITE/1\nmismatch\n", 2, &expected);
+        assert!(matches!(conflict, Err(e) if e.kind() == io::ErrorKind::InvalidData));
     }
 
     #[test]

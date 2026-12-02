@@ -1,14 +1,19 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer)
+param([switch]$RequireDebugLayer, [string]$WorkerPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 $out = Join-Path $root 'target/gpu-shared'
 $owner = Join-Path $out 'owner.exe'
-$worker = Join-Path $out 'worker.exe'
+
 Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_owner.cpp') -Output $owner
-Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $worker
+if ($WorkerPath) {
+    $worker = (Resolve-Path -LiteralPath $WorkerPath).Path
+} else {
+    $worker = Join-Path $out 'worker.exe'
+    Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $worker
+}
 
 $previousOwner = $env:VUMA_SHARED_OWNER
 $previousWorker = $env:VUMA_SHARED_WORKER

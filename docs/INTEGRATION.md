@@ -38,6 +38,8 @@ Native clients can resolve the optional ABI 1 export `vuma_adapter_residency_pai
 
 Use `vuma_d3d12::shared::verify_shared_buffer` with the native shared-read worker and a named resource and fence on the same adapter. The caller creates and owns both objects. Hand off a 4 KiB buffer in COMMON state and advance the owner fence after the writes complete. Keep the handles alive and suspend other use until the verified readback returns. The reader waits up to 250 ms for the owner fence before submitting any copy. A successful read returns the resource to COMMON and checks its contents against the expected bytes. Treat any failure after reader submission as unconfirmed completion.
 
+Use `vuma_d3d12::shared::replace_shared_buffer` to write the same shared resource. Supply the expected old contents, replacement bytes, and a distinct return fence. Its value must be below the owner handoff value. The worker rejects stale contents without writing or signaling. It signals the return fence to the handoff value after checking the new contents and restoring COMMON state. The owner checks that signal before reusing the buffer.
+
 Reproduce with `scripts/test-gpu-shared.ps1 -RequireDebugLayer`. The external owner runs in a separate process and reuses the same allocation for a second payload after the first readback. [D3D12 shared handles](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createsharedhandle)
 
 ## Native queue handles

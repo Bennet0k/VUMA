@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added guarded writes to a caller-owned D3D12 buffer with a separate return fence. The Windows archive includes the shared-buffer worker.
+
 - Verified read-only handoffs of a caller-owned D3D12 buffer across processes, including bounded producer-fence waiting and reuse by the owner.
 
 - Exposed paired residency as an optional C ABI 1 entry point and included its D3D12 worker in the Windows package.
