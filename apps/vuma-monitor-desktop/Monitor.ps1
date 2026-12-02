@@ -5,10 +5,13 @@ param(
     [switch]$SmokeTest,
     [string]$Screenshot,
     [string]$QueueReport,
+    [string]$ResidencyReport,
     [switch]$Follow
 )
 
 $ErrorActionPreference = 'Stop'
+if ($QueueReport -and $ResidencyReport) { throw 'Choose a queue capture or a residency capture.' }
+$hardwareReport = $QueueReport -or $ResidencyReport
 if ($Follow -and !$QueueReport) { throw 'Following requires a hardware queue capture path.' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Windows.Forms.DataVisualization
 [Windows.Forms.Application]::EnableVisualStyles()
@@ -37,7 +40,7 @@ $layout.Dock = 'Fill'
 $layout.Padding = [Windows.Forms.Padding]::new(24)
 $layout.ColumnCount = 1
 $layout.RowCount = 5
-$tableHeight = if ($QueueReport) { 180 } else { 142 }
+$tableHeight = if ($hardwareReport) { 180 } else { 142 }
 $toolbarHeight = if ($Follow) { 80 } else { 46 }
 foreach ($height in 90, $toolbarHeight, 0, $tableHeight, 30) {
     $style = if ($height) { [Windows.Forms.RowStyle]::new('Absolute', $height) } else { [Windows.Forms.RowStyle]::new('Percent', 100) }
@@ -61,6 +64,8 @@ $title.Location = [Drawing.Point]::new(0, 0)
 $header.Controls.Add($title)
 $subtitleText = if ($Follow) { 'Hardware capture feed  /  D3D12 copy and compute queues' } elseif ($QueueReport) {
     'Hardware replay  /  D3D12 copy and compute queues'
+} elseif ($ResidencyReport) {
+    'Hardware replay  /  DXGI memory budget'
 } else { 'CPU-only simulation  /  Synthetic buffer coherency' }
 $subtitle = New-MonitorLabel $subtitleText $secondary 11 Regular
 $subtitle.Location = [Drawing.Point]::new(3, 54)
@@ -70,7 +75,7 @@ $toolbar = New-Object Windows.Forms.Panel
 $toolbar.Dock = 'Fill'
 $layout.Controls.Add($toolbar, 0, 1)
 $refresh = New-Object Windows.Forms.Button
-$refresh.Text = if ($QueueReport) { 'Reload capture' } else { 'Run workload' }
+$refresh.Text = if ($hardwareReport) { 'Reload capture' } else { 'Run workload' }
 $refresh.Size = [Drawing.Size]::new(140, 32)
 $refresh.FlatStyle = 'Flat'
 $refresh.FlatAppearance.BorderColor = $coherencyColor
@@ -99,10 +104,10 @@ if ($Follow) {
 $chart = New-Object Windows.Forms.DataVisualization.Charting.Chart
 $chart.Dock = 'Fill'
 $chart.BackColor = $surface
-$chart.AccessibleName = if ($QueueReport) { 'Captured GPU stage durations, in microseconds' } else { 'Simulated transfers by backend, in bytes' }
+$chart.AccessibleName = if ($QueueReport) { 'Captured GPU stage durations, in microseconds' } elseif ($ResidencyReport) { 'DXGI memory usage, in mebibytes' } else { 'Simulated transfers by backend, in bytes' }
 $area = [Windows.Forms.DataVisualization.Charting.ChartArea]::new('Transfers')
 $area.BackColor = $surface
-$area.AxisY.Title = if ($QueueReport) { 'GPU duration (us)' } else { 'Bytes per workload' }
+$area.AxisY.Title = if ($QueueReport) { 'GPU duration (us)' } elseif ($ResidencyReport) { 'Reported usage (MiB)' } else { 'Bytes per workload' }
 $area.AxisY.TitleForeColor = $secondary
 $area.AxisY.Minimum = 0
 $area.AxisY.MajorGrid.LineColor = [Drawing.ColorTranslator]::FromHtml('#334155')
@@ -118,14 +123,14 @@ $legend.BackColor = $surface
 $legend.ForeColor = $primary
 $legend.Docking = 'Top'
 $chart.Legends.Add($legend)
-$seriesNames = if ($QueueReport) { @('Upload', 'Compute', 'Readback') } else { @('Upload', 'Readback') }
+$seriesNames = if ($QueueReport) { @('Upload', 'Compute', 'Readback') } elseif ($ResidencyReport) { @('Local', 'Non-local') } else { @('Upload', 'Readback') }
 foreach ($name in $seriesNames) {
     $series = [Windows.Forms.DataVisualization.Charting.Series]::new($name)
     $series.ChartType = 'Column'
-    $series.Color = switch ($name) { 'Upload' { $uploadColor } 'Compute' { $coherencyColor } default { $readbackColor } }
+    $series.Color = switch ($name) { 'Upload' { $uploadColor } 'Local' { $uploadColor } 'Compute' { $coherencyColor } default { $readbackColor } }
     $series.IsValueShownAsLabel = $true
     $series.LabelForeColor = $primary
-    if ($QueueReport) { $series.LabelFormat = '0.00' }
+    if ($hardwareReport) { $series.LabelFormat = '0.00' }
     $chart.Series.Add($series)
 }
 $layout.Controls.Add($chart, 0, 2)
@@ -137,28 +142,37 @@ $table.View = 'Details'
 $table.FullRowSelect = $true
 $table.BackColor = $surface
 $table.ForeColor = $primary
-$table.AccessibleName = if ($QueueReport) { 'Hardware queue stage timing' } else { 'Transfer counters by backend' }
-$columns = if ($QueueReport) { @('Job', 'Stage', 'Begin (ns)', 'End (ns)', 'Duration (us)') } else {
+$table.AccessibleName = if ($QueueReport) { 'Hardware queue stage timing' } elseif ($ResidencyReport) { 'DXGI budget snapshots and placement' } else { 'Transfer counters by backend' }
+$columns = if ($QueueReport) { @('Job', 'Stage', 'Begin (ns)', 'End (ns)', 'Duration (us)') } elseif ($ResidencyReport) {
+    @('Step', 'Placement', 'Local budget', 'Local usage', 'Non-local budget', 'Non-local usage')
+} else {
     @('Backend', 'Uploads', 'Readbacks', 'Upload bytes', 'Readback bytes', 'Backing bytes')
 }
-foreach ($column in $columns) {
-    [void]$table.Columns.Add($column, 110)
+$residencyWidths = @(54, 100, 112, 112, 132, 132)
+for ($index = 0; $index -lt $columns.Count; $index++) {
+    $width = if ($ResidencyReport) { $residencyWidths[$index] } else { 110 }
+    [void]$table.Columns.Add($columns[$index], $width)
 }
 $layout.Controls.Add($table, 0, 3)
 $footer = New-MonitorLabel '' $secondary 9 Regular
 $footer.Anchor = 'Left'
 $layout.Controls.Add($footer, 0, 4)
 
-function Read-QueueCapture {
-    $file = Get-Item -LiteralPath $QueueReport
-    if ($file.PSIsContainer -or $file.Length -gt 65536) { throw 'Expected a VUMA queue capture up to 64 KiB.' }
+function Read-CaptureText($path) {
+    $file = Get-Item -LiteralPath $path
+    if ($file.PSIsContainer -or $file.Length -gt 65536) { throw 'Expected a VUMA capture up to 64 KiB.' }
     $stream = [IO.File]::Open($file.FullName, 'Open', 'Read', ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
         if ($stream.Length -gt 65536) { throw 'The VUMA capture grew beyond 64 KiB.' }
         $reader = [IO.StreamReader]::new($stream)
         try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        $report = $content | ConvertFrom-Json
+        return $content
     } finally { $stream.Dispose() }
+}
+
+function Read-QueueCapture {
+    $content = Read-CaptureText $QueueReport
+    $report = $content | ConvertFrom-Json
     if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queues' -or
         $report.correct -isnot [bool] -or !$report.correct -or
         $report.jobs -notin 1, 2 -or $report.compute_fence -ne $report.jobs -or
@@ -223,6 +237,43 @@ function Show-QueueCapture($capture) {
     $status.Text = '{0} hardware jobs match CPU Reference' -f $capture.Jobs
 }
 
+function Show-ResidencyCapture {
+    $report = (Read-CaptureText $ResidencyReport) | ConvertFrom-Json
+    if ($report.schema -ne 1 -or $report.mode -ne 'hardware-residency' -or
+        $report.correct -isnot [bool] -or !$report.correct -or $report.steps.Count -ne 5 -or
+        $report.restorations -notin 0,1,2 -or $report.evictions -notin 0,1,2 -or
+        $report.fence -ne (5 + $report.restorations) -or $report.bytes_verified -ne (4096 * $report.fence)) {
+        throw 'This capture is not a verified VUMA residency report.'
+    }
+    foreach ($step in $report.steps) {
+        if ($step.placement -notin 'resident', 'staged') { throw 'Invalid residency placement.' }
+        foreach ($field in 'local_budget', 'local_usage', 'non_local_budget', 'non_local_usage') {
+            $value = $step.$field
+            if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0) {
+                throw 'Invalid DXGI budget or usage value.'
+            }
+        }
+    }
+    Clear-MonitorRows
+    $number = 0
+    foreach ($step in $report.steps) {
+        $number++
+        [void]$chart.Series['Local'].Points.AddXY("Step $number", ([double]$step.local_usage / 1MB))
+        [void]$chart.Series['Non-local'].Points.AddXY("Step $number", ([double]$step.non_local_usage / 1MB))
+        $item = $table.Items.Add([string]$number)
+        [void]$item.SubItems.Add($step.placement)
+        foreach ($field in 'local_budget', 'local_usage', 'non_local_budget', 'non_local_usage') {
+            [void]$item.SubItems.Add(('{0:N0}' -f $step.$field))
+        }
+    }
+    $status.Text = '{0} evictions  /  {1} restorations' -f $report.evictions, $report.restorations
+    $footer.Text = 'Fence {0}  /  {1:N0} verified bytes  /  Table values in bytes' -f $report.fence, $report.bytes_verified
+    if ($SmokeTest -and ($table.Items.Count -ne 5 -or $chart.Series['Local'].Points.Count -ne 5 -or
+        $chart.Series['Non-local'].Points[0].YValues[0] -ne ([double]$report.steps[0].non_local_usage / 1MB))) {
+        throw 'Failed to render residency capture.'
+    }
+}
+
 function Clear-MonitorRows {
     $table.Items.Clear()
     foreach ($series in $chart.Series) { $series.Points.Clear() }
@@ -263,7 +314,7 @@ $script:lastCaptureWrite = $null
 
 function Update-Monitor {
     $refresh.Enabled = $false
-    $status.Text = if ($QueueReport) { 'Reading capture...' } else { 'Running workload...' }
+    $status.Text = if ($hardwareReport) { 'Reading capture...' } else { 'Running workload...' }
     $status.ForeColor = $coherencyColor
     $status.Refresh()
     try {
@@ -276,6 +327,10 @@ function Update-Monitor {
             $capture = Read-QueueCapture
             if ($Follow) { Add-QueueCapture $capture } else { Show-QueueCapture $capture }
             $script:lastCaptureWrite = $changedAt
+            return
+        }
+        if ($ResidencyReport) {
+            Show-ResidencyCapture
             return
         }
         Clear-MonitorRows

@@ -23,3 +23,13 @@ Run the producer and Monitor in separate PowerShell windows.
 ```
 
 The producer validates each hardware result before replacing the report. The Monitor follows the latest report through a desktop timer, keeps the last rendered result if a replacement is invalid, and displays the capture index. Select an earlier capture from the menu to inspect it while the feed continues. **Follow latest capture** returns to the newest result. The Monitor keeps up to 30 distinct reports seen in the current window. The producer exits after the requested capture count.
+
+
+## DXGI budget and residency replay
+
+```powershell
+.\scripts\test-gpu-residency.ps1 -RequireDebugLayer -ReportPath target/residency.json
+.\scripts\run-monitor.ps1 -ResidencyReport target/residency.json
+```
+
+The chart shows reported local and non-local memory usage in MiB. The table shows exact usage and budget in bytes alongside the placement for each step. The status shows eviction and restoration counts.

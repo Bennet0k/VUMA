@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- Monitor replayed a real DXGI capture, checked five table rows and both usage series, and displayed the audited fence and eviction results. Queue follow and simulation smoke tests passed after the change.
+
 - `scripts/test-gpu-texture.ps1 -RequireDebugLayer` passed on GTX 1660. The runtime round-tripped and patched a 37 × 19 RGBA8 texture, verified 5,624 readback bytes, and preserved guest row padding. The guest pitch was 160 bytes and D3D12 reported a copy pitch of 256 bytes.
 
 - The interactive queue session verified three independently supplied batches on GTX 1660. The host used each verified output in the next request. Copy fence 12, compute fence 6, and 24,576 bytes passed validation. A worker that exited before its second receipt was discarded, and the same Rust queue started a replacement.

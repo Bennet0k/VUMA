@@ -367,8 +367,41 @@ pub fn run_queue_session(
     Ok(())
 }
 
-pub fn run_residency_session(worker: &Path) -> Result<(), Box<dyn Error>> {
+pub fn run_residency_session(worker: &Path, json: bool) -> Result<(), Box<dyn Error>> {
     let report = vuma_d3d12::residency::exercise_session(worker)?;
+    if json {
+        use std::io::Write;
+        use vuma_d3d12::residency::Placement;
+        let mut out = io::stdout().lock();
+        write!(
+            out,
+            r#"{{"schema":1,"mode":"hardware-residency","correct":true,"debug_layer":{},"fence":{},"evictions":{},"restorations":{},"bytes_verified":{},"steps":["#,
+            report.debug_layer,
+            report.fence,
+            report.evictions,
+            report.restorations,
+            report.bytes_verified
+        )?;
+        for (index, (snapshot, placement)) in report.steps.iter().enumerate() {
+            if index != 0 {
+                write!(out, ",")?;
+            }
+            let placement = match placement {
+                Placement::Resident => "resident",
+                Placement::Staged => "staged",
+            };
+            write!(
+                out,
+                r#"{{"placement":"{placement}","local_budget":{},"local_usage":{},"non_local_budget":{},"non_local_usage":{}}}"#,
+                snapshot.local.bytes,
+                snapshot.local.usage,
+                snapshot.non_local.bytes,
+                snapshot.non_local.usage
+            )?;
+        }
+        writeln!(out, "]}}")?;
+        return Ok(());
+    }
     for (index, (snapshot, placement)) in report.steps.iter().enumerate() {
         println!("Step {} | placement={placement:?} | local_budget={} | local_usage={} | non_local_budget={} | non_local_usage={}",
             index + 1, snapshot.local.bytes, snapshot.local.usage, snapshot.non_local.bytes, snapshot.non_local.usage);

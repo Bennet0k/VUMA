@@ -95,7 +95,8 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Capture verified hardware queue timings as local JSON and replay them in the desktop Monitor.
 - [x] Follow successive verified local report replacements via a desktop timer.
 - [x] Browse previously received captures while the feed continues.
-- [ ] Add diagnostic views for more hardware workloads.
+- [x] Replay a verified five-step DXGI placement and residency session.
+- [ ] Add diagnostic views for sparse mappings and capture files from longer sessions.
 
 
 ## Phase 8 · Compatibility integration

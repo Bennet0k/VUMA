@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added local DXGI residency capture and a Monitor view for usage, budgets, and placement.
+
 - Added a verified RGBA8 texture round trip and rectangular update with guest row padding preserved.
 
 - Added a live D3D12 queue session with bounded admission, incremental requests, and verified recovery after a worker exits before publishing its receipt.

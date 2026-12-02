@@ -4,6 +4,7 @@ param(
     [switch]$SmokeTest,
     [string]$Screenshot,
     [string]$QueueReport,
+    [string]$ResidencyReport,
     [switch]$Follow
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,7 @@ $monitorArgs = @('-NoProfile', '-STA', '-File', $monitor, '-Manifest', $cli)
 if ($SmokeTest) { $monitorArgs += '-SmokeTest' }
 if ($Screenshot) { $monitorArgs += @('-Screenshot', [IO.Path]::GetFullPath($Screenshot)) }
 if ($QueueReport) { $monitorArgs += @('-QueueReport', [IO.Path]::GetFullPath($QueueReport)) }
+if ($ResidencyReport) { $monitorArgs += @('-ResidencyReport', [IO.Path]::GetFullPath($ResidencyReport)) }
 if ($Follow) { $monitorArgs += '-Follow' }
 powershell.exe @monitorArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
