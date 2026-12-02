@@ -35,9 +35,9 @@ static UINT64 fence_value(std::basic_string_view<Char> value, bool allow_zero = 
     return result;
 }
 
-static void record_read(ID3D12GraphicsCommandList* list, ID3D12Resource* source, ID3D12Resource* destination, UINT64 offset) {
+static void record_read(ID3D12GraphicsCommandList* list, ID3D12Resource* source, ID3D12Resource* destination, UINT64 offset, UINT64 size = Payload) {
     transition(list, source, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    list->CopyBufferRegion(destination, 0, source, offset, Payload);
+    list->CopyBufferRegion(destination, 0, source, offset, size);
     transition(list, source, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
 }
 
@@ -57,10 +57,10 @@ static void no_data(const char* protocol, const char* status) {
 }
 
 struct CopyResources {
-    explicit CopyResources(ID3D12Device* device)
+    explicit CopyResources(ID3D12Device* device, UINT64 read_size = Payload)
         : batch(device),
           destination(buffer(device, D3D12_HEAP_TYPE_READBACK,
-                             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)) {}
+                             D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, read_size)) {}
     DirectBatch batch;
     ComPtr<ID3D12Resource> destination;
     ComPtr<ID3D12Resource> upload;
@@ -68,7 +68,7 @@ struct CopyResources {
 
 static void transfer(const Hardware& hardware, CopyResources& copies, const wchar_t* resource_name, const wchar_t* owner_name,
                      const wchar_t* return_name, UINT64 ready, const PatchPlan& plan,
-                     const Bytes& expected, const Bytes& upload_bytes, bool patch, std::optional<UINT64> window = {}) {
+                     const Bytes& expected, const Bytes& upload_bytes, bool patch, std::optional<UINT64> window = {}, UINT64 read_size = Payload) {
     const bool write = return_name != nullptr;
     const char* protocol = patch ? "VUMA-SHARED-PATCH/1" : (write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1");
     const auto& device = hardware.device;
@@ -95,15 +95,28 @@ static void transfer(const Hardware& hardware, CopyResources& copies, const wcha
     const auto source = open_shared<ID3D12Resource>(device.Get(), resource_name);
     const auto desc = source->GetDesc();
     const auto base = window.value_or(0);
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < Payload ||
-        base > desc.Width - Payload || (!window && desc.Width != Payload))
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || desc.Width < read_size ||
+        base > desc.Width - read_size || (!window && desc.Width != Payload))
         throw std::runtime_error("Unsupported shared resource shape or window");
 
     auto& batch = copies.batch;
     const auto& destination = copies.destination;
     if (batch.last_fence()) batch.reopen();
-    record_read(batch.commands(), source.Get(), destination.Get(), base);
+    record_read(batch.commands(), source.Get(), destination.Get(), base, read_size);
     batch.finish();
+    if (!write && read_size != Payload) {
+        const D3D12_RANGE span{0, read_size}, empty{0, 0};
+        void* mapped = nullptr;
+        if (hardware.debug_layer) validate_debug_messages(device.Get());
+        check(destination->Map(0, &span, &mapped), "Map shared range");
+        const auto count = static_cast<size_t>(read_size);
+        const bool sent = std::printf("%s\n%u %llu %llu\n", protocol, unsigned(hardware.debug_layer),
+                                      completed, batch.last_fence()) >= 0 &&
+                          std::fwrite(mapped, 1, count, stdout) == count && std::fflush(stdout) == 0;
+        destination->Unmap(0, &empty);
+        if (!sent) throw std::runtime_error("Report shared range");
+        return;
+    }
     auto bytes = read_bytes(destination.Get());
     if (hardware.debug_layer) validate_debug_messages(device.Get());
     if (write && bytes != expected) {
@@ -284,7 +297,14 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         std::optional<UINT64> window;
-        if (argc >= 3 && std::wstring_view(argv[1]) == L"--window") {
+        UINT64 read_size = Payload;
+        if (argc == 7 && std::wstring_view(argv[1]) == L"--read-span") {
+            window = fence_value(std::wstring_view(argv[2]), true);
+            read_size = fence_value(std::wstring_view(argv[3]));
+            if (read_size > 1024 * 1024) throw std::runtime_error("Invalid shared read length");
+            argc -= 3;
+            argv += 3;
+        } else if (argc >= 3 && std::wstring_view(argv[1]) == L"--window") {
             window = fence_value(std::wstring_view(argv[2]), true);
             argc -= 2;
             argv += 2;
@@ -309,8 +329,8 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Invalid shared update payload");
         if (_setmode(_fileno(stdout), _O_BINARY) < 0) throw std::runtime_error("Set stdout binary");
         const auto hardware = select_hardware();
-        CopyResources copies(hardware.device.Get());
-        transfer(hardware, copies, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch, window);
+        CopyResources copies(hardware.device.Get(), read_size);
+        transfer(hardware, copies, argv[1], argv[2], write ? argv[4] : nullptr, ready, plan, expected, upload_bytes, patch, window, read_size);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

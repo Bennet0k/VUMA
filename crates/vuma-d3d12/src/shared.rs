@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{invalid_reply, run_worker, run_worker_conversation};
+use crate::{invalid_reply, run_worker, run_worker_conversation, run_worker_with_reply_limit};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
@@ -57,6 +57,38 @@ pub fn verify_shared_window(
         worker,
         ["--window", &offset, resource, fence, &ready_arg],
         &[],
+    )?;
+    verify_reply(&reply, ready, expected)
+}
+
+/// Read and verify up to 1 MiB in one transfer from a caller-owned buffer.
+/// The ownership and fencing requirements match `verify_shared_buffer`.
+pub fn verify_shared_range(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    ready: u64,
+    offset: u64,
+    expected: &[u8],
+) -> io::Result<SharedRead> {
+    validate_handoff(resource, fence, ready)?;
+    if expected.is_empty()
+        || expected.len() > 1024 * 1024
+        || offset.checked_add(expected.len() as u64).is_none()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid shared read range",
+        ));
+    }
+    let size = expected.len().to_string();
+    let offset = offset.to_string();
+    let ready_arg = ready.to_string();
+    let reply = run_worker_with_reply_limit(
+        worker,
+        ["--read-span", &offset, &size, resource, fence, &ready_arg],
+        &[],
+        expected.len() as u64 + 128,
     )?;
     verify_reply(&reply, ready, expected)
 }
@@ -796,11 +828,7 @@ fn debug_value(value: &str) -> io::Result<bool> {
     }
 }
 
-fn verify_reply(
-    reply: &[u8],
-    ready: u64,
-    expected: &[u8; PAYLOAD_BYTES],
-) -> io::Result<SharedRead> {
+fn verify_reply(reply: &[u8], ready: u64, expected: &[u8]) -> io::Result<SharedRead> {
     let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-READ/1")?;
     let fields: Vec<_> = header.split_ascii_whitespace().collect();
     let [debug, owner, "1"] = fields.as_slice() else {
@@ -1484,6 +1512,13 @@ mod tests {
             &large,
             |allocation| {
                 assert_eq!(allocation.allocation_bytes, 131072);
+                let full = verify_shared_range(worker, &resource, &fence, 1, 0, &large)?;
+                assert_eq!(full.bytes_verified, large.len());
+                let interior =
+                    verify_shared_range(worker, &resource, &fence, 1, 127, &large[127..9729])?;
+                assert_eq!(interior.bytes_verified, 9602);
+                let out_of_bounds = verify_shared_range(worker, &resource, &fence, 1, 1, &large);
+                assert!(out_of_bounds.is_err());
                 let tail_offset = large.len() - PAYLOAD_BYTES;
                 for offset in [0, tail_offset] {
                     let expected = large[offset..offset + PAYLOAD_BYTES].try_into().unwrap();
@@ -1540,7 +1575,7 @@ mod tests {
             },
         )
         .unwrap();
-        println!("sized VUMA allocation | logical_bytes=98304 | allocated_bytes=131072 | first_and_last_windows_verified | retirement=verified");
+        println!("sized VUMA allocation | logical_bytes=98304 | allocated_bytes=131072 | first_and_last_windows_verified | whole_and_interior_ranges_verified | retirement=verified");
         println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified | missing_consumer_fence=rejected | fenced_release=verified");
     }
 
@@ -1680,6 +1715,15 @@ mod tests {
         assert!(
             matches!(parse_allocation(b"denied", 0), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
         );
+    }
+
+    #[test]
+    fn rejects_empty_or_overflowed_shared_span_before_spawning() {
+        let missing = Path::new("missing-worker");
+        for (offset, expected) in [(0, &[][..]), (u64::MAX, &[1, 2][..])] {
+            let result = verify_shared_range(missing, "buffer", "ready", 1, offset, expected);
+            assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
+        }
     }
 
     #[test]
