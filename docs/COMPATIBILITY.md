@@ -21,4 +21,4 @@ The local ZIP contains the x64 CLI, adapter DLL, native worker, DXIL shader, C h
 
 ## Open coverage
 
-Additional physical GPU vendors, external runtime resource ownership, texture formats and mip layouts beyond the initial RGBA8 probe, and public API stability remain open. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)
+Additional physical GPU vendors, external runtime resource ownership, texture formats beyond linear RGBA8, and public API stability remain open. [Known limitations](KNOWN_LIMITATIONS.md) · [Roadmap](ROADMAP.md)

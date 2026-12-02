@@ -105,6 +105,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Define a versioned C ABI for one caller-owned buffer and test it from an independent native program.
 - [x] Verify D3D12 output with the debug layer and confirm that a missing worker and an unsignaled GPU fence leave input available for CPU fallback.
 - [x] Verify a single-mip RGBA8 round trip and a rectangular update across different guest and D3D12 row pitches.
+- [x] Verify four RGBA8 mip levels and replace one level while preserving the other three.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
 
 

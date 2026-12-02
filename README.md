@@ -84,7 +84,7 @@ The native adapter test checks a caller-owned buffer through the C ABI, includin
 
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Verified compatibility](docs/COMPATIBILITY.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
-For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and checks the surrounding texels and guest padding.
+For a native RGBA8 round trip, run `.\scripts\test-gpu-texture.ps1 -RequireDebugLayer`. The test updates a rectangle and then, in a separate case, replaces one level of a four-level mip chain. Both checks verify surrounding data and preserve guest padding.
 
 ## Repeat the hardware checks
 

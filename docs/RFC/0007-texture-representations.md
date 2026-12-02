@@ -26,4 +26,4 @@ Check byte-accurate round trips, overlapping views, and writeback order.
 
 ## Status
 
-Implemented the initial single-mip RGBA8 check. It verifies both the original and a rectangular update through D3D12 copy footprints and preserves guest row padding on writeback. Aliases, freshness across views, compressed formats, and additional subresources remain open.
+Implemented the initial single-mip RGBA8 check. It verifies both the original and a rectangular update through D3D12 copy footprints and preserves guest row padding on writeback. A four-level RGBA8 chain verifies isolated replacement of one mip and preserves guest row padding. Aliases, freshness across views, compressed formats, and array slices remain open.

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added hardware verification for four RGBA8 mip levels and isolated replacement of one level.
+
 - Added binary import checks and static C runtime linkage to the local Windows package, and documented the verified compatibility scope.
 
 - Added per-batch GPU timestamps and playback for imported queue sessions.

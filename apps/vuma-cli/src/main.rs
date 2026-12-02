@@ -46,6 +46,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             hardware::run_residency_session(worker.as_ref(), true)?
         }
         [cmd, worker] if cmd == "gpu-texture" => hardware::run_texture(worker.as_ref())?,
+        [cmd, worker] if cmd == "gpu-texture-mips" => hardware::run_texture_mips(worker.as_ref())?,
         [cmd, worker, cap] if cmd == "gpu-residency" => {
             hardware::run_residency(worker.as_ref(), cap.parse()?)?
         }
@@ -79,7 +80,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

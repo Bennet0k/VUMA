@@ -76,3 +76,109 @@ pub fn execute(
         patched: output[len..].to_vec(),
     })
 }
+
+pub struct MipFootprint {
+    pub row_pitch: usize,
+    pub offset: usize,
+}
+
+pub struct MipCompleted {
+    pub debug_layer: bool,
+    pub footprints: Vec<MipFootprint>,
+    pub verified_bytes: usize,
+    pub packed: Vec<u8>,
+}
+
+/// Verify all subresources before and after replacing a single mip level.
+/// The initial chain and replacement use tightly packed texel rows.
+pub fn execute_mips(
+    worker: &Path,
+    layouts: &[Rgba8Layout],
+    selected: usize,
+    initial: &[u8],
+    replacement: &[u8],
+) -> io::Result<MipCompleted> {
+    let bad_size = || io::Error::new(io::ErrorKind::InvalidInput, "invalid RGBA8 mip layout");
+    let base = layouts.first().ok_or_else(bad_size)?;
+    let target = layouts.get(selected).ok_or_else(bad_size)?;
+    if base.width() > 256 || base.height() > 256 || layouts.len() > 9 || layouts.len() < 2 {
+        return Err(bad_size());
+    }
+    let canonical = Rgba8Layout::mips(base.width(), base.height(), layouts.len(), 1)
+        .map_err(io::Error::other)?;
+    if layouts.iter().zip(&canonical).any(|(actual, expected)| {
+        actual.width() != expected.width() || actual.height() != expected.height()
+    }) {
+        return Err(bad_size());
+    }
+    let len = canonical
+        .iter()
+        .map(|layout| layout.packed_len())
+        .sum::<usize>();
+    if initial.len() != len || replacement.len() != target.packed_len() {
+        return Err(bad_size());
+    }
+    let offset = layouts[..selected]
+        .iter()
+        .map(|layout| layout.packed_len())
+        .sum::<usize>();
+    let mut expected = initial.to_vec();
+    expected[offset..offset + replacement.len()].copy_from_slice(replacement);
+    let args = [
+        "--mips".to_owned(),
+        base.width().to_string(),
+        base.height().to_string(),
+        layouts.len().to_string(),
+        selected.to_string(),
+    ];
+    let input = [initial, replacement].concat();
+    let reply = run_worker_with_reply_limit(worker, args, &input, (2 * len + 512) as u64)?;
+    let mut fields = reply.splitn(3 + layouts.len(), |&byte| byte == b'\n');
+    if fields.next() != Some(b"VUMA-TEXTURE-MIPS/1".as_slice()) {
+        return Err(invalid_reply());
+    }
+    let header = fields.next().ok_or_else(invalid_reply)?;
+    let trailer = format!(" {} {selected} 1", layouts.len());
+    let debug_layer = match header.strip_suffix(trailer.as_bytes()) {
+        Some(b"0") => false,
+        Some(b"1") => true,
+        _ => return Err(invalid_reply()),
+    };
+    let mut footprints = Vec::with_capacity(layouts.len());
+    let mut prior_end = 0;
+    for layout in layouts {
+        let line = std::str::from_utf8(fields.next().ok_or_else(invalid_reply)?)
+            .map_err(|_| invalid_reply())?;
+        let values = line
+            .split_ascii_whitespace()
+            .map(str::parse::<usize>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| invalid_reply())?;
+        let &[width, height, row_pitch, offset] = values.as_slice() else {
+            return Err(invalid_reply());
+        };
+        if width != layout.width()
+            || height != layout.height()
+            || row_pitch != layout.row_bytes().next_multiple_of(256)
+            || !offset.is_multiple_of(512)
+            || offset < prior_end
+            || (footprints.is_empty() && offset != 0)
+        {
+            return Err(invalid_reply());
+        }
+        prior_end = offset
+            .checked_add((height - 1) * row_pitch + layout.row_bytes())
+            .ok_or_else(invalid_reply)?;
+        footprints.push(MipFootprint { row_pitch, offset });
+    }
+    let bytes = fields.next().ok_or_else(invalid_reply)?;
+    if bytes.len() != 2 * len || &bytes[..len] != initial || bytes[len..] != expected {
+        return Err(invalid_reply());
+    }
+    Ok(MipCompleted {
+        debug_layer,
+        footprints,
+        verified_bytes: bytes.len(),
+        packed: bytes[len..].to_vec(),
+    })
+}

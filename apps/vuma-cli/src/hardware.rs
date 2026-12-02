@@ -557,3 +557,52 @@ pub fn run_texture(worker: &Path) -> Result<(), Box<dyn Error>> {
         if receipt.debug_layer { "enabled" } else { "unavailable" });
     Ok(())
 }
+
+pub fn run_texture_mips(worker: &Path) -> Result<(), Box<dyn Error>> {
+    use vuma_core::texture::Rgba8Layout;
+    let layouts = Rgba8Layout::mips(37, 19, 4, 16)?;
+    let selected = 2;
+    let mut input = Vec::new();
+    let mut guest = Vec::with_capacity(layouts.len());
+    for (level, layout) in layouts.iter().enumerate() {
+        let packed: Vec<_> = (0..layout.packed_len())
+            .map(|i| ((i * (level + 13) + 71 * level) % 253) as u8)
+            .collect();
+        let mut bytes = vec![0x5a; layout.byte_len()];
+        layout.write_packed(&mut bytes, &packed)?;
+        input.extend(layout.pack(&bytes)?);
+        guest.push(bytes);
+    }
+    let replacement = vec![0xaa; layouts[selected].packed_len()];
+    let report =
+        vuma_d3d12::texture::execute_mips(worker, &layouts, selected, &input, &replacement)?;
+    let mut cursor = 0;
+    for (level, ((layout, bytes), footprint)) in layouts
+        .iter()
+        .zip(&mut guest)
+        .zip(&report.footprints)
+        .enumerate()
+    {
+        let packed = &report.packed[cursor..cursor + layout.packed_len()];
+        layout.write_packed(bytes, packed)?;
+        if layout.pack(bytes)? != packed
+            || bytes
+                .chunks_exact(layout.row_pitch())
+                .any(|row| row[layout.row_bytes()..].iter().any(|&byte| byte != 0x5a))
+        {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+        cursor += layout.packed_len();
+        println!(
+            "Mip {level} | size={}x{} | guest_pitch={} | native_pitch={} | copy_offset={}",
+            layout.width(),
+            layout.height(),
+            layout.row_pitch(),
+            footprint.row_pitch,
+            footprint.offset
+        );
+    }
+    println!("PASS | mips={} | replaced_mip={selected} | bytes_verified={} | padding=preserved | debug_layer={}",
+        layouts.len(), report.verified_bytes, if report.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}

@@ -16,27 +16,60 @@ static UINT dimension(std::wstring_view text) {
     return value;
 }
 
-static void run(UINT width, UINT height, const D3D12_BOX& box, const std::vector<unsigned char>& input) {
+struct Mip {
+    UINT width;
+    UINT height;
+    size_t packed_offset;
+    size_t packed_size;
+};
+
+static std::vector<Mip> shape(UINT width, UINT height, UINT levels) {
+    if (!width || !height || !levels || levels > 9) throw std::runtime_error("Invalid mip chain");
+    std::vector<Mip> mips;
+    size_t offset = 0;
+    for (UINT level = 0; level < levels; ++level) {
+        const auto bytes = size_t{width} * height * 4;
+        mips.push_back({width, height, offset, bytes});
+        offset += bytes;
+        if (width == 1 && height == 1 && level + 1 < levels)
+            throw std::runtime_error("Too many mip levels");
+        width = (width > 1) ? width / 2 : 1;
+        height = (height > 1) ? height / 2 : 1;
+    }
+    return mips;
+}
+
+static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* region,
+                const std::vector<unsigned char>& input) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
+    const auto levels = static_cast<UINT>(mips.size());
+    const auto chain_bytes = mips.back().packed_offset + mips.back().packed_size;
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    desc.Width = width;
-    desc.Height = height;
+    desc.Width = mips.front().width;
+    desc.Height = mips.front().height;
     desc.DepthOrArraySize = 1;
-    desc.MipLevels = 1;
+    desc.MipLevels = static_cast<UINT16>(levels);
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
 
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed{};
-    UINT rows = 0;
-    UINT64 row_bytes = 0, total = 0;
-    device->GetCopyableFootprints(&desc, 0, 1, 0, &placed, &rows, &row_bytes, &total);
-    if (!total || rows != height || row_bytes != width * 4 || placed.Offset != 0 ||
-        placed.Footprint.RowPitch < row_bytes || placed.Footprint.Depth != 1)
-        throw std::runtime_error("Unexpected RGBA8 copy footprint");
-    const auto footprint = placed.Footprint;
-    const auto image_bytes = size_t{row_bytes} * rows;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(levels);
+    std::vector<UINT> rows(levels);
+    std::vector<UINT64> row_bytes(levels);
+    UINT64 total = 0;
+    device->GetCopyableFootprints(&desc, 0, levels, 0, footprints.data(), rows.data(),
+                                  row_bytes.data(), &total);
+    if (!total || total == UINT64_MAX) throw std::runtime_error("Invalid RGBA8 copy footprint size");
+    for (UINT level = 0; level < levels; ++level) {
+        const auto& placed = footprints[level];
+        const auto& mip = mips[level];
+        if (rows[level] != mip.height || row_bytes[level] != mip.width * 4 ||
+            placed.Footprint.RowPitch < row_bytes[level] || placed.Footprint.Depth != 1 ||
+            placed.Offset > total ||
+            UINT64{mip.height - 1} * placed.Footprint.RowPitch + row_bytes[level] > total - placed.Offset)
+            throw std::runtime_error("Unexpected RGBA8 copy footprint");
+    }
 
     D3D12_HEAP_PROPERTIES heap{};
     heap.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -55,9 +88,15 @@ static void run(UINT width, UINT height, const D3D12_BOX& box, const std::vector
         void* mapped = nullptr;
         check(upload[pass]->Map(0, &empty, &mapped), "Map texture upload");
         auto* destination = static_cast<unsigned char*>(mapped);
-        for (UINT row = 0; row < rows; ++row)
-            std::memcpy(destination + size_t{row} * footprint.RowPitch,
-                        input.data() + pass * image_bytes + size_t{row} * row_bytes, row_bytes);
+        for (UINT level = 0; level < levels; ++level) {
+            if (pass != 0 && level != selected) continue;
+            const auto& mip = mips[level];
+            const auto& placed = footprints[level];
+            const auto packed_offset = pass == 0 ? mip.packed_offset : chain_bytes;
+            for (UINT row = 0; row < mip.height; ++row)
+                std::memcpy(destination + placed.Offset + size_t{row} * placed.Footprint.RowPitch,
+                            input.data() + packed_offset + size_t{row} * row_bytes[level], row_bytes[level]);
+        }
         upload[pass]->Unmap(0, &span);
     }
 
@@ -78,23 +117,26 @@ static void run(UINT width, UINT height, const D3D12_BOX& box, const std::vector
     D3D12_TEXTURE_COPY_LOCATION native{};
     native.pResource = texture.Get();
     native.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    native.SubresourceIndex = 0;
-
     D3D12_TEXTURE_COPY_LOCATION linear{};
     linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    linear.PlacedFootprint = placed;
     for (unsigned pass = 0; pass < upload.size(); ++pass) {
+        if (pass != 0)
+            transition(list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
         linear.pResource = upload[pass].Get();
-        if (pass == 0) {
-            list->CopyTextureRegion(&native, 0, 0, 0, &linear, nullptr);
-        } else {
-            transition(list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
-                       D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyTextureRegion(&native, box.left, box.top, 0, &linear, &box);
+        for (UINT level = 0; level < levels; ++level) {
+            if (pass != 0 && level != selected) continue;
+            native.SubresourceIndex = level;
+            linear.PlacedFootprint = footprints[level];
+            const auto* patch = pass == 0 ? nullptr : region;
+            list->CopyTextureRegion(&native, patch ? patch->left : 0, patch ? patch->top : 0, 0, &linear, patch);
         }
         transition(list.Get(), texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
         linear.pResource = readback[pass].Get();
-        list->CopyTextureRegion(&linear, 0, 0, 0, &native, nullptr);
+        for (UINT level = 0; level < levels; ++level) {
+            native.SubresourceIndex = level;
+            linear.PlacedFootprint = footprints[level];
+            list->CopyTextureRegion(&linear, 0, 0, 0, &native, nullptr);
+        }
     }
     check(list->Close(), "Close texture list");
     check(fence->SetEventOnCompletion(1, event.value), "Register texture fence");
@@ -104,36 +146,59 @@ static void run(UINT width, UINT height, const D3D12_BOX& box, const std::vector
         fence->GetCompletedValue() != 1 || FAILED(device->GetDeviceRemovedReason()))
         abort_submission("Texture copy fence failed");
 
-    std::vector<unsigned char> packed(input.size());
+    std::vector<unsigned char> packed(2 * chain_bytes);
     for (unsigned pass = 0; pass < readback.size(); ++pass) {
         void* mapped = nullptr;
         check(readback[pass]->Map(0, &span, &mapped), "Map texture readback");
         const auto* source = static_cast<const unsigned char*>(mapped);
-        for (UINT row = 0; row < rows; ++row)
-            std::memcpy(packed.data() + pass * image_bytes + size_t{row} * row_bytes,
-                        source + size_t{row} * footprint.RowPitch, row_bytes);
+        for (UINT level = 0; level < levels; ++level) {
+            const auto& mip = mips[level];
+            const auto& placed = footprints[level];
+            for (UINT row = 0; row < mip.height; ++row)
+                std::memcpy(packed.data() + pass * chain_bytes + mip.packed_offset + size_t{row} * row_bytes[level],
+                            source + placed.Offset + size_t{row} * placed.Footprint.RowPitch, row_bytes[level]);
+        }
         readback[pass]->Unmap(0, &empty);
     }
     if (hardware.debug_layer) validate_debug_messages(device.Get());
-    if (std::printf("VUMA-TEXTURE/1\n%u %u 1\n", unsigned(hardware.debug_layer), footprint.RowPitch) < 0 ||
-        std::fwrite(packed.data(), 1, packed.size(), stdout) != packed.size() || std::fflush(stdout) != 0)
+    if (region) {
+        std::printf("VUMA-TEXTURE/1\n%u %u 1\n", unsigned(hardware.debug_layer), footprints[0].Footprint.RowPitch);
+    } else {
+        std::printf("VUMA-TEXTURE-MIPS/1\n%u %u %u 1\n", unsigned(hardware.debug_layer), levels, selected);
+        for (UINT level = 0; level < levels; ++level) {
+            const auto& placed = footprints[level];
+            std::printf("%u %u %u %llu\n", mips[level].width, mips[level].height,
+                        placed.Footprint.RowPitch, placed.Offset);
+        }
+    }
+    if (std::fwrite(packed.data(), 1, packed.size(), stdout) != packed.size() || std::fflush(stdout) != 0)
         throw std::runtime_error("Cannot report texture copy");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 7) throw std::runtime_error("Expected width, height, x, y, patch width and patch height");
-        const auto width = dimension(argv[1]), height = dimension(argv[2]);
-        const auto x = dimension(argv[3]), y = dimension(argv[4]);
-        const auto patch_width = dimension(argv[5]), patch_height = dimension(argv[6]);
-        if (!width || !height || !patch_width || !patch_height || x + patch_width > width || y + patch_height > height)
-            throw std::runtime_error("Invalid texture rectangle");
-        std::vector<unsigned char> input(size_t{width} * height * 8);
+        bool multi = argc == 6 && std::wstring_view(argv[1]) == L"--mips";
+        if (!multi && argc != 7) throw std::runtime_error("Expected a rectangle or a mip chain");
+        const auto width = dimension(argv[multi ? 2 : 1]), height = dimension(argv[multi ? 3 : 2]);
+        const auto levels = multi ? dimension(argv[4]) : 1;
+        const auto selected = multi ? dimension(argv[5]) : 0;
+        const auto mips = shape(width, height, levels);
+        if (selected >= levels) throw std::runtime_error("Invalid target mip");
+        D3D12_BOX box{};
+        if (!multi) {
+            const auto x = dimension(argv[3]), y = dimension(argv[4]);
+            const auto patch_width = dimension(argv[5]), patch_height = dimension(argv[6]);
+            if (!patch_width || !patch_height || x + patch_width > width || y + patch_height > height)
+                throw std::runtime_error("Invalid texture rectangle");
+            box = {x, y, 0, x + patch_width, y + patch_height, 1};
+        }
+        const auto bytes = mips.back().packed_offset + mips.back().packed_size + mips[selected].packed_size;
+        std::vector<unsigned char> input(bytes);
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
             std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))
             throw std::runtime_error("Invalid texture payload");
-        run(width, height, D3D12_BOX{x, y, 0, x + patch_width, y + patch_height, 1}, input);
+        run(mips, selected, multi ? nullptr : &box, input);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

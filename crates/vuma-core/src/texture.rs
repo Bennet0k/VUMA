@@ -35,6 +35,36 @@ impl Rgba8Layout {
         })
     }
 
+    /// Describe the row layout of each level in a 2D RGBA8 mip chain.
+    pub fn mips(
+        width: usize,
+        height: usize,
+        levels: usize,
+        row_alignment: usize,
+    ) -> Result<Vec<Self>, Error> {
+        let max_levels = (usize::BITS - width.max(height).leading_zeros()) as usize;
+        if width == 0 || height == 0 || !(1..=max_levels).contains(&levels) {
+            return Err(Error::InvalidSize);
+        }
+        if !row_alignment.is_power_of_two() {
+            return Err(Error::InvalidAlignment);
+        }
+        (0..levels)
+            .map(|level| {
+                let width = (width >> level).max(1);
+                let height = (height >> level).max(1);
+                let pitch = width
+                    .checked_mul(RGBA_BYTES)
+                    .and_then(|row| row.checked_next_multiple_of(row_alignment))
+                    .ok_or(Error::Overflow)?;
+                Self::new(width, height, pitch)
+            })
+            .collect()
+    }
+
+    pub fn row_pitch(self) -> usize {
+        self.pitch
+    }
     pub fn width(self) -> usize {
         self.width
     }
@@ -113,6 +143,30 @@ impl Rgba8Layout {
 mod tests {
     use super::*;
 
+    #[test]
+    fn odd_dimensions_floor_by_level_and_stay_at_least_one() {
+        let layouts = Rgba8Layout::mips(37, 19, 6, 16).unwrap();
+        let shape: Vec<_> = layouts
+            .iter()
+            .map(|layout| (layout.width(), layout.height(), layout.row_pitch()))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (37, 19, 160),
+                (18, 9, 80),
+                (9, 4, 48),
+                (4, 2, 16),
+                (2, 1, 16),
+                (1, 1, 16)
+            ]
+        );
+        assert_eq!(Rgba8Layout::mips(37, 19, 7, 16), Err(Error::InvalidSize));
+        assert_eq!(
+            Rgba8Layout::mips(37, 19, 2, 3),
+            Err(Error::InvalidAlignment)
+        );
+    }
     #[test]
     fn updates_only_the_selected_pixels_and_preserves_guest_padding() {
         let layout = Rgba8Layout::new(3, 2, 15).unwrap();
