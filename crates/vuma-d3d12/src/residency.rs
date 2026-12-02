@@ -519,6 +519,154 @@ fn exchange_session(
     })
 }
 
+/// One request for either of two independently retained local buffers.
+pub struct PairRequest {
+    pub slot: u8,
+    pub request: Request,
+}
+
+pub struct PairStep {
+    pub slot: u8,
+    pub budget: Snapshot,
+    pub placement: Placement,
+    pub evicted_mask: u8,
+    pub restored: bool,
+}
+
+pub struct PairSession {
+    pub debug_layer: bool,
+    pub steps: Vec<PairStep>,
+    pub fence: u64,
+    pub evictions: usize,
+    pub restorations: usize,
+    pub bytes_verified: usize,
+}
+
+/// Apply one shared local cap per request to two independent GPU buffers.
+/// A staged transfer leaves the prior local contents of either buffer intact.
+pub fn run_pair(worker: &Path, requests: &[PairRequest]) -> io::Result<PairSession> {
+    if !(1..=MAX_REQUESTS).contains(&requests.len()) || requests.iter().any(|r| r.slot >= 2) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 requests for slots 0 and 1",
+        ));
+    }
+    let count = requests.len().to_string();
+    run_worker_conversation(worker, ["--pair-session", &count], |input, output| {
+        exchange_pair(input, BufReader::new(output), requests)
+    })
+}
+
+fn exchange_pair(
+    mut commands: impl Write,
+    mut output: impl BufRead,
+    requests: &[PairRequest],
+) -> io::Result<PairSession> {
+    if frame_line(&mut output)? != b"VUMA-RESIDENCY-PAIR/1" {
+        return Err(invalid());
+    }
+    let debug_layer = match frame_line(&mut output)?.as_slice() {
+        b"0" => false,
+        b"1" => true,
+        _ => return Err(invalid()),
+    };
+    let mut report = PairSession {
+        debug_layer,
+        steps: Vec::with_capacity(requests.len()),
+        fence: 0,
+        evictions: 0,
+        restorations: 0,
+        bytes_verified: 0,
+    };
+    let mut resident = [None; 2];
+    let mut payloads = [None; 2];
+    for PairRequest { slot, request } in requests {
+        let target = usize::from(*slot);
+        let budget = snapshot(&frame_line(&mut output)?)?;
+        let residents: Vec<_> = resident
+            .iter()
+            .copied()
+            .flatten()
+            .map(|mut item: Resident| {
+                item.pinned = item.id == u64::from(*slot);
+                item
+            })
+            .collect();
+        let demand = if resident[target].is_some() {
+            0
+        } else {
+            LOCAL_ALLOCATION_BYTES
+        };
+        let (mode, mask, saved, action) = match admit_with_budget(
+            budget.local,
+            request.local_cap,
+            demand,
+            report.fence,
+            &residents,
+        ) {
+            Admission::Staged => (b'S', 0u8, None, "none"),
+            Admission::Local { evict } => {
+                let mask = evict.iter().fold(0u8, |mask, id| mask | (1 << id));
+                match (resident[target].is_some(), payloads[target]) {
+                    (true, _) => (b'R', mask, None, "none"),
+                    (false, None) => (b'R', mask, None, "create"),
+                    (false, Some(previous)) => (b'R', mask, Some(previous), "restore"),
+                }
+            }
+        };
+        commands.write_all(&[*slot, mode, mask])?;
+        commands.write_all(&request.bytes)?;
+        commands.flush()?;
+        let fence = report.fence + 1 + u64::from(saved.is_some());
+        let receipt = format!("{slot} {} {action} {mask} {fence}", char::from(mode));
+        if frame_line(&mut output)? != receipt.as_bytes() {
+            return Err(invalid());
+        }
+        let mut bytes = [0; PAYLOAD_BYTES];
+        for expected in saved.into_iter().chain([&request.bytes]) {
+            output.read_exact(&mut bytes)?;
+            if &bytes != expected {
+                return Err(invalid());
+            }
+        }
+        for (index, item) in resident.iter_mut().enumerate() {
+            if mask & (1 << index) != 0 {
+                *item = None;
+            }
+        }
+        if mode == b'R' {
+            resident[target] = Some(Resident {
+                id: u64::from(*slot),
+                bytes: LOCAL_ALLOCATION_BYTES,
+                last_use: fence,
+                busy_until: fence,
+                pinned: false,
+            });
+            payloads[target] = Some(&request.bytes);
+        }
+        report.steps.push(PairStep {
+            slot: *slot,
+            budget,
+            placement: if mode == b'R' {
+                Placement::Resident
+            } else {
+                Placement::Staged
+            },
+            evicted_mask: mask,
+            restored: saved.is_some(),
+        });
+        report.evictions += mask.count_ones() as usize;
+        report.restorations += usize::from(saved.is_some());
+        report.fence = fence;
+    }
+    drop(commands);
+    if !output.fill_buf()?.is_empty() {
+        return Err(invalid());
+    }
+    report.bytes_verified = report.fence as usize * PAYLOAD_BYTES;
+    Ok(report)
+}
+
 fn frame_line(output: &mut impl BufRead) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     output.take(128).read_until(b'\n', &mut line)?;
@@ -611,6 +759,104 @@ mod tests {
             "caller residency | requests=8 | fences=10 | bytes_verified={} | debug_layer={}",
             report.bytes_verified, report.debug_layer
         );
+    }
+
+    #[test]
+    #[ignore = "requires a native residency worker and a hardware adapter"]
+    fn pair_preserves_two_buffers_under_real_dxgi_pressure() {
+        let worker = std::env::var_os("VUMA_RESIDENCY_WORKER").expect("residency worker path");
+        let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+        let requests: Vec<_> = [
+            (0, 1),
+            (1, 2),
+            (1, 1),
+            (0, 0),
+            (0, 1),
+            (1, 1),
+            (0, 2),
+            (1, 2),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (slot, slots_allowed))| PairRequest {
+            slot,
+            request: Request {
+                local_cap: slots_allowed * LOCAL_ALLOCATION_BYTES,
+                bytes: std::array::from_fn(|i| ((i * (index + 2) + index) % 251) as u8),
+            },
+        })
+        .collect();
+        let report = run_pair(Path::new(&worker), &requests).unwrap();
+        assert!(!require_debug || report.debug_layer);
+        assert_eq!(
+            (report.evictions, report.restorations, report.fence),
+            (3, 3, 11)
+        );
+        assert_eq!(report.bytes_verified, 11 * PAYLOAD_BYTES);
+        let masks: Vec<_> = report.steps.iter().map(|step| step.evicted_mask).collect();
+        assert_eq!(masks, [0, 0, 1, 0, 2, 1, 0, 0]);
+        assert_eq!(report.steps[3].placement, Placement::Staged);
+        assert!(report.steps[4..7].iter().all(|step| step.restored));
+        println!(
+            "paired residency | requests=8 | fences=11 | bytes_verified={} | debug_layer={}",
+            report.bytes_verified, report.debug_layer
+        );
+    }
+
+    #[test]
+    fn pair_revalidates_evicted_slot_before_overwriting_it() {
+        let requests = [
+            PairRequest {
+                slot: 0,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes: [9; PAYLOAD_BYTES],
+                },
+            },
+            PairRequest {
+                slot: 1,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes: [4; PAYLOAD_BYTES],
+                },
+            },
+            PairRequest {
+                slot: 0,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes: [7; PAYLOAD_BYTES],
+                },
+            },
+        ];
+        let mut reply = b"VUMA-RESIDENCY-PAIR/1\n1\n".to_vec();
+        for (index, label) in ["0 R create 0 1", "1 R create 1 2", "0 R restore 2 4"]
+            .into_iter()
+            .enumerate()
+        {
+            reply.extend(format!("67108864 0 0 0\n{label}\n").bytes());
+            if index == 2 {
+                reply.extend_from_slice(&requests[0].request.bytes);
+            }
+            reply.extend_from_slice(&requests[index].request.bytes);
+        }
+        let mut commands = Vec::new();
+        let report = exchange_pair(&mut commands, reply.as_slice(), &requests).unwrap();
+        assert_eq!(
+            (report.evictions, report.restorations, report.fence),
+            (2, 1, 4)
+        );
+        assert_eq!(&commands[..3], &[0, b'R', 0]);
+        assert_eq!(
+            &commands[PAYLOAD_BYTES + 3..PAYLOAD_BYTES + 6],
+            &[1, b'R', 1]
+        );
+        assert_eq!(
+            &commands[2 * (PAYLOAD_BYTES + 3)..2 * (PAYLOAD_BYTES + 3) + 3],
+            &[0, b'R', 2]
+        );
+        let restore_offset = reply.len() - 2 * PAYLOAD_BYTES;
+        reply[restore_offset] ^= 1;
+        assert!(exchange_pair(io::sink(), reply.as_slice(), &requests).is_err());
     }
 
     #[test]

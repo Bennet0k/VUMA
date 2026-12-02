@@ -47,6 +47,8 @@ try {
         $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
         cargo test --quiet --locked -p vuma-d3d12 --lib residency::tests::caller_requests_use_real_residency_worker -- --ignored --exact --nocapture
         if ($LASTEXITCODE -ne 0) { throw 'Caller-driven residency requests failed verification.' }
+        cargo test --quiet --locked -p vuma-d3d12 --lib residency::tests::pair_preserves_two_buffers_under_real_dxgi_pressure -- --ignored --exact --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Paired residency requests failed verification.' }
     } finally {
         $env:VUMA_RESIDENCY_WORKER = $previousWorker
         $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug

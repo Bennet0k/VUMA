@@ -81,7 +81,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Apply live admission to a byte buffer while preserving a pinned native RGBA8 texture.
 - [x] Subscribe to OS DXGI budget notifications before placement decisions and fall back to a budget query after a bounded wait.
 - [x] Accept caller-supplied payloads and local caps in a bounded residency session. Verify an eight-request sequence and both restoration cycles on D3D12.
-- [ ] Integrate ongoing migration with independent runtime workloads.
+- [x] Apply one live budget to two independent payload streams in one worker. Verify victim selection, staged fallback, and unchanged bytes before reuse after restoration.
+- [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution
 

@@ -147,11 +147,70 @@ static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool w
     }
     if (std::fgetc(stdin) != EOF || std::ferror(stdin)) throw std::runtime_error("Unexpected residency request");
 }
+static void run_pair(const Hardware& hardware, IDXGIAdapter3* adapter, unsigned requests) {
+    const auto& device = hardware.device;
+    Transfer transfer(device.Get());
+    struct Slot {
+        ComPtr<ID3D12Resource> local;
+        Bytes last{};
+        bool active = false;
+    };
+    std::array<Slot, 2> slots{};
+    std::printf("VUMA-RESIDENCY-PAIR/1\n%u\n", unsigned(hardware.debug_layer));
+    for (unsigned index = 0; index < requests; ++index) {
+        print_budget(query(adapter));
+        if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report pair budget");
+        const int id = std::fgetc(stdin);
+        const int mode = std::fgetc(stdin);
+        const int mask = std::fgetc(stdin);
+        Bytes input{};
+        if (id < 0 || id >= int(slots.size()) || (mode != 'R' && mode != 'S') ||
+            (mask != 0 && (mode != 'R' || mask != (1 << (1 - id)))) ||
+            std::fread(input.data(), 1, input.size(), stdin) != input.size() || std::ferror(stdin))
+            throw std::runtime_error("Invalid residency pair request");
+        Slot& slot = slots[id];
+        Slot& other = slots[1 - id];
+        const char* action = "none";
+        std::array<Bytes, 2> output{};
+        size_t count = 0;
+        if (mode == 'R') {
+            if (mask) {
+                if (!other.active) throw std::runtime_error("Pair victim is not resident");
+                ID3D12Pageable* objects[]{other.local.Get()};
+                check(device->Evict(1, objects), "Evict completed pair buffer");
+                other.active = false;
+            }
+            if (!local_has_space(query(adapter), slot.active ? 0 : AllocationBytes))
+                throw std::runtime_error("Local budget declined before pair placement");
+            if (!slot.local) {
+                slot.local = buffer(device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                    D3D12_RESOURCE_FLAG_NONE);
+                slot.active = true;
+                action = "create";
+            } else if (!slot.active) {
+                ID3D12Pageable* objects[]{slot.local.Get()};
+                check(device->MakeResident(1, objects), "Restore completed pair buffer");
+                slot.active = true;
+                action = "restore";
+                output[count++] = transfer.copy(slot.local.Get(), slot.last, false);
+            }
+            slot.last = input;
+        }
+        output[count++] = transfer.copy(mode == 'R' ? slot.local.Get() : nullptr, input);
+        if (hardware.debug_layer) validate_debug_messages(device.Get());
+        if (std::printf("%d %c %s %d %llu\n", id, mode, action, mask, transfer.last_fence()) < 0 ||
+            std::fwrite(output.data(), sizeof(Bytes), count, stdout) != count || std::fflush(stdout) != 0)
+            throw std::runtime_error("Cannot report pair residency stage");
+    }
+    if (std::fgetc(stdin) != EOF || std::ferror(stdin)) throw std::runtime_error("Unexpected pair request");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2 || argc > 3) throw std::runtime_error("Expected a residency mode and optional session length");
         const std::wstring_view mode = argv[1];
-        const bool session = mode == L"--session" || mode == L"--watch-session";
+        const bool pair = mode == L"--pair-session";
+        const bool session = pair || mode == L"--session" || mode == L"--watch-session";
         unsigned requests = 5;
         if (argc == 3) {
             unsigned count = 0;
@@ -174,7 +233,8 @@ int wmain(int argc, wchar_t** argv) {
             print_budget(query(adapter.Get()));
         } else if (session) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0) throw std::runtime_error("Cannot configure stdin");
-            run_session(hardware, adapter.Get(), mode == L"--watch-session", requests);
+            if (pair) run_pair(hardware, adapter.Get(), requests);
+            else run_session(hardware, adapter.Get(), mode == L"--watch-session", requests);
         } else {
             if (mode != L"--staged" && mode != L"--resident") throw std::runtime_error("Invalid residency mode");
             Bytes input{};

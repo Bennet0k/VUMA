@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- An eight-request paired session used one live DXGI budget for two buffers. It verified 45,056 bytes across eleven completed transfers on GTX 1660 with the debug layer, including three evictions, three restorations, and a staged request that preserved the previously stored data.
+
 - The caller-driven D3D12 residency test used eight distinct requests, verified 40,960 bytes across ten completed transfers, and exercised two evictions and two restorations. A separate one-request session verified clean shutdown. Both passed on GTX 1660 with the debug layer.
 
 - The first stable compatibility policy defines the proposed Windows x64 C interface, package pairing, output preservation, handle lifetime, and rules for ABI changes. The current release remains alpha.
