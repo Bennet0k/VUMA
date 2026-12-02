@@ -54,28 +54,80 @@ pub fn with_allocated_shared_buffer<T: Send>(
     initial: &[u8; PAYLOAD_BYTES],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<T> {
+    allocate_shared(
+        worker, resource, fence, None, local_cap, initial, use_buffer,
+    )
+}
+
+/// Allocate a shared buffer with a separate fence the consumer must advance
+/// to 1 after its GPU work completes. A missing signal prevents confirmed
+/// retirement. Clients must still release their references before returning.
+pub fn with_fenced_shared_buffer<T: Send>(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    consumer_fence: &str,
+    local_cap: u64,
+    initial: &[u8; PAYLOAD_BYTES],
+    use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    validate_write_handoff(resource, fence, consumer_fence, 1)?;
+    allocate_shared(
+        worker,
+        resource,
+        fence,
+        Some(consumer_fence),
+        local_cap,
+        initial,
+        use_buffer,
+    )
+}
+
+fn allocate_shared<T: Send>(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    consumer_fence: Option<&str>,
+    local_cap: u64,
+    initial: &[u8; PAYLOAD_BYTES],
+    use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+) -> io::Result<T> {
     validate_handoff(resource, fence, 1)?;
     let cap = local_cap.to_string();
-    run_worker_conversation(
-        worker,
-        ["--allocate", resource, fence, &cap],
-        |mut input, output| {
-            input.write_all(initial)?;
-            input.flush()?;
-            let mut output = BufReader::new(output);
-            if shared_line(&mut output)? != b"VUMA-SHARED-ALLOCATE/1\n" {
-                return Err(invalid_reply());
-            }
-            let line = shared_line(&mut output)?;
-            let allocation = parse_allocation(&line[..line.len() - 1], local_cap)?;
-            let result = use_buffer(&allocation);
-            drop(input);
-            if !output.fill_buf()?.is_empty() {
-                return Err(invalid_reply());
-            }
-            result
-        },
-    )
+    let mut args = vec!["--allocate", resource, fence, &cap];
+    args.extend(consumer_fence);
+    run_worker_conversation(worker, args, |mut input, output| {
+        input.write_all(initial)?;
+        input.flush()?;
+        let mut output = BufReader::new(output);
+        if shared_line(&mut output)? != b"VUMA-SHARED-ALLOCATE/1\n" {
+            return Err(invalid_reply());
+        }
+        let line = shared_line(&mut output)?;
+        let allocation = parse_allocation(&line[..line.len() - 1], local_cap)?;
+        let result = use_buffer(&allocation);
+        drop(input);
+        let retirement = if consumer_fence.is_some() {
+            shared_line(&mut output).and_then(|line| verify_retirement(&line))
+        } else {
+            Ok(())
+        };
+        if !output.fill_buf()?.is_empty() {
+            return Err(invalid_reply());
+        }
+        result.and_then(|value| retirement.map(|()| value))
+    })
+}
+
+fn verify_retirement(line: &[u8]) -> io::Result<()> {
+    match line {
+        b"retired 1\n" => Ok(()),
+        b"consumer-incomplete\n" => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "consumer fence did not confirm retirement",
+        )),
+        _ => Err(invalid_reply()),
+    }
 }
 
 fn parse_allocation(line: &[u8], cap: u64) -> io::Result<SharedAllocation> {
@@ -1162,7 +1214,50 @@ mod tests {
             .unwrap()
             .to_string()
             .contains("Open named D3D12 handle"));
-        println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified");
+        let done = format!("{fence}-done");
+        let premature = with_fenced_shared_buffer(
+            worker,
+            &resource,
+            &fence,
+            &done,
+            65536,
+            &initial,
+            |_| Ok(()),
+        );
+        assert!(matches!(premature, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+        with_fenced_shared_buffer(
+            worker,
+            &resource,
+            &fence,
+            &done,
+            65536,
+            &initial,
+            |allocation| {
+                let replaced = [0x5a; PAYLOAD_BYTES];
+                let result = replace_shared_buffer(
+                    worker,
+                    &resource,
+                    &fence,
+                    &done,
+                    allocation.ready,
+                    &initial,
+                    &replaced,
+                )?;
+                assert_eq!(result.return_fence, 1);
+                Ok(())
+            },
+        )
+        .unwrap();
+        println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified | missing_consumer_fence=rejected | fenced_release=verified");
+    }
+
+    #[test]
+    fn fenced_allocation_requires_consumer_completion() {
+        assert!(verify_retirement(b"retired 1\n").is_ok());
+        assert!(
+            matches!(verify_retirement(b"consumer-incomplete\n"), Err(e) if e.kind() == io::ErrorKind::TimedOut)
+        );
+        assert!(verify_retirement(b"retired 0\n").is_err());
     }
 
     #[test]

@@ -185,7 +185,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap) {
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name) {
     Bytes expected{};
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
         throw std::runtime_error("Incomplete shared allocation input");
@@ -227,7 +227,13 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     ComPtr<ID3D12Fence> fence;
     check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)), "Create allocation fence");
     check(fence->Signal(1), "Publish shared allocation fence");
-    SharedHandle shared_resource, shared_fence;
+    SharedHandle shared_resource, shared_fence, shared_consumer;
+    ComPtr<ID3D12Fence> consumer;
+    if (consumer_name) {
+        check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&consumer)), "Create consumer fence");
+        check(device->CreateSharedHandle(consumer.Get(), nullptr, GENERIC_ALL, consumer_name, &shared_consumer.value),
+              "Publish VUMA-owned consumer fence");
+    }
     check(device->CreateSharedHandle(resource.Get(), nullptr, GENERIC_ALL, resource_name, &shared_resource.value),
           "Publish VUMA-owned resource");
     check(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, fence_name, &shared_fence.value),
@@ -237,14 +243,21 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared allocation");
     if (std::fgetc(stdin) != EOF || std::ferror(stdin))
         throw std::runtime_error("Unexpected shared allocation release input");
+    if (consumer) {
+        const auto value = consumer->GetCompletedValue();
+        const char* status = value == 1 ? "retired 1" : "consumer-incomplete";
+        if (std::puts(status) == EOF || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report shared retirement");
+    }
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 5 && std::wstring_view(argv[1]) == L"--allocate") {
+        if ((argc == 5 || argc == 6) && std::wstring_view(argv[1]) == L"--allocate") {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set allocation streams binary");
-            allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true));
+            allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
+                            argc == 6 ? argv[5] : nullptr);
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";
