@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Preserve sparse backing slots when callers reorder logical accesses.
+
 - Added live sparse stages driven by verified readbacks, retained-tile overwrites, and recovery after an unsignaled stage fence.
 
 - Reused one native D3D12 allocation across multiple exact-range patches and verified reseeding after a failed receipt.

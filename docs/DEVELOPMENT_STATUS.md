@@ -31,7 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
-- A Rust-driven live sparse session chose later tile offsets from verified outputs, overwrote one retained tile without remapping, and verified 32,768 bytes on GTX 1660. The reserved path used six mapping calls; the committed control used zero. A missing stage fence prevented publication, and a fresh worker completed the retry.
+- A Rust-driven live sparse session chose later tile offsets from verified outputs, overwrote one retained tile without remapping, preserved slot ownership across reordered requests, and verified 32,768 bytes on GTX 1660. The reserved path used six mapping calls; the committed control used zero. A missing stage fence prevented publication, and a fresh worker completed the retry.
 
 - A persistent dirty-copy session seeded one native buffer, applied three patches totaling 160 bytes, and verified 12,288 bytes across three readbacks on GTX 1660. The unsignaled second-patch test preserved pending epoch state and succeeded after reseeding a new worker from the last verified bytes.
 

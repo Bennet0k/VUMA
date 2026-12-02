@@ -146,6 +146,7 @@ fn parse(reply: &[u8]) -> io::Result<Completed> {
 const SESSION_RESOURCES: u8 = 3;
 const MAX_STAGES: usize = 16;
 
+#[derive(Clone, Copy)]
 pub struct TileAccess<'a> {
     pub resource: u8,
     pub tile: u8,
@@ -350,6 +351,8 @@ pub struct LiveInfo {
 pub struct LiveStage {
     pub fence: usize,
     pub mapping_calls: usize,
+    /// Physical slot used by each request, in input order.
+    pub slots: [usize; 2],
     pub outputs: [[u8; PAYLOAD_BYTES]; 2],
 }
 
@@ -438,6 +441,8 @@ impl LivePool<'_> {
     pub fn info(&self) -> &LiveInfo {
         &self.info
     }
+
+    /// Assign physical slots while preserving requested tiles and output order.
     pub fn submit(&mut self, stage: &[TileAccess<'_>; 2]) -> io::Result<LiveStage> {
         if self.failed {
             return Err(io::Error::new(
@@ -451,12 +456,18 @@ impl LivePool<'_> {
                 "sparse pool stage limit reached",
             ));
         }
-        let command = encode_stage(stage, self.owners)?;
+        let slots = select_slots(stage, self.owners);
+        let physical = if slots == [0, 1] {
+            *stage
+        } else {
+            [stage[1], stage[0]]
+        };
+        let command = encode_stage(&physical, self.owners)?;
         let mut expected = self.contents;
         let zeros = [0; PAYLOAD_BYTES];
         self.failed = true;
         writeln!(self.input, "{}", command.text)?;
-        for (access, contents) in stage.iter().zip(&mut expected) {
+        for (access, contents) in physical.iter().zip(&mut expected) {
             self.input.write_all(access.upload.unwrap_or(&zeros))?;
             if let Some(upload) = access.upload {
                 *contents = *upload;
@@ -485,8 +496,24 @@ impl LivePool<'_> {
         Ok(LiveStage {
             fence,
             mapping_calls,
-            outputs,
+            slots,
+            outputs: slots.map(|slot| outputs[slot]),
         })
+    }
+}
+
+fn select_slots(stage: &[TileAccess<'_>; 2], owners: [Option<Location>; 2]) -> [usize; 2] {
+    let owner = |access: TileAccess<'_>| {
+        owners
+            .iter()
+            .position(|&slot| slot == Some((access.resource, access.tile)))
+    };
+    if let Some(first) = owner(stage[0]) {
+        [first, 1 - first]
+    } else if let Some(second) = owner(stage[1]) {
+        [1 - second, second]
+    } else {
+        [0, 1]
     }
 }
 
@@ -502,6 +529,45 @@ fn read_line(output: impl BufRead) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reordering_logical_accesses_preserves_physical_slots_and_output_order() {
+        let first = [17; PAYLOAD_BYTES];
+        let second = [23; PAYLOAD_BYTES];
+        let mut input = Vec::new();
+        let mut reply = b"VUMA-SPARSE-NEXT/1 1 2\n".to_vec();
+        reply.extend_from_slice(&first);
+        reply.extend_from_slice(&second);
+        reply.extend_from_slice(b"VUMA-SPARSE-NEXT/1 2 0\n");
+        reply.extend_from_slice(&first);
+        reply.extend_from_slice(&second);
+        let mut output = reply.as_slice();
+        let mut pool = LivePool {
+            input: &mut input,
+            output: &mut output,
+            info: LiveInfo {
+                adapter: "fixture".into(),
+                mode: Mode::Reserved,
+                debug_layer: false,
+                allocated_bytes: 131072,
+            },
+            owners: [None; 2],
+            contents: [[0; PAYLOAD_BYTES]; 2],
+            completed: 0,
+            failed: false,
+        };
+        let access = |resource, upload| TileAccess {
+            resource,
+            tile: 0,
+            upload,
+        };
+        pool.submit(&[access(0, Some(&first)), access(1, Some(&second))])
+            .unwrap();
+        let swapped = pool.submit(&[access(1, None), access(0, None)]).unwrap();
+        assert_eq!(swapped.mapping_calls, 0);
+        assert_eq!(swapped.slots, [1, 0]);
+        assert_eq!(swapped.outputs, [second, first]);
+    }
+
     #[test]
     fn overwriting_the_same_tile_keeps_its_mapping() {
         let bytes = [17; PAYLOAD_BYTES];
