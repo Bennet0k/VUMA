@@ -21,4 +21,11 @@ try {
         throw 'D3D12 dirty copy verification failed.'
     }
     $result
+    $session = cargo run --quiet --locked -p vuma-cli -- gpu-dirty-session $worker $failure
+    if ($LASTEXITCODE -ne 0 -or !($session -match 'patches=3 \| initial_uploads=1 \| patch_bytes=160 \| verified_bytes=12288 \| fence=4') -or
+        !($session -match 'recovered from an unsignaled second patch') -or
+        ($RequireDebugLayer -and !($session -match 'debug_layer=enabled'))) {
+        throw 'D3D12 dirty session verification failed.'
+    }
+    $session
 } finally { Pop-Location }

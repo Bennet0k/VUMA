@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reused one native D3D12 allocation across multiple exact-range patches and verified reseeding after a failed receipt.
+
 - Connected recorded dirty ranges to verified D3D12 buffer copies and checked that a missing patch fence preserves the destination epoch.
 
 - Added a capped exact dirty-range policy and measured its metadata and transfer costs against interval and bitmap tracking.

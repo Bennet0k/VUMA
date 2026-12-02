@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A persistent dirty-copy session seeded one native buffer, applied three patches totaling 160 bytes, and verified 12,288 bytes across three readbacks on GTX 1660. The unsignaled second-patch test preserved pending epoch state and succeeded after reseeding a new worker from the last verified bytes.
+
 - `scripts/test-gpu-dirty-copy.ps1 -RequireDebugLayer` checked two patch paths on GTX 1660. The exact tracker submitted two 64-byte copies and the interval submitted a 4,096-byte copy. Both verified the full 4,096-byte readback. A missing patch fence left the destination epoch and counters unchanged before retry.
 
 - Adaptive admission used the live DXGI snapshot with two existing local buffers. Both victim choices, direct admission, and staged admission passed on GTX 1660 with debug validation.

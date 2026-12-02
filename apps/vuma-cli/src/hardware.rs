@@ -646,12 +646,7 @@ pub fn run_dirty_copy(worker: &Path, failure: Option<&Path>) -> Result<(), Box<d
         ("exact", DirtyTracking::ExactRanges),
         ("interval", DirtyTracking::Interval),
     ] {
-        let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, policy);
-        let id = runtime.create_buffer(LEN as u64)?;
-        let page = runtime.create_page()?;
-        runtime.map_buffer_page(id, 0, page, Access::ReadWrite)?;
-        runtime.write_buffer(Side::Cpu, id, 0, &initial)?;
-        runtime.read_buffer(Side::Gpu, id, 0, &mut [0])?;
+        let (mut runtime, id, page) = seed_dirty_copy(policy, &initial)?;
         runtime.write_buffer(Side::Cpu, id, 0, &[17; 64])?;
         runtime.write_buffer(Side::Cpu, id, (LEN - 64) as u64, &[83; 64])?;
         let sync = |runtime: &mut Runtime, worker: &Path| {
@@ -685,6 +680,111 @@ pub fn run_dirty_copy(worker: &Path, failure: Option<&Path>) -> Result<(), Box<d
         }
         println!("PASS | tracking={name} | patch_bytes={} | runs={} | verified_bytes={LEN} | fence=2 | debug_layer={}",
             report.patch_bytes, report.runs, if report.debug_layer { "enabled" } else { "unavailable" });
+    }
+    Ok(())
+}
+
+fn seed_dirty_copy(
+    policy: vuma_core::DirtyTracking,
+    initial: &[u8; workload::PAYLOAD_BYTES],
+) -> Result<(Runtime, vuma_core::BufferId, vuma_core::PhysicalPageId), vuma_core::Error> {
+    let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, policy);
+    let id = runtime.create_buffer(initial.len() as u64)?;
+    let page = runtime.create_page()?;
+    runtime.map_buffer_page(id, 0, page, Access::ReadWrite)?;
+    runtime.write_buffer(Side::Cpu, id, 0, initial)?;
+    runtime.read_buffer(Side::Gpu, id, 0, &mut [0])?;
+    Ok((runtime, id, page))
+}
+
+fn sync_patch(
+    runtime: &mut Runtime,
+    page: vuma_core::PhysicalPageId,
+    session: &mut vuma_d3d12::patch::Session<'_>,
+) -> io::Result<vuma_d3d12::patch::Completed> {
+    runtime
+        .sync_external(page, Side::Gpu, |runs, backing| {
+            let fresh = backing[..workload::PAYLOAD_BYTES]
+                .try_into()
+                .expect("fixed dirty-copy size");
+            session.patch(fresh, runs)
+        })
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("expected pending dirty runs"))
+}
+
+pub fn run_dirty_session(worker: &Path, failure: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    use vuma_core::DirtyTracking;
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let initial: [u8; LEN] = std::array::from_fn(|i| (i % 251) as u8);
+    let (mut runtime, buffer, page) = seed_dirty_copy(DirtyTracking::ExactRanges, &initial)?;
+    let alias = runtime.create_buffer(LEN as u64)?;
+    runtime.map_buffer_page(alias, 0, page, Access::ReadWrite)?;
+    let uploads = runtime.transfers().upload_bytes;
+    let operations = [
+        (buffer, 0, &[17; 64][..]),
+        (alias, (LEN - 64) as u64, &[83; 64][..]),
+        (buffer, 256, &[29; 32][..]),
+    ];
+    let debug_layer = vuma_d3d12::patch::run_session(worker, &initial, |session| {
+        let mut debug_layer = true;
+        for (index, (id, offset, data)) in operations.iter().enumerate() {
+            runtime
+                .write_buffer(Side::Cpu, *id, *offset, data)
+                .map_err(io::Error::other)?;
+            let receipt = sync_patch(&mut runtime, page, session)?;
+            if receipt.fence != index + 2 {
+                return Err(io::Error::other("dirty session completed a stale fence"));
+            }
+            debug_layer &= receipt.debug_layer;
+        }
+        Ok(debug_layer)
+    })?;
+    let count = operations.len();
+    let bytes = runtime.transfers().upload_bytes - uploads;
+    let epochs = runtime.page_epochs(page)?;
+    if epochs.cpu != epochs.gpu || bytes != 160 {
+        return Err(vuma_core::Error::VerificationFailed.into());
+    }
+    println!("PASS | patches={count} | initial_uploads=1 | patch_bytes={bytes} | verified_bytes={} | fence={} | debug_layer={}",
+        count * LEN, count + 1, if debug_layer { "enabled" } else { "unavailable" });
+
+    if let Some(bad_worker) = failure {
+        let (mut runtime, id, page) = seed_dirty_copy(DirtyTracking::ExactRanges, &initial)?;
+        let mut previous = initial;
+        let mut pending = None;
+        let failed = vuma_d3d12::patch::run_session(bad_worker, &initial, |session| {
+            runtime
+                .write_buffer(Side::Cpu, id, 0, &[3; 64])
+                .map_err(io::Error::other)?;
+            sync_patch(&mut runtime, page, session)?;
+            runtime
+                .read_buffer(Side::Cpu, id, 0, &mut previous)
+                .map_err(io::Error::other)?;
+            runtime
+                .write_buffer(Side::Cpu, id, 128, &[47; 32])
+                .map_err(io::Error::other)?;
+            pending = Some((
+                runtime.page_epochs(page).map_err(io::Error::other)?,
+                runtime.transfers(),
+            ));
+            sync_patch(&mut runtime, page, session)
+        });
+        if !matches!(failed, Err(error) if error.to_string().contains("without signaling its patch fence"))
+            || pending != Some((runtime.page_epochs(page)?, runtime.transfers()))
+        {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+        let retry = vuma_d3d12::patch::run_session(worker, &previous, |session| {
+            sync_patch(&mut runtime, page, session)
+        })?;
+        let epoch = runtime.page_epochs(page)?;
+        if retry.fence != 2 || retry.patch_bytes != 32 || epoch.cpu != epoch.gpu {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+        println!(
+            "Dirty session recovered from an unsignaled second patch using the last verified bytes"
+        );
     }
     Ok(())
 }

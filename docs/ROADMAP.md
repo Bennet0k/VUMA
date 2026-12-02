@@ -53,6 +53,7 @@ The CPU buffer milestone is tested. The hardware compute and sparse workloads us
 - [x] Reject an unsignaled GPU fence without publishing a result, and relinquish the isolated worker process without reusing its resources.
 - [x] Verify the standalone probe and Rust path with the D3D12 debug layer on GTX 1660.
 - [x] Feed the recorded dirty runs to D3D12 buffer copies and publish the destination epoch after confirmed readback.
+- [x] Reuse one native buffer across verified patches and reseed a replacement from the last verified data after a failed fence.
 
 The hardware path covers one synchronous committed-buffer workload. The workspace version is still `0.0.1-alpha`.
 
