@@ -20,7 +20,8 @@ $scripts = @(
     'test-gpu-queues',
     'test-gpu-adapter',
     'test-gpu-texture',
-    'test-gpu-dirty-copy'
+    'test-gpu-dirty-copy',
+    'test-gpu-shared'
 )
 $adapterSelection = 'VUMA_D3D12_ADAPTER_INDEX'
 $previousAdapter = [Environment]::GetEnvironmentVariable($adapterSelection, 'Process')

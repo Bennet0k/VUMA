@@ -119,13 +119,14 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify five BC1 mip levels down to 1 × 1 and replace the final level while preserving the other four.
 - [x] Verify native queue handles, fence receipts, and worker restart without changing caller data on failure.
 - [x] Verify the optional native residency entry point from a separate C++ client and from the extracted Windows package.
+- [x] Open a caller-owned D3D12 buffer on the same adapter. Verify producer fences, byte-exact readback, and reuse by the owner from a separate process.
 - [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
 
 
 ## Phase 9 · Stabilization
 
 - [x] Verify automated CPU workspace checks on Windows and Linux.
-- [x] Run eight hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
+- [x] Run nine hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [x] Measure and publish host-side timings for fresh and pooled queue workers.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.

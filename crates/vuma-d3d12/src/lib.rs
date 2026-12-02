@@ -15,6 +15,7 @@ mod queue_session;
 pub mod queues;
 pub mod residency;
 pub mod schedule;
+pub mod shared;
 pub mod sparse;
 pub mod texture;
 use vuma_core::workload::PAYLOAD_BYTES;

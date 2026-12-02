@@ -34,6 +34,12 @@ Use `vuma_d3d12::residency::run_pair_live` when the next payload depends on the 
 
 Native clients can resolve the optional ABI 1 export `vuma_adapter_residency_pair` from the DLL. Supply the packaged residency worker and up to 32 ordered request records. Each record selects slot 0 or 1 and carries 4 KiB of input and a shared local allocation limit. The input array stays read-only. Receipts include the latest observed local budget and usage, placement, evicted slot mask, and completed fence. VUMA writes them only after the entire call passes verification. The worker owns both GPU buffers for the duration of the call.
 
+## Caller-owned D3D12 buffers
+
+Use `vuma_d3d12::shared::verify_shared_buffer` with the native shared-read worker and a named resource and fence on the same adapter. The caller creates and owns both objects. Hand off a 4 KiB buffer in COMMON state and advance the owner fence after the writes complete. Keep the handles alive and suspend other use until the verified readback returns. The reader waits up to 250 ms for the owner fence before submitting any copy. A successful read returns the resource to COMMON and checks its contents against the expected bytes. Treat any failure after reader submission as unconfirmed completion.
+
+Reproduce with `scripts/test-gpu-shared.ps1 -RequireDebugLayer`. The external owner runs in a separate process and reuses the same allocation for a second payload after the first readback. [D3D12 shared handles](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createsharedhandle)
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

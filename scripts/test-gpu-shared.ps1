@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: MPL-2.0
+
+param([switch]$RequireDebugLayer)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'gpu-build.ps1')
+$root = Split-Path $PSScriptRoot -Parent
+$out = Join-Path $root 'target/gpu-shared'
+$owner = Join-Path $out 'owner.exe'
+$worker = Join-Path $out 'worker.exe'
+Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_owner.cpp') -Output $owner
+Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $worker
+
+$previousOwner = $env:VUMA_SHARED_OWNER
+$previousWorker = $env:VUMA_SHARED_WORKER
+$previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
+Push-Location $root
+try {
+    $env:VUMA_SHARED_OWNER = $owner
+    $env:VUMA_SHARED_WORKER = $worker
+    $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::verifies_buffer_from_independent_d3d12_owner -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Independent D3D12 owner verification failed.' }
+} finally {
+    $env:VUMA_SHARED_OWNER = $previousOwner
+    $env:VUMA_SHARED_WORKER = $previousWorker
+    $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+    Pop-Location
+}
