@@ -117,3 +117,37 @@ pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Er
         8 * PAGE, result.allocated_bytes, result.mapping_calls, 4 * LEN);
     Ok(())
 }
+
+pub fn run_residency(worker: &Path, cap: u64) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::residency::{self, Placement};
+    let budget = residency::budget(worker)?;
+    let placement = residency::choose(budget.local, cap);
+    let initial: [u8; workload::PAYLOAD_BYTES] =
+        workload::initial().try_into().expect("fixed workload size");
+    let report = residency::exercise(worker, placement, &initial)?;
+    let labels: &[&str] = if placement == Placement::Resident {
+        &["before", "active", "evicted", "restored"]
+    } else {
+        &["before", "active"]
+    };
+    println!(
+        "Hardware residency | debug_layer={} | placement={placement:?} | policy_cap_bytes={cap}",
+        if report.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        }
+    );
+    for (stage, sample) in labels.iter().zip(report.snapshots) {
+        println!(
+            "{stage} | local_budget={} local_usage={} non_local_budget={} non_local_usage={}",
+            sample.local.bytes, sample.local.usage, sample.non_local.bytes, sample.non_local.usage
+        );
+    }
+    let count = u32::from(placement == Placement::Resident);
+    println!(
+        "PASS | bytes_verified={} | evict_calls={count} | make_resident_calls={count}",
+        report.readback.len()
+    );
+    Ok(())
+}

@@ -18,6 +18,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Unconfirmed D3D12 completion | HARDWARE_VALIDATED | An unsignaled fence on the GTX 1660 preserved the page and epochs in the Rust runtime. A new worker completed a retry on the same host page. |
 | Standalone sparse D3D12 probe | HARDWARE_VALIDATED | GTX 1660, 262,144-byte reserved buffer backed by one 65,536-byte heap tile, three mapping calls, and 8,192 checked bytes |
 | Rust-driven sparse pool | HARDWARE_VALIDATED | Two live buffers, two heap tiles, fences 1 and 2, four mapping operations and 16,384 checked bytes. Committed control passed. |
+| DXGI budget and residency probe | HARDWARE_VALIDATED | Local and non-local budget snapshots, one controlled Evict/MakeResident cycle, and a staged copy with a zero local policy cap. Both paths verified 4,096 bytes. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
 
@@ -32,9 +33,11 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 - `scripts/test-gpu.ps1` built HLSL with DXC and the probe with MSVC, then validated GPU results. With Windows Graphics Tools installed, the first debug-layer run flagged the DEFAULT buffer's initial state. The probe now starts that buffer in COMMON, explicitly transitions it to COPY_DEST, and passes debug-layer validation.
 - `scripts/test-gpu-runtime.ps1 -RequireDebugLayer` ran an opt-in hardware integration test. The forced timeout left bytes, epochs, and simulated counters unchanged. A retry through a new worker succeeded on the same runtime page. The script also verified the CLI path with one 4,096-byte hardware upload and one 4,096-byte hardware readback.
 - `scripts/test-gpu-sparse.ps1 -RequireDebugLayer -RequireSparse` verified two transfers with a committed buffer and then with a reserved buffer. Physical tile 0 was first mapped at virtual tile 1, then unmapped and safely reused at virtual tile 3 after fence 1. Both readbacks matched, and fence 2 completed with no debug warnings or errors.
+- `scripts/test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse` verified the Rust-driven shared heap and forced committed comparison.
+- `scripts/test-gpu-residency.ps1 -RequireDebugLayer` exercised D3D12 eviction and restoration after the first fence, then verified the staged copy when an artificial policy cap disallowed local allocation.
 
 During development, Clippy flagged alignment syntax and a deprecated atomic method. Both were corrected. The Monitor smoke test initially hit an ambiguous Windows Forms font constructor. Explicit argument types fixed the failure. The captured dashboard was inspected after forcing visible layout for screenshot capture.
 
 ## Boundaries and next checkpoint
 
-The Rust sparse path covers the fixed synchronous two-allocation workload. The original compute workload uses committed resources. Additional hardware vendors and live adapters remain unvalidated. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+The Rust sparse path covers the fixed synchronous two-allocation workload. The residency test covers one GPU buffer and a staged alternative. Adaptive migration and cross-vendor validation remain open. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).

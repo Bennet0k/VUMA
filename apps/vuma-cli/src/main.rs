@@ -30,9 +30,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, flag] if cmd == "gpu-sparse" && flag == "--committed" => {
             hardware::run_sparse(worker.as_ref(), true)?
         }
+        [cmd, worker, cap] if cmd == "gpu-residency" => {
+            hardware::run_residency(worker.as_ref(), cap.parse()?)?
+        }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-residency <worker> <local-cap-bytes>]"
                 .into(),
         ),
     }

@@ -10,6 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub mod residency;
 pub mod sparse;
 use vuma_core::workload::PAYLOAD_BYTES;
 
@@ -58,6 +59,12 @@ fn run_worker(
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     data: &[u8],
 ) -> io::Result<Vec<u8>> {
+    if !cfg!(target_os = "windows") {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "D3D12 requires Windows",
+        ));
+    }
     let mut child = Command::new(worker.canonicalize()?)
         .args(args)
         .stdin(Stdio::piped())

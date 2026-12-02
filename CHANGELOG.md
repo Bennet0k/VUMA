@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a DXGI budget and residency test with fence-ordered eviction, restoration, and a staged fallback under an artificial local policy cap.
+
 - Validated a Rust-driven sparse workload with two live buffers, a shared tile heap, and fence-safe slot reuse.
 
 - Added a standalone D3D12 sparse buffer probe. The GTX 1660 reused one 64 KiB heap tile across two virtual offsets with validated fence ordering and readback. A committed control path runs alongside it.

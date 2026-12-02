@@ -7,7 +7,7 @@
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
-| 5 · 0.5 | Placement and residency | Measure budget pressure, eviction, migration, and staged fallback. |
+| 5 · 0.5 | Placement and residency | A budget-driven single-buffer residency test and staged fallback passed on GTX 1660. Adaptive migration across live allocations remains open. |
 | 6 · 0.6 | Asynchronous execution | Validate dependency graph, overlapping queues, and backpressure. |
 | 7 · 0.7 | Monitor | Synthetic dashboard available. Live telemetry, replay, and diagnostic views pending. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
@@ -64,3 +64,11 @@ The hardware path covers one synchronous committed-buffer workload. The workspac
 - [x] Verify two shared heap slots, reusing one after fence 1 while the other allocation stays live and retains its data.
 
 The verified workload is synchronous and uses a fixed two-stage plan. A general persistent tile allocator and cross-vendor validation remain open.
+
+## Phase 5 · Placement and residency
+
+- [x] Query actual local and non-local segment budget and usage from the selected DXGI adapter.
+- [x] Choose a committed GPU buffer only when the observed local headroom and the local policy cap allow it.
+- [x] Exercise `Evict` and `MakeResident` on a completed local buffer and verify that readback preserves the data.
+- [x] Force the upload-heap path with an artificial zero local cap. Keep the system budget and reservations untouched.
+- [ ] Integrate repeated budget updates and selection of migration or eviction victims across live runtime allocations.

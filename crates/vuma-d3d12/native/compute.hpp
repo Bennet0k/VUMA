@@ -115,6 +115,7 @@ struct ComputeResult {
 
 struct Hardware {
     ComPtr<ID3D12Device> device;
+    ComPtr<IDXGIAdapter1> dxgi;
     DXGI_ADAPTER_DESC1 adapter;
     bool debug_layer;
 };
@@ -128,6 +129,7 @@ static Hardware select_hardware() {
     ComPtr<IDXGIFactory4> factory;
     check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
     ComPtr<ID3D12Device> device;
+    ComPtr<IDXGIAdapter1> selected_adapter;
     DXGI_ADAPTER_DESC1 selected{};
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -139,11 +141,12 @@ static Hardware select_hardware() {
         if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
         if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
             selected = desc;
+            selected_adapter = adapter;
             break;
         }
     }
     if (!device) throw std::runtime_error("No hardware D3D12 adapter found");
-    return {device, selected, debug != nullptr};
+    return {device, selected_adapter, selected, debug != nullptr};
 }
 
 [[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
