@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a history selector for the 30 most recent reports observed by the live Monitor.
+
 - Added verified two-queue workloads up to 8 MiB per job and recorded 15 calibrated overlap measurements.
 
 - Added a five-step residency session with repeated DXGI budget queries, two eviction and restoration cycles, and audited readbacks.

@@ -9,7 +9,7 @@
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Three larger workloads passed calibrated timing checks. Cross-session pooling remains open. |
-| 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. Playback history and broader views remain open. |
+| 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. The follow view retains 30 captures. Broader diagnostics remain open. |
 | 8 · 0.8 | Compatibility integration | Verified the synchronous C ABI with a native client. External runtime integration remains open. |
 | 9 · 0.9-beta | Stabilization | The hardware suite, 32-batch queue stress, and local Windows package passed on GTX 1660. Cross-vendor tests and broader profiling remain open. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
@@ -92,7 +92,8 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 
 - [x] Capture verified hardware queue timings as local JSON and replay them in the desktop Monitor.
 - [x] Follow successive verified local report replacements via a desktop timer.
-- [ ] Add playback history and diagnostic views for more hardware workloads.
+- [x] Browse previously received captures while the feed continues.
+- [ ] Add diagnostic views for more hardware workloads.
 
 
 ## Phase 8 · Compatibility integration

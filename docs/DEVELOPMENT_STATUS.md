@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- Monitor smoke tests passed for simulation, file replay, and live capture history. The history test kept a selected capture during a new arrival and returned to the newest report on request.
+
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer -OverlapReport target/queue-wide.csv` checked 15 wide-batch samples at three sizes on GTX 1660. The estimated interval intersection was zero in every sample. [Wide overlap data](benchmarks/queue-overlap-wide.csv)
 
 - The repeated DXGI residency session alternated local and staged placements over five observations. Rust checked the decisions and 28,672 bytes, including data verified immediately after each of two restorations.

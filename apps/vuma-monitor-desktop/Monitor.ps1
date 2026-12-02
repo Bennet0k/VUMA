@@ -38,7 +38,8 @@ $layout.Padding = [Windows.Forms.Padding]::new(24)
 $layout.ColumnCount = 1
 $layout.RowCount = 5
 $tableHeight = if ($QueueReport) { 180 } else { 142 }
-foreach ($height in 90, 46, 0, $tableHeight, 30) {
+$toolbarHeight = if ($Follow) { 80 } else { 46 }
+foreach ($height in 90, $toolbarHeight, 0, $tableHeight, 30) {
     $style = if ($height) { [Windows.Forms.RowStyle]::new('Absolute', $height) } else { [Windows.Forms.RowStyle]::new('Percent', 100) }
     [void]$layout.RowStyles.Add($style)
 }
@@ -79,6 +80,21 @@ $toolbar.Controls.Add($refresh)
 $status = New-MonitorLabel 'Ready' $coherencyColor 10 Bold
 $status.Location = [Drawing.Point]::new(160, 7)
 $toolbar.Controls.Add($status)
+
+$script:captures = [Collections.Generic.List[object]]::new()
+$script:updatingHistory = $false
+if ($Follow) {
+    $history = [Windows.Forms.ComboBox]::new()
+    $history.Location = [Drawing.Point]::new(0, 40)
+    $history.Size = [Drawing.Size]::new(330, 28)
+    $history.AccessibleName = 'Captured reports'
+    $history.DropDownStyle = 'DropDownList'
+    $history.BackColor = $surface
+    $history.ForeColor = $primary
+    [void]$history.Items.Add('Follow latest capture')
+    $history.SelectedIndex = 0
+    $toolbar.Controls.Add($history)
+}
 
 $chart = New-Object Windows.Forms.DataVisualization.Charting.Chart
 $chart.Dock = 'Fill'
@@ -140,7 +156,8 @@ function Read-QueueCapture {
     try {
         if ($stream.Length -gt 65536) { throw 'The VUMA capture grew beyond 64 KiB.' }
         $reader = [IO.StreamReader]::new($stream)
-        try { $report = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+        try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+        $report = $content | ConvertFrom-Json
     } finally { $stream.Dispose() }
     if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queues' -or
         $report.correct -isnot [bool] -or !$report.correct -or
@@ -150,15 +167,19 @@ function Read-QueueCapture {
     }
 
     $summary = 'Copy fence {0}  /  Compute fence {1}  /  {2:N0} verified bytes' -f $report.copy_fence, $report.compute_fence, $report.bytes_verified
-    if ($report.capture_index -is [int] -and $report.capture_index -ge 1) {
+    $label = 'Capture at {0:HH:mm:ss.fff}' -f (Get-Date)
+    if (($report.capture_index -is [int] -or $report.capture_index -is [long]) -and $report.capture_index -ge 1) {
         $summary += '  /  Capture {0}' -f $report.capture_index
+        $label = 'Capture {0} at {1:HH:mm:ss.fff}' -f $report.capture_index, (Get-Date)
     }
-    if ($null -eq $report.timings) {
-        Clear-MonitorRows
-        $footer.Text = $summary
-        $status.Text = 'Verified capture. GPU timestamps were unavailable.'
-        return
+    $capture = [pscustomobject]@{
+        Content = $content
+        Label = $label
+        Summary = $summary
+        Jobs = $report.jobs
+        Rows = @()
     }
+    if ($null -eq $report.timings) { return $capture }
     if ($report.timings.Count -ne $report.jobs) { throw 'Timing rows do not match the capture job count.' }
     $rows = foreach ($index in 0..($report.jobs - 1)) {
         foreach ($stage in 'Upload', 'Compute', 'Readback') {
@@ -178,24 +199,64 @@ function Read-QueueCapture {
             }
         }
     }
+    $capture.Rows = @($rows)
+    return $capture
+}
+
+function Show-QueueCapture($capture) {
     Clear-MonitorRows
-    $footer.Text = $summary
-    foreach ($row in $rows) {
+    $status.ForeColor = $coherencyColor
+    $footer.Text = $capture.Summary
+    if (!$capture.Rows.Count) {
+        $status.Text = 'Verified capture. GPU timestamps were unavailable.'
+        return
+    }
+    foreach ($row in $capture.Rows) {
         [void]$chart.Series[$row.Stage].Points.AddXY(('Job {0}' -f $row.Job), $row.Duration)
         $item = $table.Items.Add([string]$row.Job)
         foreach ($value in $row.Stage, ('{0:N0}' -f $row.Begin), ('{0:N0}' -f $row.End), ('{0:N2}' -f $row.Duration)) {
             [void]$item.SubItems.Add($value)
         }
     }
-    if ($SmokeTest -and ($table.Items.Count -ne (3 * $report.jobs) -or
-        $chart.Series['Compute'].Points.Count -ne $report.jobs)) { throw 'Failed to render hardware capture.' }
-    $status.Text = '{0} hardware jobs match CPU Reference' -f $report.jobs
+    if ($SmokeTest -and ($table.Items.Count -ne (3 * $capture.Jobs) -or
+        $chart.Series['Compute'].Points.Count -ne $capture.Jobs)) { throw 'Failed to render hardware capture.' }
+    $status.Text = '{0} hardware jobs match CPU Reference' -f $capture.Jobs
 }
 
 function Clear-MonitorRows {
     $table.Items.Clear()
     foreach ($series in $chart.Series) { $series.Points.Clear() }
     $footer.Text = ''
+}
+
+function Show-SelectedCapture {
+    if (!$script:captures.Count) { return }
+    $index = [Math]::Max(0, $history.SelectedIndex - 1)
+    Show-QueueCapture $script:captures[$index]
+}
+
+function Add-QueueCapture($capture) {
+    if ($script:captures.Count -and $script:captures[0].Content -ceq $capture.Content) {
+        Show-SelectedCapture
+        return
+    }
+    $selection = $history.SelectedIndex
+    $script:captures.Insert(0, $capture)
+    if ($script:captures.Count -gt 30) { $script:captures.RemoveAt(30) }
+    $script:updatingHistory = $true
+    $history.BeginUpdate()
+    try {
+        $history.Items.Clear()
+        [void]$history.Items.Add('Follow latest capture')
+        foreach ($entry in $script:captures) { [void]$history.Items.Add($entry.Label) }
+        $history.SelectedIndex = if ($selection -gt 0) {
+            [Math]::Min($selection + 1, $script:captures.Count)
+        } else { 0 }
+    } finally {
+        $history.EndUpdate()
+        $script:updatingHistory = $false
+    }
+    Show-SelectedCapture
 }
 
 $script:lastCaptureWrite = $null
@@ -212,7 +273,8 @@ function Update-Monitor {
                 return
             }
             $changedAt = [IO.File]::GetLastWriteTimeUtc($QueueReport)
-            Read-QueueCapture
+            $capture = Read-QueueCapture
+            if ($Follow) { Add-QueueCapture $capture } else { Show-QueueCapture $capture }
             $script:lastCaptureWrite = $changedAt
             return
         }
@@ -248,6 +310,9 @@ function Update-Monitor {
 $refresh.Add_Click({ Update-Monitor })
 $timer = $null
 if ($Follow) {
+    $history.Add_SelectedIndexChanged({
+        if (!$script:updatingHistory) { Show-SelectedCapture }
+    })
     $timer = New-Object Windows.Forms.Timer
     $timer.Interval = 400
     $timer.Add_Tick({
@@ -271,6 +336,26 @@ try {
         }
         Update-Monitor
         Update-Monitor
+        if ($Follow) {
+            $saved = $script:captures[0]
+            $history.SelectedIndex = 1
+            $fixture = [pscustomobject]@{
+                Content = 'smoke-test-capture'
+                Label = 'Smoke test capture'
+                Summary = 'Smoke test capture'
+                Jobs = $saved.Jobs
+                Rows = $saved.Rows
+            }
+            Add-QueueCapture $fixture
+            if ($history.SelectedIndex -ne 2 -or $footer.Text -ne $saved.Summary) {
+                throw 'Monitor did not retain the selected capture during a live update.'
+            }
+            $history.SelectedIndex = 0
+            if ($footer.Text -ne $fixture.Summary) { throw 'Monitor did not return to the latest capture.' }
+            $script:captures.RemoveAt(0)
+            $history.Items.RemoveAt(1)
+            Show-SelectedCapture
+        }
         if ($Screenshot) {
             $form.Show()
             [Windows.Forms.Application]::DoEvents()
