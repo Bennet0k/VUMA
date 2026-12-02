@@ -104,3 +104,45 @@ fn interactive_queue_discards_a_failed_worker_and_reopens() {
     verify(replacement.submit(&batch).unwrap());
     replacement.finish().unwrap();
 }
+
+#[test]
+#[ignore = "requires a native queue worker and a hardware adapter"]
+fn queue_pool_reuses_and_rotates_native_workers() {
+    use vuma_d3d12::queues::{SessionPool, MAX_BATCHES};
+    let worker = artifact("VUMA_D3D12_TEST_QUEUE_WORKER");
+    let shader = artifact("VUMA_D3D12_TEST_QUEUE_SHADER");
+    let pool = SessionPool::new(&worker, &shader).unwrap();
+    let require_debug = env::var("VUMA_D3D12_TEST_QUEUE_DEBUG").as_deref() == Ok("1");
+    for index in 0..=MAX_BATCHES {
+        let mut lease = pool.try_lease().unwrap();
+        let same_generation = index < MAX_BATCHES;
+        assert_eq!(lease.generation(), if same_generation { 1 } else { 2 });
+        assert!(
+            matches!(pool.try_lease(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
+        );
+        assert_eq!(
+            pool.shutdown().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let batch = [
+            [index as u8; workload::PAYLOAD_BYTES],
+            [255 - index as u8; workload::PAYLOAD_BYTES],
+        ];
+        let receipt = lease.submit(&batch).unwrap();
+        assert!(!require_debug || receipt.debug_layer);
+        let completed = if same_generation { index + 1 } else { 1 };
+        assert_eq!(
+            (receipt.copy_fence, receipt.compute_fence),
+            (4 * completed, 2 * completed)
+        );
+        for (input, output) in batch.iter().zip(receipt.outputs) {
+            assert_eq!(
+                workload::run_with_input(Backend::Reference, input)
+                    .unwrap()
+                    .output,
+                output
+            );
+        }
+    }
+    pool.shutdown().unwrap();
+}

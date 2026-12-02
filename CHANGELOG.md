@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a one-worker D3D12 session pool with exclusive leases and bounded rotation.
+
 - Added a separately labeled software WARP mode to the standalone D3D12 probe.
 
 - Reuse released guest virtual ranges while preserving alignment, allocation identity, and mapping lifetimes.

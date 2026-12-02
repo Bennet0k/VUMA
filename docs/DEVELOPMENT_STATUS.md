@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The queue pool admitted 33 separate leases on GTX 1660. The first 32 continued one native fence sequence. The next lease received a fresh worker generation with copy fence 4 and compute fence 2. All 270,336 bytes matched CPU Reference.
+
 - All 21 entries passed in a three-pass run of the seven-check hardware suite on GTX 1660 with the debug layer and sparse resources required.
 - The standalone probe also passed separately on the Microsoft Basic Render Driver via WARP. The software run checked 4,096 bytes with the D3D12 debug layer.
 

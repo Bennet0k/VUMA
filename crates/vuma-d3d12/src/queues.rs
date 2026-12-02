@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-pub use crate::queue_session::Session;
+pub use crate::queue_session::{Lease, Session, SessionPool};
 use crate::schedule::{self, Engine, Node};
 use crate::{run_worker, run_worker_with_reply_limit};
 use std::{
@@ -193,7 +193,7 @@ fn decode_session(reply: &[u8], batches: usize) -> io::Result<Completed> {
     })
 }
 
-fn workload_plan(count: usize) -> io::Result<String> {
+pub(crate) fn workload_plan(count: usize) -> io::Result<String> {
     // Node order admits the next upload before any readback. The worker ABI
     // encodes stages as 3*job + {upload, compute, readback}.
     let mut nodes = Vec::new();

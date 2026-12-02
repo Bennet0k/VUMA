@@ -54,6 +54,7 @@ try {
             VUMA_D3D12_TEST_QUEUE_FAILURE = $failureWorker
             VUMA_D3D12_TEST_QUEUE_WORKER = $worker
             VUMA_D3D12_TEST_QUEUE_SHADER = $shader
+            VUMA_D3D12_TEST_QUEUE_DEBUG = [string][int][bool]$RequireDebugLayer
         }
         $original = @{}
         try {
@@ -63,6 +64,9 @@ try {
             }
             cargo test --quiet --locked -p vuma-d3d12 --test hardware interactive_queue_discards_a_failed_worker_and_reopens -- --ignored
             if ($LASTEXITCODE -ne 0) { throw 'Interactive worker failure recovery was not verified.' }
+            cargo test --quiet --locked -p vuma-d3d12 --test hardware queue_pool_reuses_and_rotates_native_workers -- --ignored --exact
+            if ($LASTEXITCODE -ne 0) { throw 'GPU pool reuse and rotation were not verified.' }
+            Write-Output 'PASS | logical_sessions=33 | worker_generations=2 | bytes_verified=270336'
         } finally {
             foreach ($name in $original.Keys) {
                 [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process')

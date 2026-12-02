@@ -8,7 +8,7 @@
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
-| 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Three larger workloads passed calibrated timing checks. A live worker keeps resources across independent requests. |
+| 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Three larger workloads passed calibrated timing checks. A bounded pool retains one GPU worker across independent sessions. |
 | 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. The follow view retains 30 captures. Broader diagnostics remain open. |
 | 8 · 0.8 | Compatibility integration | Verified the synchronous C ABI with a native client. External runtime integration remains open. |
 | 9 · 0.9-beta | Stabilization | The hardware suite, 32-batch queue stress, and local Windows package passed on GTX 1660. Cross-vendor tests and broader profiling remain open. |
@@ -88,7 +88,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Verify two buffers at sizes up to 8 MiB per job and measure calibrated compute/upload overlap.
 - [x] Keep resources across independent host requests within one worker and require fresh fences for each reply.
 - [x] Discard a failed worker and verify successful output after reopening a session.
-- [ ] Pool resources across separately opened worker sessions.
+- [x] Reuse one worker across 32 independently opened sessions and confirm rotation to a fresh generation at the limit.
 
 ## Phase 7 · Monitor
 

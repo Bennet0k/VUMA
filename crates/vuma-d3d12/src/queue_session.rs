@@ -2,16 +2,16 @@
 
 use crate::{
     invalid_reply,
-    queues::{Completed, MAX_BATCHES, MAX_JOBS},
+    queues::{workload_plan, Completed, MAX_BATCHES, MAX_JOBS},
     wait_bounded, WORKER_TIMEOUT,
 };
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
-        MutexGuard,
+        Mutex, MutexGuard, TryLockError,
     },
     thread,
 };
@@ -27,11 +27,7 @@ enum Reply {
 /// An isolated GPU worker that retains resources between separately supplied
 /// batches. The session holds its queue's admission slot until it is dropped.
 pub struct Session<'a> {
-    child: Child,
-    input: Option<SyncSender<Batch>>,
-    replies: Receiver<io::Result<Reply>>,
-    debug_layer: bool,
-    completed: usize,
+    worker: Connection,
     _admission: MutexGuard<'a, ()>,
 }
 
@@ -42,6 +38,120 @@ impl<'a> Session<'a> {
         plan: &str,
         admission: MutexGuard<'a, ()>,
     ) -> io::Result<Self> {
+        Ok(Self {
+            worker: Connection::start(worker, shader, plan)?,
+            _admission: admission,
+        })
+    }
+
+    /// Submit an independent batch and wait for both completion fences.
+    pub fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
+        self.worker.submit(batch)
+    }
+
+    /// Close the request stream and verify that the worker exited successfully.
+    pub fn finish(self) -> io::Result<()> {
+        self.worker.finish()
+    }
+}
+
+/// Keep one initialized worker available across exclusive logical sessions.
+/// A pool is tied to one executable and shader and holds at most one worker.
+pub struct SessionPool {
+    worker: PathBuf,
+    shader: PathBuf,
+    slot: Mutex<Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    generation: u64,
+    connection: Option<Connection>,
+}
+
+/// An exclusive lease of the pool's current worker. Releasing it leaves the
+/// worker idle for another lease. A lease never resubmits a failed batch.
+pub struct Lease<'a> {
+    slot: MutexGuard<'a, Slot>,
+}
+
+impl SessionPool {
+    pub fn new(worker: &Path, shader: &Path) -> io::Result<Self> {
+        Ok(Self {
+            worker: worker.canonicalize()?,
+            shader: shader.canonicalize()?,
+            slot: Mutex::default(),
+        })
+    }
+
+    /// Open a session or return backpressure while another lease is active.
+    pub fn try_lease(&self) -> io::Result<Lease<'_>> {
+        let mut slot = self.lock()?;
+        if let Some(worker) = slot.connection.as_mut() {
+            if worker.input.is_none() || worker.child.try_wait()?.is_some() {
+                slot.connection.take();
+            } else if worker.completed == MAX_BATCHES {
+                slot.connection
+                    .take()
+                    .expect("checked connection")
+                    .finish()?;
+            }
+        }
+        if slot.connection.is_none() {
+            let generation = slot
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("GPU worker generation counter exhausted"))?;
+            let plan = workload_plan(MAX_JOBS)?;
+            slot.connection = Some(Connection::start(&self.worker, &self.shader, &plan)?);
+            slot.generation = generation;
+        }
+        Ok(Lease { slot })
+    }
+
+    /// Close the idle worker. An active lease returns backpressure.
+    pub fn shutdown(&self) -> io::Result<()> {
+        if let Some(connection) = self.lock()?.connection.take() {
+            connection.finish()?;
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> io::Result<MutexGuard<'_, Slot>> {
+        self.slot.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "GPU session is already leased")
+            }
+            TryLockError::Poisoned(_) => io::Error::other("GPU session pool was poisoned"),
+        })
+    }
+}
+
+impl Lease<'_> {
+    /// Identify the worker within this pool. Fence values restart after rotation.
+    pub fn generation(&self) -> u64 {
+        self.slot.generation
+    }
+
+    pub fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
+        self.slot
+            .connection
+            .as_mut()
+            .expect("lease owns a connection")
+            .submit(batch)
+    }
+}
+
+struct Connection {
+    child: Child,
+    input: Option<SyncSender<Batch>>,
+    replies: Receiver<io::Result<Reply>>,
+    debug_layer: bool,
+    completed: usize,
+}
+
+impl Connection {
+    fn start(worker: &Path, shader: &Path, plan: &str) -> io::Result<Self> {
         if !cfg!(target_os = "windows") {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -77,7 +187,6 @@ impl<'a> Session<'a> {
             replies,
             debug_layer: false,
             completed: 0,
-            _admission: admission,
         };
         match receive(&session.replies)? {
             Reply::Open(debug) => session.debug_layer = debug,
@@ -86,9 +195,8 @@ impl<'a> Session<'a> {
         Ok(session)
     }
 
-    /// Submit one independent batch and wait for both completion fences.
-    /// A failed exchange invalidates the session and terminates the worker.
-    pub fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
+    // A failed exchange invalidates this connection and terminates the worker.
+    fn submit(&mut self, batch: &Batch) -> io::Result<Completed> {
         if self.completed == MAX_BATCHES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -127,8 +235,7 @@ impl<'a> Session<'a> {
         })
     }
 
-    /// Close the request stream and verify that the worker exited successfully.
-    pub fn finish(mut self) -> io::Result<()> {
+    fn finish(mut self) -> io::Result<()> {
         self.input.take();
         if wait_bounded(&mut self.child)?.success() {
             Ok(())
@@ -146,7 +253,7 @@ impl<'a> Session<'a> {
     }
 }
 
-impl Drop for Session<'_> {
+impl Drop for Connection {
     fn drop(&mut self) {
         self.abort();
     }
