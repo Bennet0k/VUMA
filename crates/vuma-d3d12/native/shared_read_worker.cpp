@@ -198,7 +198,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false, UINT64 cycles = 0) {
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false, UINT64 cycles = 0, bool capture_writes = false) {
     if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
     std::vector<unsigned char> expected(static_cast<size_t>(size));
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
@@ -275,6 +275,14 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
             continue;
         }
         if (evict != 'E') throw std::runtime_error("Invalid shared residence command");
+        if (capture_writes) {
+            batch.reopen();
+            record_read(batch.commands(), resource.Get(), readback.Get(), 0, size);
+            batch.finish();
+            check(readback->Map(0, &span, &ptr), "Map completed shared writes before eviction");
+            std::memcpy(expected.data(), ptr, expected.size());
+            readback->Unmap(0, &empty);
+        }
         ID3D12Pageable* pages[]{resource.Get()};
         check(device->Evict(1, pages), "Evict VUMA-owned shared buffer");
         const auto evicted = query(adapter.Get());
@@ -339,14 +347,15 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         const bool uav_allocation = argc == 7 && std::wstring_view(argv[1]) == L"--allocate-uav";
-        const bool cycle = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle";
+        const bool capture_writes = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle-writable";
+        const bool cycle = capture_writes || (argc == 8 && std::wstring_view(argv[1]) == L"--allocate-cycle");
         if (cycle || uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set sized allocation streams binary");
             const auto cycles = cycle ? fence_value(std::wstring_view(argv[7])) : 0;
             if (cycles > 32) throw std::runtime_error("Invalid migration cycle count");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
-                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation, cycles);
+                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation, cycles, capture_writes);
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";

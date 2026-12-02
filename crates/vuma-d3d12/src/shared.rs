@@ -138,13 +138,19 @@ pub fn run_shared_migration_cycles(
     })
 }
 
+#[derive(Clone, Copy)]
+struct MigrationPool<'a> {
+    pool: &'a SharedAllocationPool,
+    capture_writes: bool,
+}
+
 fn migrate_shared(
     worker: &Path,
     names: [&str; 3],
     local_cap: u64,
     initial: &[u8],
     cycles: u8,
-    pool: Option<&SharedAllocationPool>,
+    mode: Option<MigrationPool<'_>>,
     mut step: impl FnMut(SharedMigration<'_>) -> io::Result<MigrationAction> + Send,
 ) -> io::Result<()> {
     if !(1..=32).contains(&cycles) {
@@ -164,6 +170,12 @@ fn migrate_shared(
     let cap = local_cap.to_string();
     let size = initial.len().to_string();
     let cycle_arg = cycles.to_string();
+    let pool = mode.map(|mode| mode.pool);
+    let command = if mode.is_some_and(|mode| mode.capture_writes) {
+        "--allocate-cycle-writable"
+    } else {
+        "--allocate-cycle"
+    };
     let mut charged = local_cap;
     let mut published = false;
     if let Some(pool) = pool {
@@ -172,13 +184,7 @@ fn migrate_shared(
     let result = run_worker_conversation(
         worker,
         [
-            "--allocate-cycle",
-            resource,
-            producer,
-            &cap,
-            &size,
-            consumer,
-            &cycle_arg,
+            command, resource, producer, &cap, &size, consumer, &cycle_arg,
         ],
         |mut input, output| {
             let mut output = BufReader::new(output);
@@ -449,7 +455,10 @@ impl SharedAllocationPool {
             allocation_cap,
             initial,
             cycles,
-            Some(self),
+            Some(MigrationPool {
+                pool: self,
+                capture_writes: false,
+            }),
             step,
         )
     }
@@ -556,6 +565,30 @@ pub fn run_resident_buffers(
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
     slots: &[usize],
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+) -> io::Result<Vec<SharedEviction>> {
+    schedule_shared_buffers(worker, cap, buffers, slots, false, use_buffer)
+}
+
+/// Schedule copy-writable buffers. VUMA snapshots each completed payload
+/// before eviction and checks those bytes after restoration. Consumers must
+/// return the buffer to COMMON state before signaling and closing imports.
+pub fn run_writable_resident_buffers(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    slots: &[usize],
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+) -> io::Result<Vec<SharedEviction>> {
+    schedule_shared_buffers(worker, cap, buffers, slots, true, use_buffer)
+}
+
+fn schedule_shared_buffers(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    slots: &[usize],
+    capture_writes: bool,
     mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
     use crate::residency::{admit, Admission, Resident};
@@ -579,12 +612,16 @@ pub fn run_resident_buffers(
             let (events, receive) = mpsc::channel();
             let (send, commands) = mpsc::channel();
             let handle = scope.spawn(move || {
-                pool.control_migration(
+                migrate_shared(
                     worker,
                     buffer.names,
                     bytes,
                     buffer.initial,
                     32,
+                    Some(MigrationPool {
+                        pool,
+                        capture_writes,
+                    }),
                     move |event| {
                         let ready = match event {
                             SharedMigration::Ready(allocation) => Some(allocation.ready),
@@ -2382,6 +2419,38 @@ mod tests {
                     slot: 0
                 },
             ]
+        );
+        let mut current = [outer_data, inner_data, third_data];
+        let mut writes = 0;
+        let evictions = run_writable_resident_buffers(
+            worker,
+            131072,
+            &descriptors,
+            &[0, 1, 2, 0, 0, 2, 1, 0, 2, 1, 2, 0],
+            |slot, ready| {
+                let [buffer, producer, consumer] = descriptors[slot].names;
+                let next = current[slot].map(|byte| byte.wrapping_add(17));
+                let receipt = replace_shared_buffer(
+                    worker,
+                    buffer,
+                    producer,
+                    consumer,
+                    ready,
+                    &current[slot],
+                    &next,
+                )?;
+                assert_eq!(receipt.bytes_verified, PAYLOAD_BYTES);
+                current[slot] = next;
+                writes += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(writes, 12);
+        assert!(evictions.len() >= 6);
+        println!(
+            "writable shared residency | writes={writes} | confirmed_evictions={}",
+            evictions.len()
         );
         println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");
     }

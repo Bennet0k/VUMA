@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A copy-writable GPU workload submitted 12 updates to three buffers under a 128 KiB residency cap. VUMA captured completed writes before eviction and checked the same bytes after restoring each requested slot. The test verifies both the previous and replacement payload on each GPU handoff. Shader-writable migration and continuously running workloads remain open.
 - With a 131,072-byte cap, VUMA kept two 64 KiB shared allocations resident and handled seven requests for three slots. It evicted the least-recently-used slot on each of three pressured requests and verified 28,672 bytes across GPU handoffs on GTX 1660 with the debug layer. The scheduler uses an application cap and the workers separately check DXGI headroom. It supports a bounded sequence of read-only payloads.
 - With a 65,536-byte cap, the two-buffer scheduler served five alternating GPU handoffs and preserved both payloads through three restorations. It verified 20,480 bytes across consumer handoffs on GTX 1660 with the debug layer. A subsequent three-buffer run served eight requests, including two repeat accesses that stayed resident, and verified 32,768 bytes across handoffs. The scheduler supports up to eight read-only buffers and a bounded request sequence.
 - A pooled shared buffer also retired directly from its evicted state. The GPU test verified that the pool charge stayed at zero and the resource could no longer be opened by name.
