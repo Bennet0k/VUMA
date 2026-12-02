@@ -83,7 +83,8 @@ pub fn with_allocated_shared_buffer<T: Send>(
 ) -> io::Result<T> {
     allocate_shared(
         worker, resource, fence, None, local_cap, initial, use_buffer,
-    )
+    )?
+    .into_result()
 }
 
 /// Allocate a shared buffer of 4 KiB to 1 MiB with a separate fence the consumer must advance
@@ -98,7 +99,6 @@ pub fn with_fenced_shared_buffer<T: Send>(
     initial: &[u8],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<T> {
-    validate_write_handoff(resource, fence, consumer_fence, 1)?;
     allocate_shared(
         worker,
         resource,
@@ -107,7 +107,8 @@ pub fn with_fenced_shared_buffer<T: Send>(
         local_cap,
         initial,
         use_buffer,
-    )
+    )?
+    .into_result()
 }
 
 /// Aggregate local-memory cap for concurrent, fenced VUMA allocations.
@@ -131,8 +132,8 @@ impl SharedAllocationPool {
     }
 
     /// Reserve up to `allocation_cap` bytes before starting a worker. Charge
-    /// the actual allocation once admitted. An error after publishing the
-    /// allocation retains that charge to prevent premature budget reuse.
+    /// the actual allocation once admitted. The charge is released only
+    /// when retirement is confirmed or the allocation was never published.
     pub fn with_buffer<T: Send>(
         &self,
         worker: &Path,
@@ -145,11 +146,11 @@ impl SharedAllocationPool {
         let mut charged = allocation_cap;
         let mut published = false;
         let [resource, producer, consumer] = names;
-        let result = with_fenced_shared_buffer(
+        let result = allocate_shared(
             worker,
             resource,
             producer,
-            consumer,
+            Some(consumer),
             allocation_cap,
             initial,
             |allocation| {
@@ -159,10 +160,14 @@ impl SharedAllocationPool {
                 use_buffer(allocation)
             },
         );
-        if result.is_ok() || !published {
+        if !published
+            || result
+                .as_ref()
+                .is_ok_and(|outcome| outcome.retirement.is_ok())
+        {
             self.release(charged);
         }
-        result
+        result?.into_result()
     }
 
     fn reserve(&self, bytes: u64) -> io::Result<()> {
@@ -184,6 +189,18 @@ impl SharedAllocationPool {
     }
 }
 
+struct AllocationOutcome<T> {
+    callback: io::Result<T>,
+    retirement: io::Result<()>,
+}
+
+impl<T> AllocationOutcome<T> {
+    fn into_result(self) -> io::Result<T> {
+        self.callback
+            .and_then(|value| self.retirement.map(|()| value))
+    }
+}
+
 fn allocate_shared<T: Send>(
     worker: &Path,
     resource: &str,
@@ -192,8 +209,12 @@ fn allocate_shared<T: Send>(
     local_cap: u64,
     initial: &[u8],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
-) -> io::Result<T> {
-    validate_handoff(resource, fence, 1)?;
+) -> io::Result<AllocationOutcome<T>> {
+    if let Some(consumer_fence) = consumer_fence {
+        validate_write_handoff(resource, fence, consumer_fence, 1)?;
+    } else {
+        validate_handoff(resource, fence, 1)?;
+    }
     let cap = local_cap.to_string();
     if !(PAYLOAD_BYTES..=1024 * 1024).contains(&initial.len()) {
         return Err(io::Error::new(
@@ -230,7 +251,10 @@ fn allocate_shared<T: Send>(
         if !output.fill_buf()?.is_empty() {
             return Err(invalid_reply());
         }
-        result.and_then(|value| retirement.map(|()| value))
+        Ok(AllocationOutcome {
+            callback: result,
+            retirement,
+        })
     })
 }
 
@@ -1492,6 +1516,19 @@ mod tests {
         .unwrap();
         assert_eq!(pool.used_bytes(), 0);
 
+        let callback_failed = pool.with_buffer(worker, first_names, 65536, &initial, |a| {
+            complete(first_names, a)?;
+            Err::<(), _>(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "client stopped after submission",
+            ))
+        });
+        assert!(matches!(callback_failed, Err(e) if e.kind() == io::ErrorKind::Interrupted));
+        assert_eq!(
+            pool.used_bytes(),
+            0,
+            "a verified retirement returns the budget"
+        );
         let missing = pool.with_buffer(worker, first_names, 65536, &initial, |_| Ok(()));
         assert!(matches!(missing, Err(e) if e.kind() == io::ErrorKind::TimedOut));
         assert_eq!(pool.used_bytes(), 65536);

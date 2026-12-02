@@ -133,6 +133,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Confirm retirement when an external runtime signals the consumer fence from its own GPU queue.
 - [x] Allocate and initialize a larger shared buffer under a cap based on the driver's allocation size.
 - [x] Apply an aggregate cap to simultaneously live shared allocations and retain unconfirmed charges.
+- [x] Recover a shared allocation charge after a client error when the GPU confirms retirement.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

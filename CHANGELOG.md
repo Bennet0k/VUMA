@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Return shared memory budget after confirmed GPU retirement even when the client reports an application error.
+
 - Added aggregate accounting for concurrent VUMA-owned shared allocations, with conservative handling of unconfirmed retirement.
 
 - Added fenced shared allocations of up to 1 MiB, with full initialization checks and bounded reads from inside larger buffers.
