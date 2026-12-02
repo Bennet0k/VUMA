@@ -116,6 +116,7 @@ fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
         Runtime::new(Backend::Eager),
         Runtime::new(Backend::Lazy),
         Runtime::with_dirty_tracking(Backend::Lazy, vuma_core::DirtyTracking::Bitmap4KiB),
+        Runtime::with_dirty_tracking(Backend::Lazy, vuma_core::DirtyTracking::ExactRanges),
     ];
     let allocations = runtimes.each_mut().map(|runtime| {
         let a = runtime.reserve(2 * PAGE, PAGE).unwrap();
@@ -163,6 +164,7 @@ fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
             assert_eq!(outputs[0], outputs[1]);
             assert_eq!(outputs[0], outputs[2]);
             assert_eq!(outputs[0], outputs[3]);
+            assert_eq!(outputs[0], outputs[4]);
         }
     }
     let final_outputs = runtimes
@@ -178,6 +180,7 @@ fn fixed_seed_mixed_operations_match_reference_across_pages_and_aliases() {
     assert_eq!(final_outputs[0], final_outputs[1]);
     assert_eq!(final_outputs[0], final_outputs[2]);
     assert_eq!(final_outputs[0], final_outputs[3]);
+    assert_eq!(final_outputs[0], final_outputs[4]);
 }
 
 #[test]
@@ -186,6 +189,7 @@ fn disjoint_alias_writes_publish_the_gpu_epoch_after_all_copy_runs() {
     for (tracking, copies, bytes) in [
         (DirtyTracking::Interval, 1, PAGE),
         (DirtyTracking::Bitmap4KiB, 2, 8192),
+        (DirtyTracking::ExactRanges, 2, 2),
     ] {
         let mut runtime = Runtime::with_dirty_tracking(Backend::Lazy, tracking);
         let page = runtime.create_page().unwrap();
@@ -305,4 +309,56 @@ fn recycled_virtual_ranges_never_restore_mapping_or_handle_authority() {
         runtime.release(fresh).unwrap();
     }
     runtime.destroy_page(page).unwrap();
+}
+
+#[test]
+fn exact_dirty_ranges_merge_adjacent_bytes_without_copying_clean_gaps() {
+    let mut runtime =
+        Runtime::with_dirty_tracking(Backend::Lazy, vuma_core::DirtyTracking::ExactRanges);
+    let allocation = runtime.reserve(PAGE, PAGE).unwrap();
+    let page = runtime.create_page().unwrap();
+    runtime.map(allocation, 0, page, Access::ReadWrite).unwrap();
+    runtime.write(Side::Cpu, allocation, 1, &[2]).unwrap();
+    runtime
+        .write(Side::Cpu, allocation, PAGE - 1, &[3])
+        .unwrap();
+    runtime.write(Side::Cpu, allocation, 0, &[1]).unwrap();
+
+    let mut output = [0; PAGE_SIZE];
+    runtime.read(Side::Gpu, allocation, 0, &mut output).unwrap();
+    assert_eq!(&output[..2], &[1, 2]);
+    assert_eq!(output[PAGE_SIZE - 1], 3);
+    assert_eq!(runtime.transfers().uploads, 2);
+    assert_eq!(runtime.transfers().upload_bytes, 3);
+}
+
+#[test]
+fn exact_dirty_ranges_collapse_safely_after_the_eighth_disjoint_run() {
+    let mut runtime =
+        Runtime::with_dirty_tracking(Backend::Lazy, vuma_core::DirtyTracking::ExactRanges);
+    let allocation = runtime.reserve(PAGE, PAGE).unwrap();
+    let page = runtime.create_page().unwrap();
+    runtime.map(allocation, 0, page, Access::ReadWrite).unwrap();
+    for index in 0..8 {
+        runtime
+            .write(Side::Cpu, allocation, 2 * index, &[index as u8 + 1])
+            .unwrap();
+    }
+    let mut actual = [0; 17];
+    runtime.read(Side::Gpu, allocation, 0, &mut actual).unwrap();
+    assert_eq!(runtime.transfers().uploads, 8);
+    assert_eq!(runtime.transfers().upload_bytes, 8);
+    for index in 0..9 {
+        runtime
+            .write(Side::Cpu, allocation, 2 * index, &[index as u8 + 11])
+            .unwrap();
+    }
+
+    runtime.read(Side::Gpu, allocation, 0, &mut actual).unwrap();
+    assert_eq!(
+        actual,
+        [11, 0, 12, 0, 13, 0, 14, 0, 15, 0, 16, 0, 17, 0, 18, 0, 19]
+    );
+    assert_eq!(runtime.transfers().uploads, 9);
+    assert_eq!(runtime.transfers().upload_bytes, 25);
 }

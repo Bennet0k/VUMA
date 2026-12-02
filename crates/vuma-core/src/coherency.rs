@@ -49,6 +49,8 @@ pub enum DirtyTracking {
     #[default]
     Interval,
     Bitmap4KiB,
+    /// Track up to eight exact runs before collapsing to a bounding interval.
+    ExactRanges,
 }
 
 const CHUNK: usize = 4096;
@@ -57,6 +59,53 @@ const _: () = assert!(PAGE_SIZE == 16 * CHUNK);
 enum Dirty {
     Interval(Range<usize>),
     Bitmap(u16),
+    ExactSingle(Range<usize>),
+    Exact(Box<ExactRuns>),
+}
+
+const MAX_EXACT_RUNS: usize = 8;
+
+struct ExactRuns {
+    spans: [(usize, usize); MAX_EXACT_RUNS],
+    len: usize,
+}
+
+impl ExactRuns {
+    fn from_pair(mut first: Range<usize>, mut second: Range<usize>) -> Self {
+        if first.start > second.start {
+            std::mem::swap(&mut first, &mut second);
+        }
+        let mut spans = [(0, 0); MAX_EXACT_RUNS];
+        spans[0] = (first.start, first.end);
+        spans[1] = (second.start, second.end);
+        Self { spans, len: 2 }
+    }
+
+    fn bounds(&self) -> Range<usize> {
+        self.spans[0].0..self.spans[self.len - 1].1
+    }
+
+    fn mark(&mut self, range: Range<usize>) -> Result<(), Range<usize>> {
+        let spans = &self.spans[..self.len];
+        let first = spans.partition_point(|&(_, end)| end < range.start);
+        let last = first + spans[first..].partition_point(|&(start, _)| start <= range.end);
+        let (start, end) = if first == last {
+            if self.len == MAX_EXACT_RUNS {
+                let bounds = self.bounds();
+                return Err(bounds.start.min(range.start)..bounds.end.max(range.end));
+            }
+            (range.start, range.end)
+        } else {
+            (
+                spans[first].0.min(range.start),
+                spans[last - 1].1.max(range.end),
+            )
+        };
+        self.spans.copy_within(last..self.len, first + 1);
+        self.spans[first] = (start, end);
+        self.len = self.len + 1 - (last - first);
+        Ok(())
+    }
 }
 
 impl Dirty {
@@ -66,6 +115,7 @@ impl Dirty {
                 Self::Interval(old.start.min(range.start)..old.end.max(range.end))
             }
             (DirtyTracking::Interval, None) => Self::Interval(range),
+            (DirtyTracking::ExactRanges, previous) => Self::mark_exact(previous, range),
             (DirtyTracking::Bitmap4KiB, previous) => {
                 let old = match previous {
                     Some(Self::Bitmap(bits)) => bits,
@@ -81,9 +131,34 @@ impl Dirty {
         }
     }
 
+    #[inline(never)]
+    fn mark_exact(previous: Option<Self>, range: Range<usize>) -> Self {
+        match previous {
+            None => Self::ExactSingle(range),
+            Some(Self::ExactSingle(old)) => {
+                if old.end < range.start || range.end < old.start {
+                    Self::Exact(Box::new(ExactRuns::from_pair(old, range)))
+                } else {
+                    Self::ExactSingle(old.start.min(range.start)..old.end.max(range.end))
+                }
+            }
+            Some(Self::Exact(mut runs)) => match runs.mark(range) {
+                Ok(()) => Self::Exact(runs),
+                Err(bounds) => Self::Interval(bounds),
+            },
+            Some(Self::Interval(old)) => {
+                Self::Interval(old.start.min(range.start)..old.end.max(range.end))
+            }
+            Some(Self::Bitmap(_)) => unreachable!("tracking policy is fixed for the runtime"),
+        }
+    }
     fn covered_by(&self, range: &Range<usize>) -> bool {
         let (start, end) = match self {
-            Self::Interval(dirty) => (dirty.start, dirty.end),
+            Self::Interval(dirty) | Self::ExactSingle(dirty) => (dirty.start, dirty.end),
+            Self::Exact(runs) => {
+                let bounds = runs.bounds();
+                (bounds.start, bounds.end)
+            }
             Self::Bitmap(bits) => (
                 bits.trailing_zeros() as usize * CHUNK,
                 (u16::BITS - bits.leading_zeros()) as usize * CHUNK,
@@ -94,7 +169,12 @@ impl Dirty {
 
     fn copy_runs(self, mut copy: impl FnMut(Range<usize>)) {
         match self {
-            Self::Interval(range) => copy(range),
+            Self::Interval(range) | Self::ExactSingle(range) => copy(range),
+            Self::Exact(runs) => {
+                for &(start, end) in &runs.spans[..runs.len] {
+                    copy(start..end);
+                }
+            }
             Self::Bitmap(mut bits) => {
                 while bits != 0 {
                     let first = bits.trailing_zeros();
@@ -281,6 +361,7 @@ mod tests {
             for (name, policy) in [
                 ("interval", DirtyTracking::Interval),
                 ("bitmap4k", DirtyTracking::Bitmap4KiB),
+                ("exact8", DirtyTracking::ExactRanges),
             ] {
                 for iteration in 0..=30 {
                     let start = Instant::now();

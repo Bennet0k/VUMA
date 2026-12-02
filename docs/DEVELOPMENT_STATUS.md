@@ -12,7 +12,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Reference, eager, and lazy models | TESTED | Reference equality, fixed-seed mixed operations, exact transfer counters |
 | CLI and telemetry | TESTED | doctor, info, workload, JSON Monitor consumer |
 | CPU benchmark | TESTED | 600 measured samples, each checked against reference |
-| Copy epochs and dirty tracking | TESTED | Two added integration tests, fixed-seed comparisons, 360 runtime samples and 120 isolated metadata samples |
+| Copy epochs and dirty tracking | TESTED | Fixed-seed comparisons and targeted alias tests, 540 samples across three trackers and 180 isolated metadata samples |
 | Windows Forms Monitor | TESTED | Two workload refreshes, table and chart checks, visual PNG inspection |
 | Standalone D3D12 compute probe | HARDWARE_VALIDATED | GTX 1660, 4096 validated output bytes |
 | D3D12 runtime attachment | HARDWARE_VALIDATED | GTX 1660, debug layer enabled, fence 1, 4,096 correct bytes, host epoch 1 → 2 |

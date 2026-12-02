@@ -80,3 +80,16 @@ Each of the 40 runs matched CPU Reference. The estimated intersection of compute
 ```powershell
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer -StartReport target/queue-start.csv
 ```
+
+
+## Exact dirty ranges
+
+The fixed-capacity tracker records up to eight merged runs and uses a bounding interval when a ninth disjoint run arrives. This CPU simulation repeated the original three dirty workloads on the same host, with 60 checked samples per workload and policy. The table shows medians for the disjoint writes through an alias.
+
+| Tracker | CPU writes (ns/page) | Shadow sync (ns/page) | Copy runs per batch | Bytes per batch |
+| --- | ---: | ---: | ---: | ---: |
+| Interval | 359.4 | 7,140.6 | 128 | 8,388,608 |
+| 4 KiB bitmap | 351.2 | 993.8 | 256 | 1,048,576 |
+| Exact ranges | 419.5 | 214.5 | 256 | 16,384 |
+
+In the nearby-write case, the exact tracker synchronized 16,384 bytes versus 24,576 for the interval. Its median sync time was 239.1 ns/page versus 216.0 ns/page. The metadata microbenchmark observed 28.58–28.69 ns per exact mark, including allocation and destruction of the disjoint-run list. Comparable medians were 2.45 ns for interval and 3.10 ns for the bitmap. [Runtime samples](benchmarks/dirty-exact-tracking.csv) · [Metadata samples](benchmarks/dirty-exact-marks.csv)

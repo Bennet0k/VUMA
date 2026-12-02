@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | 0 · 0.0.1-alpha | Research and foundation | Foundation verified. MPL-2.0 selected and recorded. |
 | 1 · 0.1 | CPU runtime | Buffer/page model and generation-checked resource registry tested. |
-| 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
+| 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, all three dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
@@ -40,7 +40,7 @@ The CPU buffer milestone is tested. The hardware compute and sparse workloads us
 - [x] Synchronize ranges on demand and preserve unaffected bytes on partial writes.
 - [x] Compare Reference, Eager, and Lazy on a deterministic workload and fixed-seed mixed operations with aliases.
 - [x] Report upload/readback counts and bytes in CLI, benchmark, and Monitor. The synthetic workload cut readbacks from two to one and readback bytes from 4096 to 3072.
-- [x] Profile interval and 4 KiB bitmap tracking on disjoint writes, alias writes, and nearby writes. Measure metadata updates separately from synchronization. [Benchmark report](BENCHMARKING.md#dirty-tracking-comparison)
+- [x] Profile the interval, 4 KiB bitmap, and capped exact ranges on disjoint writes, alias writes, and nearby writes. Measure metadata updates separately from synchronization. [Benchmark report](BENCHMARKING.md#dirty-tracking-comparison)
 - [x] Track explicit CPU/GPU epochs per physical page. Verify that aliases share epochs and that a destination advances only after the synchronous transfer completes.
 
 **Phase 2 is complete for the synchronous CPU proof of concept.**

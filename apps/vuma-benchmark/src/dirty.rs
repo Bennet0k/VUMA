@@ -19,6 +19,7 @@ pub fn run(iterations: usize, raw: bool) -> Result<(), Box<dyn Error>> {
         for (strategy, policy) in [
             ("interval", DirtyTracking::Interval),
             ("bitmap4k", DirtyTracking::Bitmap4KiB),
+            ("exact8", DirtyTracking::ExactRanges),
         ] {
             let mut timings = Vec::new();
             for iteration in 0..iterations + 10 {
