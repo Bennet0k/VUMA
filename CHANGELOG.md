@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a bounded two-job D3D12 workload with cross-queue fences and readbacks verified against CPU Reference.
+
 - Added a DXGI budget and residency test with fence-ordered eviction, restoration, and a staged fallback under an artificial local policy cap.
 
 - Validated a Rust-driven sparse workload with two live buffers, a shared tile heap, and fence-safe slot reuse.

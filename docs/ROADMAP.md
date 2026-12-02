@@ -8,7 +8,7 @@
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | A budget-driven single-buffer residency test and staged fallback passed on GTX 1660. Adaptive migration across live allocations remains open. |
-| 6 · 0.6 | Asynchronous execution | Validate dependency graph, overlapping queues, and backpressure. |
+| 6 · 0.6 | Asynchronous execution | Started. A bounded two-job batch passed across copy and compute queues. General dependency scheduling and measured overlap remain open. |
 | 7 · 0.7 | Monitor | Synthetic dashboard available. Live telemetry, replay, and diagnostic views pending. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
 | 9 · 0.9-beta | Stabilization | Cross-vendor tests, stress tests, performance profiling, and packaging. |
@@ -72,3 +72,10 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Exercise `Evict` and `MakeResident` on a completed local buffer and verify that readback preserves the data.
 - [x] Force the upload-heap path with an artificial zero local cap. Keep the system budget and reservations untouched.
 - [ ] Integrate repeated budget updates and selection of migration or eviction victims across live runtime allocations.
+
+## Phase 6 · Asynchronous execution
+
+- [x] Use D3D12 queue waits to hand off upload, compute, and readback between dedicated queues.
+- [x] Bound each Rust queue instance to one active batch of up to two jobs and return backpressure while busy.
+- [x] Verify two different hardware outputs against CPU Reference and require both final fences.
+- [ ] Measure hardware overlap and add generalized dependency scheduling and persistent queue resources.

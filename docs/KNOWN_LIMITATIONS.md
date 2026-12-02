@@ -8,5 +8,6 @@
 - The Rust hardware path and standalone GPU probe use committed buffers, one direct queue, legacy barriers, and a final fence. They passed validation on one adapter with the D3D12 debug layer enabled. Their recording implementation is shared. The independent probe supplies its own input and output checks.
 - Sparse mapping covers a standalone probe and a Rust-driven two-buffer test. The shared heap holds two slots for the fixed test plan. Persistent pooled allocations and independent retire queues remain open.
 - Residency is measured on node 0 in a single-adapter worker. The artificial local cap only steers the test's policy. It does not model system-wide pressure or a long-running migration policy.
+- The cross-queue worker uses a fixed two-job schedule and starts a fresh process for each batch. Independent jobs are eligible to overlap. Actual GPU overlap has not been measured.
 - The Monitor supports the local synthetic dashboard. Live runtime sessions, playback, and GPU timing are pending.
 - External runtime adapters remain unimplemented.

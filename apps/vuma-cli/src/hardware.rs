@@ -151,3 +151,31 @@ pub fn run_residency(worker: &Path, cap: u64) -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+pub fn run_queues(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
+    const LEN: usize = workload::PAYLOAD_BYTES;
+    let inputs: [[u8; LEN]; 2] =
+        [3, 11].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let completed = vuma_d3d12::queues::Queue::default().try_submit(worker, shader, &inputs)?;
+    for (input, output) in inputs.iter().zip(&completed.outputs) {
+        if workload::run_with_input(Backend::Reference, input)?.output != *output {
+            return Err(vuma_core::Error::VerificationFailed.into());
+        }
+    }
+    println!(
+        "Hardware queues | debug_layer={} | copy_fence={} | compute_fence={}",
+        if completed.debug_layer {
+            "enabled"
+        } else {
+            "unavailable"
+        },
+        completed.copy_fence,
+        completed.compute_fence
+    );
+    println!(
+        "PASS | jobs={} | bytes_verified={}",
+        completed.outputs.len(),
+        completed.outputs.len() * LEN
+    );
+    Ok(())
+}

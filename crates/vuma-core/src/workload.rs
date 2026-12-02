@@ -35,16 +35,23 @@ pub fn expected() -> Vec<u8> {
 }
 
 pub fn run(backend: Backend) -> Result<Sample, Error> {
+    let input = initial();
+    run_with_input(backend, &input)
+}
+
+pub fn run_with_input(backend: Backend, input: &[u8]) -> Result<Sample, Error> {
+    if input.len() != PAYLOAD_BYTES {
+        return Err(Error::InvalidSize);
+    }
     let mut runtime = Runtime::new(backend);
     let allocation = runtime.reserve(PAYLOAD_BYTES as u64, PAGE_SIZE as u64)?;
     let page = runtime.create_page()?;
     runtime.map(allocation, 0, page, Access::ReadWrite)?;
-    let initial = initial();
     let mut data = vec![0; PAYLOAD_BYTES];
 
-    runtime.write(Side::Cpu, allocation, 0, &initial)?;
+    runtime.write(Side::Cpu, allocation, 0, input)?;
     runtime.read(Side::Gpu, allocation, 0, &mut data)?;
-    if data != initial {
+    if data != input {
         return Err(Error::VerificationFailed);
     }
     for value in &mut data[..2048] {

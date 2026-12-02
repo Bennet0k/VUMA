@@ -10,6 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub mod queues;
 pub mod residency;
 pub mod sparse;
 use vuma_core::workload::PAYLOAD_BYTES;

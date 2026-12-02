@@ -149,11 +149,52 @@ static Hardware select_hardware() {
     return {device, selected_adapter, selected, debug != nullptr};
 }
 
-[[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
+struct WorkloadPipeline {
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+};
+
+static WorkloadPipeline workload_pipeline(ID3D12Device* device, const std::filesystem::path& shader_path) {
     std::ifstream shader_file(shader_path, std::ios::binary);
     std::vector<char> shader{std::istreambuf_iterator<char>(shader_file), {}};
     if (shader.empty()) throw std::runtime_error("Cannot read compiled shader");
 
+    D3D12_ROOT_PARAMETER parameters[2]{};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters[1].Constants.Num32BitValues = 1;
+    D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    root_desc.NumParameters = 2;
+    root_desc.pParameters = parameters;
+    ComPtr<ID3DBlob> root_blob;
+    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, nullptr), "SerializeRootSignature");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(), IID_PPV_ARGS(&root)), "CreateRootSignature");
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
+    pipeline_desc.pRootSignature = root.Get();
+    pipeline_desc.CS = {shader.data(), shader.size()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    check(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)), "CreateComputePipelineState");
+
+    return {root, pipeline};
+}
+
+static void record_workload(ID3D12GraphicsCommandList* list, ID3D12Resource* data, ID3D12RootSignature* root) {
+    list->SetComputeRootSignature(root);
+    list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
+    list->SetComputeRoot32BitConstant(1, 0, 0);
+    list->Dispatch(8, 1, 1);
+
+    D3D12_RESOURCE_BARRIER uav{};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uav.UAV.pResource = data;
+    list->ResourceBarrier(1, &uav);
+    list->SetComputeRoot32BitConstant(1, 1, 0);
+    list->Dispatch(8, 1, 1);
+}
+
+[[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
@@ -182,23 +223,7 @@ static Hardware select_hardware() {
     std::memcpy(mapped, input.data(), input.size());
     upload->Unmap(0, &payload);
 
-    D3D12_ROOT_PARAMETER parameters[2]{};
-    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[1].Constants.Num32BitValues = 1;
-    D3D12_ROOT_SIGNATURE_DESC root_desc{};
-    root_desc.NumParameters = 2;
-    root_desc.pParameters = parameters;
-    ComPtr<ID3DBlob> root_blob;
-    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, nullptr), "SerializeRootSignature");
-    ComPtr<ID3D12RootSignature> root;
-    check(device->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(), IID_PPV_ARGS(&root)), "CreateRootSignature");
-
-    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
-    pipeline_desc.pRootSignature = root.Get();
-    pipeline_desc.CS = {shader.data(), shader.size()};
-    ComPtr<ID3D12PipelineState> pipeline;
-    check(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)), "CreateComputePipelineState");
+    const auto program = workload_pipeline(device.Get(), shader_path);
 
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
@@ -208,7 +233,7 @@ static Hardware select_hardware() {
     ComPtr<ID3D12Fence> fence;
     check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
     check(device->CreateCommandAllocator(queue_desc.Type, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator");
-    check(device->CreateCommandList(0, queue_desc.Type, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)), "CreateCommandList");
+    check(device->CreateCommandList(0, queue_desc.Type, allocator.Get(), program.pipeline.Get(), IID_PPV_ARGS(&list)), "CreateCommandList");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
@@ -218,19 +243,8 @@ static Hardware select_hardware() {
     ++result.uploads;
     result.upload_bytes += Payload;
     transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    list->SetComputeRootSignature(root.Get());
-    list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
-    list->SetComputeRoot32BitConstant(1, 0, 0);
-    list->Dispatch(8, 1, 1);
-    ++result.dispatches;
-
-    D3D12_RESOURCE_BARRIER uav{};
-    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    uav.UAV.pResource = data.Get();
-    list->ResourceBarrier(1, &uav);
-    list->SetComputeRoot32BitConstant(1, 1, 0);
-    list->Dispatch(8, 1, 1);
-    ++result.dispatches;
+    record_workload(list.Get(), data.Get(), program.root.Get());
+    result.dispatches = 2;
     transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(readback.Get(), 0, data.Get(), 0, Payload);
     ++result.readbacks;
