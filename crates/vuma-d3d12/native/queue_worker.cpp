@@ -146,7 +146,40 @@ static WorkItem prepare(ID3D12Device* device, const WorkloadPipeline& program, c
     return item;
 }
 
-static void run(const std::filesystem::path& shader, unsigned count, const std::array<Bytes, Capacity>& input) {
+struct Submission {
+    unsigned job{};
+    unsigned stage{};
+    unsigned signal{};
+    unsigned wait{};
+};
+
+static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wire, unsigned count) {
+    if (wire.size() != count * 9) throw std::runtime_error("Invalid queue schedule length");
+    const auto digit = [](wchar_t value) -> unsigned {
+        if (value < L'0' || value > L'9') throw std::runtime_error("Invalid schedule digit");
+        return static_cast<unsigned>(value - L'0');
+    };
+    std::array<Submission, Capacity * 3> actions{};
+    std::array<unsigned, Capacity * 3> seen{};
+    unsigned signals[2]{};
+    for (unsigned index = 0; index < count * 3; ++index) {
+        const auto id = digit(wire[3 * index]);
+        const auto signal = digit(wire[3 * index + 1]);
+        const auto wait = digit(wire[3 * index + 2]);
+        if (id >= count * 3 || seen[id]) throw std::runtime_error("Invalid or repeated queue action");
+        const auto stage = id % 3;
+        const auto engine = stage == 1 ? 1 : 0;
+        const auto dependency = stage == 0 ? 0 : seen[id - 1];
+        if (signal != ++signals[engine] || wait != dependency || (stage != 0 && !dependency))
+            throw std::runtime_error("Unconfirmed dependency or invalid queue fence");
+        seen[id] = signal;
+        actions[index] = {id / 3, stage, signal, wait};
+    }
+    return actions;
+}
+
+static void run(const std::filesystem::path& shader, unsigned count, const std::array<Bytes, Capacity>& input,
+                const std::array<Submission, Capacity * 3>& schedule) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
     const auto program = workload_pipeline(device.Get(), shader);
@@ -174,14 +207,16 @@ static void run(const std::filesystem::path& shader, unsigned count, const std::
     Handle event;
     if (!event.value) throw std::runtime_error("CreateEvent failed");
     check(copied->SetEventOnCompletion(2 * count, event.value), "Register final fence");
-    for (unsigned i = 0; i < count; ++i) {
-        submit(copy.Get(), work[i].upload, copied.Get(), i + 1);
-        if (FAILED(compute->Wait(copied.Get(), i + 1))) abort_submission("Compute wait failed");
-        submit(compute.Get(), work[i].compute, computed.Get(), i + 1);
-    }
-    for (unsigned i = 0; i < count; ++i) {
-        if (FAILED(copy->Wait(computed.Get(), i + 1))) abort_submission("Readback wait failed");
-        submit(copy.Get(), work[i].readback, copied.Get(), count + i + 1);
+    for (unsigned i = 0; i < count * 3; ++i) {
+        const auto& action = schedule[i];
+        const auto& job = work[action.job];
+        const bool compute_stage = action.stage == 1;
+        auto* current = compute_stage ? compute.Get() : copy.Get();
+        auto* fence = compute_stage ? computed.Get() : copied.Get();
+        auto* other = compute_stage ? copied.Get() : computed.Get();
+        const auto& commands = compute_stage ? job.compute : action.stage == 0 ? job.upload : job.readback;
+        if (action.wait && FAILED(current->Wait(other, action.wait))) abort_submission("Cross-queue wait failed");
+        submit(current, commands, fence, action.signal);
     }
     if (WaitForSingleObject(event.value, 30000) != WAIT_OBJECT_0 ||
         copied->GetCompletedValue() != 2 * count || computed->GetCompletedValue() != count ||
@@ -216,17 +251,18 @@ static void run(const std::filesystem::path& shader, unsigned count, const std::
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 3) throw std::runtime_error("Expected shader and job count");
+        if (argc != 4) throw std::runtime_error("Expected shader, job count and schedule");
         const std::wstring_view arg = argv[2];
         if (arg.size() != 1 || arg[0] < L'1' || arg[0] > L'0' + Capacity)
             throw std::runtime_error("Batch exceeds worker capacity");
         const auto count = static_cast<unsigned>(arg[0] - L'0');
+        const auto schedule = parse_schedule(argv[3], count);
         std::array<Bytes, Capacity> input{};
         if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0 ||
             std::fread(input.data(), sizeof(Bytes), count, stdin) != count ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, input);
+        run(argv[1], count, input, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

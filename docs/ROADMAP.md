@@ -8,7 +8,7 @@
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
-| 6 · 0.6 | Asynchronous execution | A bounded two-job batch passed across copy and compute queues. Timestamp captures showed no overlap for the tested workload. General scheduling remains open. |
+| 6 · 0.6 | Asynchronous execution | A Rust dependency graph drives the bounded hardware batch. Timestamp captures showed no overlap for the tested workload. Persistent queues remain open. |
 | 7 · 0.7 | Monitor | Synthetic dashboard and hardware queue capture replay are available. Live updates and broader diagnostic views remain open. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
 | 9 · 0.9-beta | Stabilization | Cross-vendor tests, stress tests, performance profiling, and packaging. |
@@ -80,7 +80,8 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Bound each Rust queue instance to one active batch of up to two jobs and return backpressure while busy.
 - [x] Verify two different hardware outputs against CPU Reference and require both final fences.
 - [x] Measure cross-queue timing with calibrated GPU timestamps. No overlap was observed across ten captures of the small workload.
-- [ ] Add generalized dependency scheduling, persistent queue resources and larger workloads for overlap experiments.
+- [x] Lower a Rust dependency graph into hardware fence waits and signals. Reject invalid dependencies before submission.
+- [ ] Add persistent queue resources and larger workloads for overlap experiments.
 
 ## Phase 7 · Monitor
 

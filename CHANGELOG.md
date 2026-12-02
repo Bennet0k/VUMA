@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Moved the hardware queue schedule into a Rust dependency graph and added validation for cycles and fence dependencies.
+
 - Validated adaptive eviction and restoration across multiple live buffers, with pinned and in-flight resources excluded from victim selection.
 
 - Added calibrated D3D12 queue timestamps, local JSON capture and a hardware replay view in Monitor.

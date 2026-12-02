@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::run_worker;
+use crate::schedule::{self, Engine, Node};
 use std::{
     io,
     path::Path,
@@ -76,10 +77,53 @@ impl Queue {
         };
         let shader = shader.canonicalize()?;
         let count_arg = count.to_string();
+        let plan_arg = workload_plan(count)?;
         let data = inputs.as_flattened();
-        let reply = run_worker(worker, [shader.as_os_str(), count_arg.as_ref()], data)?;
+        let reply = run_worker(
+            worker,
+            [shader.as_os_str(), count_arg.as_ref(), plan_arg.as_ref()],
+            data,
+        )?;
         decode(&reply, count)
     }
+}
+
+fn workload_plan(count: usize) -> io::Result<String> {
+    // Node order admits the next upload before any readback. The worker ABI
+    // encodes stages as 3*job + {upload, compute, readback}.
+    let mut nodes = Vec::new();
+    let mut stage_ids = Vec::new();
+    for job in 0..count {
+        nodes.push(Node {
+            engine: Engine::Copy,
+            after: vec![],
+        });
+        nodes.push(Node {
+            engine: Engine::Compute,
+            after: vec![2 * job],
+        });
+        stage_ids.extend([3 * job, 3 * job + 1]);
+    }
+    for job in 0..count {
+        nodes.push(Node {
+            engine: Engine::Copy,
+            after: vec![2 * job + 1],
+        });
+        stage_ids.push(3 * job + 2);
+    }
+    let plan = schedule::plan(&nodes)
+        .map_err(|error| io::Error::other(format!("invalid GPU dependency graph: {error:?}")))?;
+    let mut encoded = String::new();
+    for step in plan {
+        use std::fmt::Write;
+        write!(
+            &mut encoded,
+            "{}{}{}",
+            stage_ids[step.node], step.signal, step.wait_other
+        )
+        .expect("write to string");
+    }
+    Ok(encoded)
 }
 
 fn decode(reply: &[u8], jobs: usize) -> io::Result<Completed> {
@@ -195,5 +239,10 @@ mod tests {
         assert_eq!(jobs[0].upload.overlap_ns(jobs[1].readback), 0);
         assert!(decode_timings(b"timed 0 2 4 3 10 11", 1).is_none());
         assert!(decode_timings(b"unavailable", 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn encodes_order_and_fences_for_the_native_queue_worker() {
+        assert_eq!(workload_plan(2).unwrap(), "010111320422231542");
     }
 }

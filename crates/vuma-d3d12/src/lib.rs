@@ -12,6 +12,7 @@ use std::{
 };
 pub mod queues;
 pub mod residency;
+pub mod schedule;
 pub mod sparse;
 use vuma_core::workload::PAYLOAD_BYTES;
 
