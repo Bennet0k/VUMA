@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Keep multiple shared buffers resident and evict least-recently-used allocations only when the next request needs space.
 - Accept arbitrary ordered requests across up to eight shared buffers. Repeated access advances the fence without evicting the buffer.
 - Schedule alternating requests for two shared buffers under a one-buffer residency cap.
 - Allow a pooled shared buffer to retire after confirmed eviction without making it resident again.

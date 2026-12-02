@@ -530,18 +530,35 @@ pub fn run_budgeted_pair(
     run_budgeted_buffers(worker, cap, &buffers, slots, use_buffer)
 }
 
-/// Serve 1 to 32 ordered requests for up to eight immutable shared buffers.
-/// VUMA keeps only the requested slot resident and parks it on a switch.
-/// A repeated request publishes a fresh fence without evicting the buffer.
-/// Before returning, the consumer must finish its GPU work, signal the
-/// supplied fence value, and close its imports.
+/// Serve ordered requests for up to eight immutable shared buffers.
 pub fn run_budgeted_buffers(
     worker: &Path,
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
     slots: &[usize],
-    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<()> {
+    run_resident_buffers(worker, cap, buffers, slots, use_buffer).map(|_| ())
+}
+
+/// A confirmed eviction performed to admit a workload request.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedEviction {
+    pub request: usize,
+    pub slot: usize,
+}
+
+/// Keep shared allocations resident while the common cap has room. On a
+/// miss, evict the least recently used buffers needed to fit the request.
+/// The callback must finish GPU work, signal the fence, and close imports.
+pub fn run_resident_buffers(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    slots: &[usize],
+    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+) -> io::Result<Vec<SharedEviction>> {
+    use crate::residency::{admit, Admission, Resident};
     use std::{sync::mpsc, thread};
 
     if !(1..=8).contains(&buffers.len())
@@ -556,7 +573,7 @@ pub fn run_budgeted_buffers(
 
     let pool = SharedAllocationPool::new(cap);
     thread::scope(|scope| {
-        let start = |slot: usize| {
+        let start = |slot: usize, bytes: u64| {
             let buffer = &buffers[slot];
             let pool = &pool;
             let (events, receive) = mpsc::channel();
@@ -565,7 +582,7 @@ pub fn run_budgeted_buffers(
                 pool.control_migration(
                     worker,
                     buffer.names,
-                    cap,
+                    bytes,
                     buffer.initial,
                     32,
                     move |event| {
@@ -588,44 +605,72 @@ pub fn run_budgeted_buffers(
             thread::ScopedJoinHandle<'a, io::Result<()>>,
         );
         let mut sessions: Vec<Option<Session<'_>>> = (0..buffers.len()).map(|_| None).collect();
-        let mut active: Option<usize> = None;
+        let mut resident = vec![None; buffers.len()];
+        let mut sizes = vec![None; buffers.len()];
         let result = (|| {
-            for &slot in slots {
-                if let Some(previous) = active {
-                    let (send, events, _) =
-                        sessions[previous].as_ref().ok_or_else(invalid_reply)?;
-                    let action = if slot == previous {
-                        MigrationAction::ReuseResident
-                    } else {
-                        MigrationAction::Continue
+            let mut evictions = Vec::new();
+            for (request, &slot) in slots.iter().enumerate() {
+                let bytes = match sizes[slot] {
+                    Some(bytes) => bytes,
+                    None => {
+                        let bytes = probe_shared_allocation(worker, buffers[slot].initial.len())?;
+                        sizes[slot] = Some(bytes);
+                        bytes
+                    }
+                };
+                if resident[slot].is_none() {
+                    let candidates: Vec<Resident> = resident.iter().flatten().copied().collect();
+                    let Admission::Local { evict } = admit(cap, bytes, request as u64, &candidates)
+                    else {
+                        return Err(io::Error::new(
+                            io::ErrorKind::WouldBlock,
+                            "shared buffer exceeds the residency cap",
+                        ));
                     };
-                    send.send(action).map_err(|_| invalid_reply())?;
-                    if slot != previous && events.recv().map_err(|_| invalid_reply())?.is_some() {
-                        return Err(invalid_reply());
+                    for victim in evict {
+                        let victim = victim as usize;
+                        let (send, events, _) =
+                            sessions[victim].as_ref().ok_or_else(invalid_reply)?;
+                        send.send(MigrationAction::Continue)
+                            .map_err(|_| invalid_reply())?;
+                        if events.recv().map_err(|_| invalid_reply())?.is_some() {
+                            return Err(invalid_reply());
+                        }
+                        resident[victim] = None;
+                        evictions.push(SharedEviction {
+                            request,
+                            slot: victim,
+                        });
                     }
                 }
                 let (_, events, _) = match &mut sessions[slot] {
                     Some(session) => {
-                        if active != Some(slot) {
-                            session
-                                .0
-                                .send(MigrationAction::Continue)
-                                .map_err(|_| invalid_reply())?;
-                        }
+                        let action = if resident[slot].is_some() {
+                            MigrationAction::ReuseResident
+                        } else {
+                            MigrationAction::Continue
+                        };
+                        session.0.send(action).map_err(|_| invalid_reply())?;
                         session
                     }
-                    vacant => vacant.insert(start(slot)),
+                    vacant => vacant.insert(start(slot, bytes)),
                 };
                 let ready = events
                     .recv()
                     .map_err(|_| invalid_reply())?
                     .ok_or_else(invalid_reply)?;
                 use_buffer(slot, ready)?;
-                active = Some(slot);
+                resident[slot] = Some(Resident {
+                    id: slot as u64,
+                    bytes,
+                    last_use: request as u64,
+                    busy_until: request as u64,
+                    pinned: false,
+                });
             }
             for (slot, session) in sessions.iter().enumerate() {
                 if let Some((send, _, _)) = session {
-                    let action = if active == Some(slot) {
+                    let action = if resident[slot].is_some() {
                         MigrationAction::RetireResident
                     } else {
                         MigrationAction::RetireEvicted
@@ -633,7 +678,7 @@ pub fn run_budgeted_buffers(
                     send.send(action).map_err(|_| invalid_reply())?;
                 }
             }
-            Ok(())
+            Ok(evictions)
         })();
         let mut workers = Ok(());
         for (send, events, handle) in sessions.into_iter().flatten() {
@@ -641,8 +686,28 @@ pub fn run_budgeted_buffers(
             drop(events);
             workers = workers.and(handle.join().expect("migration worker"));
         }
-        result.and(workers)
+        result.and_then(|evictions| workers.map(|()| evictions))
     })
+}
+
+fn probe_shared_allocation(worker: &Path, size: usize) -> io::Result<u64> {
+    if !(PAYLOAD_BYTES..=1024 * 1024).contains(&size) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 4 KiB to 1 MiB",
+        ));
+    }
+    let reply = run_worker(worker, ["--allocation-size", &size.to_string()], &[])?;
+    let bytes = std::str::from_utf8(&reply)
+        .map_err(|_| invalid_reply())?
+        .strip_suffix('\n')
+        .ok_or_else(invalid_reply)?
+        .parse::<u64>()
+        .map_err(|_| invalid_reply())?;
+    if bytes < size as u64 || bytes == u64::MAX {
+        return Err(invalid_reply());
+    }
+    Ok(bytes)
 }
 
 struct AllocationOutcome<T> {
@@ -2286,11 +2351,11 @@ mod tests {
             },
         ];
         let payloads = [&outer_data, &inner_data, &third_data];
-        run_budgeted_buffers(
+        let evictions = run_resident_buffers(
             worker,
-            65536,
+            131072,
             &descriptors,
-            &[1, 1, 0, 2, 1, 0, 0, 2],
+            &[0, 1, 0, 2, 0, 1, 2],
             |slot, ready| {
                 calls.push((slot, ready));
                 verify(descriptors[slot].names, ready, payloads[slot])
@@ -2299,15 +2364,23 @@ mod tests {
         .unwrap();
         assert_eq!(
             calls,
+            [(0, 1), (1, 1), (0, 2), (2, 1), (0, 3), (1, 2), (2, 2)]
+        );
+        assert_eq!(
+            evictions,
             [
-                (1, 1),
-                (1, 2),
-                (0, 1),
-                (2, 1),
-                (1, 3),
-                (0, 2),
-                (0, 3),
-                (2, 2)
+                SharedEviction {
+                    request: 3,
+                    slot: 1
+                },
+                SharedEviction {
+                    request: 5,
+                    slot: 2
+                },
+                SharedEviction {
+                    request: 6,
+                    slot: 0
+                },
             ]
         );
         println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");

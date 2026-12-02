@@ -317,6 +317,20 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size") {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set allocation size output binary");
+            const auto size = fence_value(std::wstring_view(argv[2]));
+            if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
+            const auto hardware = select_hardware();
+            const auto desc = buffer_desc(size, D3D12_RESOURCE_FLAG_NONE);
+            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
+            if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
+                throw std::runtime_error("Invalid shared allocation size");
+            if (std::printf("%llu\n", info.SizeInBytes) < 0 || std::fflush(stdout) != 0)
+                throw std::runtime_error("Report shared allocation size");
+            return 0;
+        }
         if ((argc == 5 || argc == 6) && std::wstring_view(argv[1]) == L"--allocate") {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set allocation streams binary");
