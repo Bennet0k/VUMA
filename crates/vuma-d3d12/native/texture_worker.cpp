@@ -19,17 +19,21 @@ static UINT dimension(std::wstring_view text) {
 struct Mip {
     UINT width;
     UINT height;
+    UINT rows;
+    UINT row_bytes;
     size_t packed_offset;
     size_t packed_size;
 };
 
-static std::vector<Mip> shape(UINT width, UINT height, UINT levels) {
+static std::vector<Mip> shape(UINT width, UINT height, UINT levels, bool bc1) {
     if (!width || !height || !levels || levels > 9) throw std::runtime_error("Invalid mip chain");
     std::vector<Mip> mips;
     size_t offset = 0;
     for (UINT level = 0; level < levels; ++level) {
-        const auto bytes = size_t{width} * height * 4;
-        mips.push_back({width, height, offset, bytes});
+        const UINT rows = bc1 ? (height + 3) / 4 : height;
+        const UINT row_bytes = bc1 ? ((width + 3) / 4) * 8 : width * 4;
+        const auto bytes = size_t{rows} * row_bytes;
+        mips.push_back({width, height, rows, row_bytes, offset, bytes});
         offset += bytes;
         if (width == 1 && height == 1 && level + 1 < levels)
             throw std::runtime_error("Too many mip levels");
@@ -40,7 +44,7 @@ static std::vector<Mip> shape(UINT width, UINT height, UINT levels) {
 }
 
 static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* region,
-                const std::vector<unsigned char>& input) {
+                const std::vector<unsigned char>& input, bool bc1) {
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
     const auto levels = static_cast<UINT>(mips.size());
@@ -51,7 +55,7 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
     desc.Height = mips.front().height;
     desc.DepthOrArraySize = 1;
     desc.MipLevels = static_cast<UINT16>(levels);
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.Format = bc1 ? DXGI_FORMAT_BC1_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
 
     std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> footprints(levels);
@@ -60,15 +64,15 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
     UINT64 total = 0;
     device->GetCopyableFootprints(&desc, 0, levels, 0, footprints.data(), rows.data(),
                                   row_bytes.data(), &total);
-    if (!total || total == UINT64_MAX) throw std::runtime_error("Invalid RGBA8 copy footprint size");
+    if (!total || total == UINT64_MAX) throw std::runtime_error("Invalid texture copy footprint size");
     for (UINT level = 0; level < levels; ++level) {
         const auto& placed = footprints[level];
         const auto& mip = mips[level];
-        if (rows[level] != mip.height || row_bytes[level] != mip.width * 4 ||
+        if (rows[level] != mip.rows || row_bytes[level] != mip.row_bytes ||
             placed.Footprint.RowPitch < row_bytes[level] || placed.Footprint.Depth != 1 ||
             placed.Offset > total ||
-            UINT64{mip.height - 1} * placed.Footprint.RowPitch + row_bytes[level] > total - placed.Offset)
-            throw std::runtime_error("Unexpected RGBA8 copy footprint");
+            UINT64{mip.rows - 1} * placed.Footprint.RowPitch + row_bytes[level] > total - placed.Offset)
+            throw std::runtime_error("Unexpected texture copy footprint");
     }
 
     D3D12_HEAP_PROPERTIES heap{};
@@ -76,7 +80,7 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
     heap.CreationNodeMask = heap.VisibleNodeMask = 1;
     ComPtr<ID3D12Resource> texture;
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST,
-                                           nullptr, IID_PPV_ARGS(&texture)), "Create RGBA8 texture");
+                                           nullptr, IID_PPV_ARGS(&texture)), "Create committed texture");
 
     std::array<ComPtr<ID3D12Resource>, 2> upload, readback;
     const D3D12_RANGE empty{0, 0}, span{0, total};
@@ -93,7 +97,7 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
             const auto& mip = mips[level];
             const auto& placed = footprints[level];
             const auto packed_offset = pass == 0 ? mip.packed_offset : chain_bytes;
-            for (UINT row = 0; row < mip.height; ++row)
+            for (UINT row = 0; row < mip.rows; ++row)
                 std::memcpy(destination + placed.Offset + size_t{row} * placed.Footprint.RowPitch,
                             input.data() + packed_offset + size_t{row} * row_bytes[level], row_bytes[level]);
         }
@@ -154,7 +158,7 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
         for (UINT level = 0; level < levels; ++level) {
             const auto& mip = mips[level];
             const auto& placed = footprints[level];
-            for (UINT row = 0; row < mip.height; ++row)
+            for (UINT row = 0; row < mip.rows; ++row)
                 std::memcpy(packed.data() + pass * chain_bytes + mip.packed_offset + size_t{row} * row_bytes[level],
                             source + placed.Offset + size_t{row} * placed.Footprint.RowPitch, row_bytes[level]);
         }
@@ -162,7 +166,8 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
     }
     if (hardware.debug_layer) validate_debug_messages(device.Get());
     if (region) {
-        std::printf("VUMA-TEXTURE/1\n%u %u 1\n", unsigned(hardware.debug_layer), footprints[0].Footprint.RowPitch);
+        std::printf("%s\n%u %u 1\n", bc1 ? "VUMA-TEXTURE-BC1/1" : "VUMA-TEXTURE/1",
+                    unsigned(hardware.debug_layer), footprints[0].Footprint.RowPitch);
     } else {
         std::printf("VUMA-TEXTURE-MIPS/1\n%u %u %u 1\n", unsigned(hardware.debug_layer), levels, selected);
         for (UINT level = 0; level < levels; ++level) {
@@ -177,19 +182,23 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        bool multi = argc == 6 && std::wstring_view(argv[1]) == L"--mips";
-        if (!multi && argc != 7) throw std::runtime_error("Expected a rectangle or a mip chain");
-        const auto width = dimension(argv[multi ? 2 : 1]), height = dimension(argv[multi ? 3 : 2]);
+        const bool multi = argc == 6 && std::wstring_view(argv[1]) == L"--mips";
+        const bool bc1 = argc == 8 && std::wstring_view(argv[1]) == L"--bc1";
+        if (!multi && !bc1 && argc != 7) throw std::runtime_error("Expected a rectangle or a mip chain");
+        const int base = (multi || bc1) ? 2 : 1;
+        const auto width = dimension(argv[base]), height = dimension(argv[base + 1]);
         const auto levels = multi ? dimension(argv[4]) : 1;
         const auto selected = multi ? dimension(argv[5]) : 0;
-        const auto mips = shape(width, height, levels);
+        const auto mips = shape(width, height, levels, bc1);
         if (selected >= levels) throw std::runtime_error("Invalid target mip");
         D3D12_BOX box{};
         if (!multi) {
-            const auto x = dimension(argv[3]), y = dimension(argv[4]);
-            const auto patch_width = dimension(argv[5]), patch_height = dimension(argv[6]);
+            const auto x = dimension(argv[base + 2]), y = dimension(argv[base + 3]);
+            const auto patch_width = dimension(argv[base + 4]), patch_height = dimension(argv[base + 5]);
             if (!patch_width || !patch_height || x + patch_width > width || y + patch_height > height)
                 throw std::runtime_error("Invalid texture rectangle");
+            if (bc1 && ((width | height | x | y | patch_width | patch_height) % 4 != 0))
+                throw std::runtime_error("BC1 dimensions and rectangles must align to blocks");
             box = {x, y, 0, x + patch_width, y + patch_height, 1};
         }
         const auto bytes = mips.back().packed_offset + mips.back().packed_size + mips[selected].packed_size;
@@ -198,7 +207,7 @@ int wmain(int argc, wchar_t** argv) {
             std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
             std::fgetc(stdin) != EOF || std::ferror(stdin))
             throw std::runtime_error("Invalid texture payload");
-        run(mips, selected, multi ? nullptr : &box, input);
+        run(mips, selected, multi ? nullptr : &box, input, bc1);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

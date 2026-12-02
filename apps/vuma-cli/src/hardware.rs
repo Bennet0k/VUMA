@@ -586,6 +586,39 @@ pub fn run_texture(worker: &Path) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+pub fn run_texture_bc1(worker: &Path) -> Result<(), Box<dyn Error>> {
+    use vuma_core::texture::{Bc1Layout, Rect};
+
+    let pitch = 64;
+    let layout = Bc1Layout::new(20, 12, pitch)?;
+    let rect = Rect {
+        x: 4,
+        y: 4,
+        width: 8,
+        height: 8,
+    };
+    let initial: Vec<_> = (0..layout.packed_len())
+        .map(|i| ((i * 13 + 19) % 253) as u8)
+        .collect();
+    let replacement: Vec<_> = initial.iter().map(|byte| !byte).collect();
+    let mut guest = vec![0x5a; pitch * 3];
+    layout.write_packed(&mut guest, &initial)?;
+    let input = layout.pack(&guest)?;
+    let report = vuma_d3d12::texture::execute_bc1(worker, layout, rect, &input, &replacement)?;
+    layout.write_packed(&mut guest, &report.patched)?;
+    if layout.pack(&guest)? != report.patched
+        || guest
+            .chunks_exact(pitch)
+            .any(|row| row[layout.row_bytes()..].iter().any(|&byte| byte != 0x5a))
+    {
+        return Err(vuma_core::Error::VerificationFailed.into());
+    }
+    println!("PASS | format=BC1 | guest_pitch={pitch} | native_pitch={} | bytes_verified={} | padding=preserved | debug_layer={}",
+        report.row_pitch, report.verified_bytes,
+        if report.debug_layer { "enabled" } else { "unavailable" });
+    Ok(())
+}
+
 pub fn run_texture_mips(worker: &Path) -> Result<(), Box<dyn Error>> {
     use vuma_core::texture::Rgba8Layout;
     let layouts = Rgba8Layout::mips(37, 19, 4, 16)?;

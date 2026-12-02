@@ -10,6 +10,7 @@ pub struct Rgba8Layout {
     height: usize,
     pitch: usize,
     byte_len: usize,
+    bytes_per_unit: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,7 +23,16 @@ pub struct Rect {
 
 impl Rgba8Layout {
     pub fn new(width: usize, height: usize, pitch: usize) -> Result<Self, Error> {
-        let row_bytes = width.checked_mul(RGBA_BYTES).ok_or(Error::Overflow)?;
+        Self::with_unit(width, height, pitch, RGBA_BYTES)
+    }
+
+    fn with_unit(
+        width: usize,
+        height: usize,
+        pitch: usize,
+        bytes_per_unit: usize,
+    ) -> Result<Self, Error> {
+        let row_bytes = width.checked_mul(bytes_per_unit).ok_or(Error::Overflow)?;
         if width == 0 || height == 0 || pitch < row_bytes {
             return Err(Error::InvalidSize);
         }
@@ -32,6 +42,7 @@ impl Rgba8Layout {
             height,
             pitch,
             byte_len,
+            bytes_per_unit,
         })
     }
 
@@ -75,7 +86,7 @@ impl Rgba8Layout {
         self.byte_len
     }
     pub fn row_bytes(self) -> usize {
-        self.width * RGBA_BYTES
+        self.width * self.bytes_per_unit
     }
     pub fn packed_len(self) -> usize {
         self.row_bytes() * self.height
@@ -131,17 +142,116 @@ impl Rgba8Layout {
         }
         self.check_rect(rect)?;
         for row in rect.y..(rect.y + rect.height) {
-            let start = row * self.row_bytes() + rect.x * RGBA_BYTES;
-            let range = start..start + rect.width * RGBA_BYTES;
+            let start = row * self.row_bytes() + rect.x * self.bytes_per_unit;
+            let range = start..start + rect.width * self.bytes_per_unit;
             image[range.clone()].copy_from_slice(&source[range]);
         }
         Ok(())
     }
 }
 
+/// Row layout of a BC1 image with dimensions aligned to whole 4×4 blocks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Bc1Layout {
+    blocks: Rgba8Layout,
+}
+
+impl Bc1Layout {
+    pub fn new(width: usize, height: usize, pitch: usize) -> Result<Self, Error> {
+        Self::require_block_alignment([width, height])?;
+        Ok(Self {
+            blocks: Rgba8Layout::with_unit(width / 4, height / 4, pitch, 8)?,
+        })
+    }
+
+    fn require_block_alignment<const N: usize>(values: [usize; N]) -> Result<(), Error> {
+        if values.iter().any(|value| !value.is_multiple_of(4)) {
+            return Err(Error::InvalidAlignment);
+        }
+        Ok(())
+    }
+
+    pub fn width(self) -> usize {
+        self.blocks.width() * 4
+    }
+
+    pub fn height(self) -> usize {
+        self.blocks.height() * 4
+    }
+
+    pub fn row_bytes(self) -> usize {
+        self.blocks.row_bytes()
+    }
+
+    pub fn packed_len(self) -> usize {
+        self.blocks.packed_len()
+    }
+
+    pub fn pack(self, image: &[u8]) -> Result<Vec<u8>, Error> {
+        self.blocks.pack(image)
+    }
+
+    pub fn write_packed(self, image: &mut [u8], packed: &[u8]) -> Result<(), Error> {
+        self.blocks.write_packed(image, packed)
+    }
+
+    /// Replace the blocks within the rectangle, expressed in texels.
+    pub fn patch_packed(self, image: &mut [u8], source: &[u8], rect: Rect) -> Result<(), Error> {
+        Self::require_block_alignment([rect.x, rect.y, rect.width, rect.height])?;
+        self.blocks.patch_packed(
+            image,
+            source,
+            Rect {
+                x: rect.x / 4,
+                y: rect.y / 4,
+                width: rect.width / 4,
+                height: rect.height / 4,
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bc1_updates_only_aligned_blocks_and_keeps_guest_padding() {
+        let layout = Bc1Layout::new(20, 12, 64).unwrap();
+        let mut guest = vec![0xD5; 192];
+        let mut packed = vec![0x11; 120];
+        let replacement = vec![0x22; 120];
+        let rect = Rect {
+            x: 4,
+            y: 4,
+            width: 8,
+            height: 8,
+        };
+        let misaligned = Rect { x: 3, ..rect };
+        assert_eq!(
+            layout.patch_packed(&mut packed, &replacement, misaligned),
+            Err(Error::InvalidAlignment)
+        );
+        assert_eq!(packed, vec![0x11; 120]);
+        layout
+            .patch_packed(&mut packed, &replacement, rect)
+            .unwrap();
+        let changed: Vec<_> = packed
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(i, block)| (*block == [0x22; 8]).then_some(i))
+            .collect();
+        assert_eq!(changed, [6, 7, 11, 12]);
+        layout.write_packed(&mut guest, &packed).unwrap();
+        assert_eq!(layout.pack(&guest).unwrap(), packed);
+        assert!(guest
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .all(|row| row[40..] == [0xD5; 24]));
+    }
 
     #[test]
     fn odd_dimensions_floor_by_level_and_stay_at_least_one() {

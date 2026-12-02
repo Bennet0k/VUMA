@@ -2,7 +2,7 @@
 
 use crate::{invalid_reply, run_worker_with_reply_limit};
 use std::{io, path::Path};
-use vuma_core::texture::{Rect, Rgba8Layout};
+use vuma_core::texture::{Bc1Layout, Rect, Rgba8Layout};
 
 pub struct Completed {
     pub debug_layer: bool,
@@ -34,19 +34,73 @@ pub fn execute(
     layout
         .patch_packed(&mut expected, replacement, rect)
         .map_err(io::Error::other)?;
-    let args = [
-        layout.width(),
-        layout.height(),
-        rect.x,
-        rect.y,
-        rect.width,
-        rect.height,
-    ]
-    .map(|value| value.to_string());
+    execute_rect(
+        worker,
+        [layout.width(), layout.height()],
+        rect,
+        layout.row_bytes(),
+        [initial, replacement, &expected],
+        false,
+    )
+}
+
+/// Verify a round trip and a block-aligned rectangular update of a BC1 image.
+pub fn execute_bc1(
+    worker: &Path,
+    layout: Bc1Layout,
+    rect: Rect,
+    initial: &[u8],
+    replacement: &[u8],
+) -> io::Result<Completed> {
+    let len = layout.packed_len();
+    if layout.width() > 256
+        || layout.height() > 256
+        || initial.len() != len
+        || replacement.len() != len
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid BC1 transfer size",
+        ));
+    }
+    let mut expected = initial.to_vec();
+    layout
+        .patch_packed(&mut expected, replacement, rect)
+        .map_err(io::Error::other)?;
+    execute_rect(
+        worker,
+        [layout.width(), layout.height()],
+        rect,
+        layout.row_bytes(),
+        [initial, replacement, &expected],
+        true,
+    )
+}
+
+fn execute_rect(
+    worker: &Path,
+    [width, height]: [usize; 2],
+    rect: Rect,
+    row_bytes: usize,
+    [initial, replacement, expected]: [&[u8]; 3],
+    bc1: bool,
+) -> io::Result<Completed> {
+    let dimensions = [width, height, rect.x, rect.y, rect.width, rect.height];
+    let mut args = Vec::new();
+    if bc1 {
+        args.push("--bc1".to_owned());
+    }
+    args.extend(dimensions.map(|value| value.to_string()));
+    let len = initial.len();
     let payload = [initial, replacement].concat();
     let reply = run_worker_with_reply_limit(worker, args, &payload, payload.len() as u64 + 128)?;
     let mut fields = reply.splitn(3, |&byte| byte == b'\n');
-    if fields.next() != Some(b"VUMA-TEXTURE/1".as_slice()) {
+    let protocol: &[u8] = if bc1 {
+        b"VUMA-TEXTURE-BC1/1"
+    } else {
+        b"VUMA-TEXTURE/1"
+    };
+    if fields.next() != Some(protocol) {
         return Err(invalid_reply());
     }
     let header = std::str::from_utf8(fields.next().ok_or_else(invalid_reply)?)
@@ -62,10 +116,10 @@ pub fn execute(
     };
     let row_pitch = pitch.parse::<usize>().map_err(|_| invalid_reply())?;
     let output = fields.next().ok_or_else(invalid_reply)?;
-    if row_pitch != layout.row_bytes().next_multiple_of(256)
+    if row_pitch != row_bytes.next_multiple_of(256)
         || output.len() != payload.len()
         || &output[..len] != initial
-        || output[len..] != expected
+        || &output[len..] != expected
     {
         return Err(invalid_reply());
     }
