@@ -120,7 +120,7 @@ struct Hardware {
     bool debug_layer;
 };
 
-static Hardware select_hardware() {
+static Hardware select_hardware(bool warp = false) {
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
         debug->EnableDebugLayer();
@@ -131,6 +131,15 @@ static Hardware select_hardware() {
     ComPtr<ID3D12Device> device;
     ComPtr<IDXGIAdapter1> selected_adapter;
     DXGI_ADAPTER_DESC1 selected{};
+    if (warp) {
+        check(factory->EnumWarpAdapter(IID_PPV_ARGS(&selected_adapter)), "EnumWarpAdapter");
+        check(selected_adapter->GetDesc1(&selected), "Get WARP adapter description");
+        if (!(selected.Flags & DXGI_ADAPTER_FLAG_SOFTWARE))
+            throw std::runtime_error("Expected a software adapter");
+        check(D3D12CreateDevice(selected_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)),
+              "Create WARP device");
+        return {device, selected_adapter, selected, debug != nullptr};
+    }
     for (UINT index = 0; ; ++index) {
         ComPtr<IDXGIAdapter1> adapter;
         const HRESULT result = factory->EnumAdapters1(index, &adapter);
@@ -195,8 +204,9 @@ static void record_workload(ID3D12GraphicsCommandList* list, ID3D12Resource* dat
     list->Dispatch(8, blocks, 1);
 }
 
-[[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input) {
-    const auto hardware = select_hardware();
+[[maybe_unused]] static ComputeResult run_compute(const std::filesystem::path& shader_path, const Bytes& input,
+                                                 bool warp = false) {
+    const auto hardware = select_hardware(warp);
     const auto& device = hardware.device;
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)), "OPTIONS");

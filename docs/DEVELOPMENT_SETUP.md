@@ -47,9 +47,9 @@ VUMA/
 ├── Cargo.lock                  Locked Rust dependencies
 ├── .vscode/                    Editor recommendations
 ├── crates/
-│   └── vuma-core/
-│       ├── src/                Runtime, addresses, coherency, synthetic workload
-│       └── tests/              Integration tests for the Rust runtime
+│   ├── vuma-core/              Runtime, addresses, coherency, CPU reference
+│   ├── vuma-d3d12/             Rust orchestration and native D3D12 workers
+│   └── vuma-adapter/           Windows C ABI and public header
 ├── apps/
 │   ├── vuma-cli/               Main executable and telemetry JSON
 │   ├── vuma-benchmark/         Benchmark runner
@@ -61,8 +61,12 @@ VUMA/
 └── target/                     Local build output and captures
 ```
 
-Keep platform-independent behavior in `vuma-core`. Add
-`crates/vuma-d3d12/` when the implementation can submit a real buffer transfer
-and report fence completion to the Rust runtime. Keep the hardware probe in
-`tests/gpu/` as an independent diagnostic. Add compatibility adapters as
-separate crates when each adapter has a testable integration path.
+Keep platform-independent behavior in `vuma-core` and D3D12 workers in `vuma-d3d12`. The standalone compute probe lives in `tests/gpu`. The C ABI and its header live in `vuma-adapter`.
+
+## D3D12 software control
+
+```powershell
+.\scripts\test-gpu.ps1 -Warp -RequireDebugLayer
+```
+
+This runs the standalone compute probe on the Windows WARP software adapter. The probe checks the same 4,096 output bytes as the physical adapter run and labels the adapter in its output. [Microsoft WARP adapter API](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgifactory4-enumwarpadapter)

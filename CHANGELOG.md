@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a separately labeled software WARP mode to the standalone D3D12 probe.
+
 - Reuse released guest virtual ranges while preserving alignment, allocation identity, and mapping lifetimes.
 
 - Added local DXGI residency capture and a Monitor view for usage, budgets, and placement.

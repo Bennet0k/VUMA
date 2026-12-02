@@ -31,6 +31,9 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- All 21 entries passed in a three-pass run of the seven-check hardware suite on GTX 1660 with the debug layer and sparse resources required.
+- The standalone probe also passed separately on the Microsoft Basic Render Driver via WARP. The software run checked 4,096 bytes with the D3D12 debug layer.
+
 - CPU tests verified 128 reuses of a released virtual range, alignment-aware splitting, coalescing, and rejection of the old allocation handle at a reused address.
 
 - Monitor replayed a real DXGI capture, checked five table rows and both usage series, and displayed the audited fence and eviction results. Queue follow and simulation smoke tests passed after the change.
