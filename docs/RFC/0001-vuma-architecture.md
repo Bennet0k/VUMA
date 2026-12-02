@@ -26,4 +26,4 @@ Exercise the same bytes across reference, shadow, and real hardware paths and in
 
 ## Status
 
-CPU architecture implemented. Hardware integration designed.
+CPU architecture and synchronous hardware integration implemented. A Rust transaction snapshots the authoritative page bytes and publishes a new host epoch only after a validated readback. A single-flight C++ worker owns all native resources and returns its completion over a local binary protocol. Process isolation keeps an unconfirmed submission from releasing or recycling resources in the Rust runtime. This incurs worker startup cost per workload. Persistent queues and resource reuse remain future work.

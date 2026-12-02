@@ -14,8 +14,16 @@ name = "vuma-cli"
 version = "0.0.1-alpha"
 dependencies = [
  "vuma-core",
+ "vuma-d3d12",
 ]
 
 [[package]]
 name = "vuma-core"
 version = "0.0.1-alpha"
+
+[[package]]
+name = "vuma-d3d12"
+version = "0.0.1-alpha"
+dependencies = [
+ "vuma-core",
+]

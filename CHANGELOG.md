@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Connected the Rust CLI and page runtime to an isolated D3D12 compute worker. Verified one upload, two dispatches, one final readback, and fence-gated publication against the CPU reference on a GTX 1660.
+
 - Adopted the Mozilla Public License 2.0 for VUMA.
 
 - Added physical-page CPU/GPU epochs, opt-in 4 KiB bitmap dirty tracking, and reproducible comparisons with the interval tracker.

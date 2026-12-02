@@ -10,6 +10,12 @@ pub struct Sample {
     pub committed_bytes: usize,
 }
 
+pub fn initial() -> Vec<u8> {
+    (0..PAYLOAD_BYTES)
+        .map(|index| (index % 251) as u8)
+        .collect()
+}
+
 pub fn expected() -> Vec<u8> {
     (0..PAYLOAD_BYTES)
         .map(|index| {
@@ -33,9 +39,7 @@ pub fn run(backend: Backend) -> Result<Sample, Error> {
     let allocation = runtime.reserve(PAYLOAD_BYTES as u64, PAGE_SIZE as u64)?;
     let page = runtime.create_page()?;
     runtime.map(allocation, 0, page, Access::ReadWrite)?;
-    let initial: Vec<_> = (0..PAYLOAD_BYTES)
-        .map(|index| (index % 251) as u8)
-        .collect();
+    let initial = initial();
     let mut data = vec![0; PAYLOAD_BYTES];
 
     runtime.write(Side::Cpu, allocation, 0, &initial)?;

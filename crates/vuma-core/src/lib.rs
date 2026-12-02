@@ -24,6 +24,7 @@ pub enum Error {
     AlreadyMapped,
     PageInUse,
     ReadOnly,
+    CrossPage,
     VerificationFailed,
 }
 
@@ -34,6 +35,30 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[derive(Debug)]
+pub enum ExternalError<E> {
+    Memory(Error),
+    Backend(E),
+}
+
+impl<E: fmt::Display> fmt::Display for ExternalError<E> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Memory(error) => write!(formatter, "{error}"),
+            Self::Backend(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl<E: std::error::Error + 'static> std::error::Error for ExternalError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Memory(error) => Some(error),
+            Self::Backend(error) => Some(error),
+        }
+    }
+}
 
 pub struct Runtime {
     policy: coherency::Policy,
@@ -181,6 +206,51 @@ impl Runtime {
 
     pub fn transfers(&self) -> Transfers {
         self.transfers
+    }
+
+    /// Transform a writable range contained in one logical page with a synchronous backend.
+    ///
+    /// The backend receives staging bytes from the authoritative copy. It must return
+    /// success only after any external work has finished and the complete readback
+    /// is available. The runtime publishes a new CPU epoch only on success.
+    /// External transfer counters are owned by the backend.
+    pub fn transform_external<T, E>(
+        &mut self,
+        allocation: Allocation,
+        offset: u64,
+        len: usize,
+        operation: impl FnOnce(&mut [u8]) -> Result<T, E>,
+    ) -> Result<T, ExternalError<E>> {
+        let spans = self
+            .space
+            .spans(allocation, offset, len, true)
+            .map_err(ExternalError::Memory)?;
+        let [(id, range)] = spans.as_slice() else {
+            let error = if spans.is_empty() {
+                Error::InvalidSize
+            } else {
+                Error::CrossPage
+            };
+            return Err(ExternalError::Memory(error));
+        };
+        let epoch = self
+            .epoch
+            .checked_add(1)
+            .ok_or(ExternalError::Memory(Error::Overflow))?;
+        let page = self.pages.get_mut(id).expect("mapped page exists");
+        let mut staging = vec![0; len];
+        page.read_latest(range.clone(), &mut staging);
+        let receipt = operation(&mut staging).map_err(ExternalError::Backend)?;
+        page.write(
+            self.policy,
+            Side::Cpu,
+            range.clone(),
+            &staging,
+            epoch,
+            &mut self.transfers,
+        );
+        self.epoch = epoch;
+        Ok(receipt)
     }
 
     /// Observe copy freshness without synchronizing. All aliases share these epochs.

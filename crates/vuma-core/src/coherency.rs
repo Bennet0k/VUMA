@@ -156,6 +156,19 @@ impl Page {
     ) {
         let side = canonical_side(backend, side);
         self.sync_to(side, counters);
+        self.copy_bytes(side, range, output);
+    }
+
+    pub fn read_latest(&self, range: Range<usize>, output: &mut [u8]) {
+        let side = if self.epochs.gpu > self.epochs.cpu {
+            Side::Gpu
+        } else {
+            Side::Cpu
+        };
+        self.copy_bytes(side, range, output);
+    }
+
+    fn copy_bytes(&self, side: Side, range: Range<usize>, output: &mut [u8]) {
         match self.data(side) {
             Some(data) => output.copy_from_slice(&data[range]),
             None => output.fill(0),

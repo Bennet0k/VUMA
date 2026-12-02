@@ -14,7 +14,7 @@ The runtime maps guest addresses in 64 KiB pages. Two guest addresses can point 
 
 All three approaches returned the same 4,096 bytes in the synthetic buffer test. Lazy copied data back once and moved 3,072 bytes. Eager copied back twice and moved 4,096 bytes. Eager was slightly faster in that CPU run. [Benchmark results and raw data](docs/BENCHMARKING.md)
 
-The separate hardware test ran two D3D12 compute dispatches on a GTX 1660 with the debug layer enabled. Every output byte matched. Next, the Rust runtime needs to submit those transfers itself and know when the GPU has finished. [Roadmap](docs/ROADMAP.md) · [Hardware test results](docs/research/HARDWARE_COMPATIBILITY.md)
+The Rust CLI can also run the workload on real hardware. On a GTX 1660 with the D3D12 debug layer enabled, it uploaded the buffer once, ran two compute dispatches, and read it back once. All 4,096 bytes matched the CPU reference. [Roadmap](docs/ROADMAP.md) · [Hardware test results](docs/research/HARDWARE_COMPATIBILITY.md)
 
 ## Try it on Windows
 
@@ -37,7 +37,13 @@ The Monitor uses Windows PowerShell 5.1 and Windows Forms. VUMA's command-line t
 | Compare dirty-tracking policies | `.\scripts\benchmark.ps1 -Dirty` |
 | Check that the Monitor can load and refresh | `.\scripts\run-monitor.ps1 -SmokeTest` |
 
-For the hardware test, use an x64 MSVC toolchain, a Windows SDK with D3D12 Options16 headers, DXC on PATH, and a D3D12 adapter with Shader Model 6.0 support. Install Windows Graphics Tools to run it with the debug layer.
+The hardware tests require x64 MSVC, Windows SDK headers for D3D12 Options16, DXC on PATH, and a D3D12 adapter with Shader Model 6.0 support. With Windows Graphics Tools installed, use the following command to verify the Rust path with the debug layer required.
+
+```powershell
+.\scripts\test-gpu-runtime.ps1 -RequireDebugLayer
+```
+
+The script builds the D3D12 worker and shader, checks that a timed-out submission returns no result, and then compares a successful GPU readback with the CPU reference. You can also run the standalone probe.
 
 ```powershell
 .\scripts\test-gpu.ps1

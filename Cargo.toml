@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vuma-core", "apps/vuma-cli", "apps/vuma-benchmark"]
+members = ["crates/vuma-core", "crates/vuma-d3d12", "apps/vuma-cli", "apps/vuma-benchmark"]
 resolver = "2"
 
 [workspace.package]

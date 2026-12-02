@@ -5,8 +5,8 @@
 | 0 · 0.0.1-alpha | Research and foundation | Foundation verified. MPL-2.0 selected and recorded. |
 | 1 · 0.1 | CPU runtime | Buffer/page milestone tested. Separate resource registry remains open. |
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
-| 3 · 0.3 | Real GPU backend | Next phase. Standalone GTX 1660 compute probe passed. Connecting buffer transfers and completion tokens to the Rust runtime remains open. |
-| 4 · 0.4 | Sparse UMA | Validate one reserved buffer, sparse mapping, and fence-safe tile reuse. |
+| 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
+| 4 · 0.4 | Sparse UMA | Next phase. Validate one reserved buffer, sparse mapping, and fence-safe tile reuse. |
 | 5 · 0.5 | Placement and residency | Measure budget pressure, eviction, migration, and staged fallback. |
 | 6 · 0.6 | Asynchronous execution | Validate dependency graph, overlapping queues, and backpressure. |
 | 7 · 0.7 | Monitor | Synthetic dashboard available. Live telemetry, replay, and diagnostic views pending. |
@@ -43,4 +43,14 @@ The CPU buffer milestone is tested. The resource registry remains an open Phase 
 - [x] Profile interval and 4 KiB bitmap tracking on disjoint writes, alias writes, and nearby writes. Measure metadata updates separately from synchronization. [Benchmark report](BENCHMARKING.md#dirty-tracking-comparison)
 - [x] Track explicit CPU/GPU epochs per physical page. Verify that aliases share epochs and that a destination advances only after the synchronous transfer completes.
 
-**Phase 2 is complete for the synchronous CPU proof of concept.** Phase 3 begins with connecting real GPU transfers and fence completion to the Rust runtime. The workspace version is still `0.0.1-alpha`.
+**Phase 2 is complete for the synchronous CPU proof of concept.**
+
+## Phase 3 · Real GPU backend
+
+- [x] Run a real upload, two compute dispatches, and one final readback through Rust CLI.
+- [x] Publish the host copy after checking fence completion and all 4,096 bytes against CPU Reference.
+- [x] Report hardware and simulated transfer counts separately.
+- [x] Reject an unsignaled GPU fence without publishing a result, and relinquish the isolated worker process without reusing its resources.
+- [x] Verify the standalone probe and Rust path with the D3D12 debug layer on GTX 1660.
+
+The hardware path covers one synchronous committed-buffer workload. The workspace version is still `0.0.1-alpha`.

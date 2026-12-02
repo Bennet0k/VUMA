@@ -8,4 +8,10 @@ A new physical page has implicit zero backing and both copy epochs start at zero
 
 For the shadow policies the higher epoch identifies the authoritative copy. Dirty data is tracked as a bounding interval by default or as a bitmap of sixteen 4 KiB chunks. The interval can include clean gaps. The bitmap includes full touched chunks and groups adjacent chunks into copy runs. A transfer publishes the destination epoch after all runs have been copied, with one counter increment per run. A write from the stale side can skip synchronization when it overwrites the full recorded dirty extent. Other writes from the stale side synchronize before mutation. The reference keeps one canonical copy and publishes both epochs together. Eager synchronizes after each write. Lazy synchronizes on demand.
 
-Allocated backing bytes count only page arrays. Access is explicitly instrumented and synchronous. GPU operations in this model run on the CPU. Real GPU resource ownership, texture layouts, residency, and in-flight lifetimes are later contracts.
+Allocated backing bytes count only page arrays. Access in the CPU models is explicitly instrumented and synchronous.
+
+## External synchronous GPU work
+
+`Runtime::transform_external` accepts a nonempty writable span in one logical page. It snapshots the authoritative bytes without modifying either copy. The external operation receives detached staging bytes and must return success only after completion and readback. A failure leaves bytes, versions and simulated transfer counters unchanged. On success the runtime writes back the returned bytes and advances the CPU copy epoch. The GPU copy inside the CPU model remains a simulation. The actual D3D12 allocation is temporary and lives only in the worker.
+
+The first hardware workload tracks its own upload, dispatch and readback counts. It validates the worker's completion frame and checks every output byte against CPU Reference before committing. For unconfirmed completion the owned worker process exits or is terminated. It never recycles GPU objects into another submission. Persistent GPU ownership, textures, and general scheduling remain future work.

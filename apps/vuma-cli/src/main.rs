@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+mod hardware;
+
 use std::{env, error::Error, process::ExitCode};
 use vuma_core::{workload, PAGE_SIZE};
 
@@ -21,8 +23,14 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [cmd] if cmd == "workload" => report(false)?,
         [cmd, flag] if cmd == "workload" && flag == "--json" => report(true)?,
+        [cmd, worker, shader] if cmd == "gpu-workload" => {
+            hardware::run(worker.as_ref(), shader.as_ref())?
+        }
         [] => report(false)?,
-        _ => return Err("Usage: vuma-cli [info | doctor | workload [--json]]".into()),
+        _ => return Err(
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader>]"
+                .into(),
+        ),
     }
     Ok(())
 }

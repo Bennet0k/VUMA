@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 vuma-core = { path = "../../crates/vuma-core" }
+vuma-d3d12 = { path = "../../crates/vuma-d3d12" }
