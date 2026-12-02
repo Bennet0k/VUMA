@@ -179,54 +179,119 @@ mod tests {
         let owner = std::env::var_os("VUMA_SHARED_OWNER").expect("shared owner path");
         let worker = std::env::var_os("VUMA_SHARED_WORKER").expect("shared worker path");
         let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
-        run_worker_conversation(Path::new(&owner), std::iter::empty::<&str>(), |mut commands, output| {
-            let mut reader = BufReader::new(output);
-            let mut line = String::new();
-            for (index, seed) in [13, 7].into_iter().enumerate() {
+        let (resource, owner_fence) = run_worker_conversation(
+            Path::new(&owner),
+            std::iter::empty::<&str>(),
+            |mut commands, output| {
+                let mut reader = BufReader::new(output);
+                let mut line = String::new();
+                let mut names = None;
+                for (index, seed) in [13, 7].into_iter().enumerate() {
+                    line.clear();
+                    reader.read_line(&mut line)?;
+                    let fields: Vec<_> = line.split_ascii_whitespace().collect();
+                    let [resource, fence, returned, ready] = fields.as_slice() else {
+                        return Err(invalid_reply());
+                    };
+                    let ready = ready.parse::<u64>().map_err(|_| invalid_reply())?;
+                    assert_eq!(ready, index as u64 + 1);
+                    names = Some((resource.to_string(), fence.to_string()));
+                    let bytes = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
+                    if index == 0 {
+                        let blocked = verify_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            fence,
+                            ready + 1,
+                            &bytes,
+                        );
+                        assert!(matches!(blocked, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+                    }
+                    let report =
+                        verify_shared_buffer(Path::new(&worker), resource, fence, ready, &bytes)?;
+                    assert_eq!(
+                        (report.owner_fence, report.read_fence, report.bytes_verified),
+                        (ready, 1, PAYLOAD_BYTES)
+                    );
+                    assert!(!require_debug || report.debug_layer);
+                    let acknowledgement = if index == 0 {
+                        b"V"
+                    } else {
+                        let replacement = std::array::from_fn(|i| ((i * 29 + 19) % 251) as u8);
+                        let wrong = [0; PAYLOAD_BYTES];
+                        let refused = replace_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            fence,
+                            returned,
+                            ready,
+                            &wrong,
+                            &replacement,
+                        );
+                        assert!(
+                            matches!(refused, Err(e) if e.kind() == io::ErrorKind::InvalidData)
+                        );
+                        let after_refusal = verify_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            fence,
+                            ready,
+                            &bytes,
+                        )?;
+                        assert_eq!(after_refusal.bytes_verified, PAYLOAD_BYTES);
+                        let report = replace_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            fence,
+                            returned,
+                            ready,
+                            &bytes,
+                            &replacement,
+                        )?;
+                        assert_eq!(
+                            (report.return_fence, report.bytes_verified),
+                            (ready, PAYLOAD_BYTES)
+                        );
+                        assert!(!require_debug || report.debug_layer);
+                        let repeated = replace_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            fence,
+                            returned,
+                            ready,
+                            &replacement,
+                            &wrong,
+                        );
+                        assert!(repeated.is_err());
+                        b"W"
+                    };
+                    commands.write_all(acknowledgement)?;
+                    commands.flush()?;
+                }
                 line.clear();
                 reader.read_line(&mut line)?;
-                let fields: Vec<_> = line.split_ascii_whitespace().collect();
-                let [resource, fence, returned, ready] = fields.as_slice() else { return Err(invalid_reply()); };
-                let ready = ready.parse::<u64>().map_err(|_| invalid_reply())?;
-                assert_eq!(ready, index as u64 + 1);
-                let bytes = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
-                if index == 0 {
-                    let blocked = verify_shared_buffer(Path::new(&worker), resource, fence, ready + 1, &bytes);
-                    assert!(matches!(blocked, Err(e) if e.kind() == io::ErrorKind::TimedOut));
+                match line.trim_end() {
+                    "owner-verified 1" => {}
+                    "owner-verified 0" if !require_debug => {}
+                    _ => return Err(invalid_reply()),
                 }
-                let report = verify_shared_buffer(Path::new(&worker), resource, fence, ready, &bytes)?;
-                assert_eq!((report.owner_fence, report.read_fence, report.bytes_verified), (ready, 1, PAYLOAD_BYTES));
-                assert!(!require_debug || report.debug_layer);
-                let acknowledgement = if index == 0 {
-                    b"V"
-                } else {
-                    let replacement = std::array::from_fn(|i| ((i * 29 + 19) % 251) as u8);
-                    let wrong = [0; PAYLOAD_BYTES];
-                    let refused = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &wrong, &replacement);
-                    assert!(matches!(refused, Err(e) if e.kind() == io::ErrorKind::InvalidData));
-                    let after_refusal = verify_shared_buffer(Path::new(&worker), resource, fence, ready, &bytes)?;
-                    assert_eq!(after_refusal.bytes_verified, PAYLOAD_BYTES);
-                    let report = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &bytes, &replacement)?;
-                    assert_eq!((report.return_fence, report.bytes_verified), (ready, PAYLOAD_BYTES));
-                    assert!(!require_debug || report.debug_layer);
-                    let repeated = replace_shared_buffer(Path::new(&worker), resource, fence, returned, ready, &replacement, &wrong);
-                    assert!(repeated.is_err());
-                    b"W"
-                };
-                commands.write_all(acknowledgement)?;
-                commands.flush()?;
-            }
-            line.clear();
-            reader.read_line(&mut line)?;
-            match line.trim_end() {
-                "owner-verified 1" => {}
-                "owner-verified 0" if !require_debug => {}
-                _ => return Err(invalid_reply()),
-            }
-            assert!(reader.fill_buf()?.is_empty());
-            println!("shared D3D12 | owner_rounds=2 | bytes_verified=8192 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected");
-            Ok(())
-        }).unwrap();
+                assert!(reader.fill_buf()?.is_empty());
+                names.ok_or_else(invalid_reply)
+            },
+        )
+        .unwrap();
+        let closed = verify_shared_buffer(
+            Path::new(&worker),
+            &resource,
+            &owner_fence,
+            2,
+            &[0; PAYLOAD_BYTES],
+        );
+        let error = closed
+            .err()
+            .expect("owner handles must close on process exit");
+        assert!(error.to_string().contains("Open named D3D12 handle"));
+        println!("shared D3D12 | owner_rounds=2 | bytes_verified=8192 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected | owner_exit=closed");
     }
 
     #[test]

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified guarded writeback through an external runtime's own GPU allocation and queue, and added a regression check for fence closure after owner exit.
+
 - Added guarded writes to a caller-owned D3D12 buffer with a separate return fence. The Windows archive includes the shared-buffer worker.
 
 - Verified read-only handoffs of a caller-owned D3D12 buffer across processes, including bounded producer-fence waiting and reuse by the owner.

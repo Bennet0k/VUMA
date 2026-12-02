@@ -121,7 +121,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify the optional native residency entry point from a separate C++ client and from the extracted Windows package.
 - [x] Open a caller-owned D3D12 buffer on the same adapter. Verify producer fences, byte-exact readback, and reuse by the owner from a separate process.
 - [x] Verify guarded writeback to a caller-owned buffer and a separate return fence. Reject an update with stale input or an already completed fence.
-- [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.
+- [x] Verify a 4 KiB fenced writeback using the allocator and command queue of a separately built external Windows runtime.
+- [ ] Integrate the verified handoff with an external runtime's normal workloads.
 
 
 ## Phase 9 · Stabilization
