@@ -9,7 +9,7 @@
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
 | 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | Rust schedules two queues with bounded admission and verified resource reuse across batches. Larger overlap workloads and cross-session resource pooling remain open. |
-| 7 · 0.7 | Monitor | Synthetic dashboard and hardware queue capture replay are available. Live updates and broader diagnostic views remain open. |
+| 7 · 0.7 | Monitor | Synthetic dashboard, hardware replay and a local live capture feed are available. Playback history and broader views remain open. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
 | 9 · 0.9-beta | Stabilization | Cross-vendor tests, stress tests, performance profiling, and packaging. |
 | 10 · 1.0 | Stable runtime | Publish the API, measured compatibility scope, and reproducible results. |
@@ -87,4 +87,5 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 ## Phase 7 · Monitor
 
 - [x] Capture verified hardware queue timings as local JSON and replay them in the desktop Monitor.
-- [ ] Add live updates, playback history and diagnostic views for more hardware workloads.
+- [x] Follow successive verified local report replacements via a desktop timer.
+- [ ] Add playback history and diagnostic views for more hardware workloads.

@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$Manifest,
     [switch]$SmokeTest,
     [string]$Screenshot,
-    [string]$QueueReport
+    [string]$QueueReport,
+    [switch]$Follow
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Follow -and !$QueueReport) { throw 'Following requires a hardware queue capture path.' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Windows.Forms.DataVisualization
 [Windows.Forms.Application]::EnableVisualStyles()
 
@@ -56,7 +58,9 @@ function New-MonitorLabel($text, $color, $size, $weight) {
 $title = New-MonitorLabel 'VUMA Monitor' $primary 26 Bold
 $title.Location = [Drawing.Point]::new(0, 0)
 $header.Controls.Add($title)
-$subtitleText = if ($QueueReport) { 'Hardware replay  /  D3D12 copy and compute queues' } else { 'CPU-only simulation  /  Synthetic buffer coherency' }
+$subtitleText = if ($Follow) { 'Hardware capture feed  /  D3D12 copy and compute queues' } elseif ($QueueReport) {
+    'Hardware replay  /  D3D12 copy and compute queues'
+} else { 'CPU-only simulation  /  Synthetic buffer coherency' }
 $subtitle = New-MonitorLabel $subtitleText $secondary 11 Regular
 $subtitle.Location = [Drawing.Point]::new(3, 54)
 $header.Controls.Add($subtitle)
@@ -132,7 +136,12 @@ $layout.Controls.Add($footer, 0, 4)
 function Read-QueueCapture {
     $file = Get-Item -LiteralPath $QueueReport
     if ($file.PSIsContainer -or $file.Length -gt 65536) { throw 'Expected a VUMA queue capture up to 64 KiB.' }
-    $report = (Get-Content -Raw -LiteralPath $file.FullName) | ConvertFrom-Json
+    $stream = [IO.File]::Open($file.FullName, 'Open', 'Read', ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        if ($stream.Length -gt 65536) { throw 'The VUMA capture grew beyond 64 KiB.' }
+        $reader = [IO.StreamReader]::new($stream)
+        try { $report = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+    } finally { $stream.Dispose() }
     if ($report.schema -ne 1 -or $report.mode -ne 'hardware-queues' -or
         $report.correct -isnot [bool] -or !$report.correct -or
         $report.jobs -notin 1, 2 -or $report.compute_fence -ne $report.jobs -or
@@ -140,8 +149,13 @@ function Read-QueueCapture {
         throw 'This capture is not a verified VUMA hardware queue report.'
     }
 
-    $footer.Text = 'Copy fence {0}  /  Compute fence {1}  /  {2:N0} verified bytes' -f $report.copy_fence, $report.compute_fence, $report.bytes_verified
+    $summary = 'Copy fence {0}  /  Compute fence {1}  /  {2:N0} verified bytes' -f $report.copy_fence, $report.compute_fence, $report.bytes_verified
+    if ($report.capture_index -is [int] -and $report.capture_index -ge 1) {
+        $summary += '  /  Capture {0}' -f $report.capture_index
+    }
     if ($null -eq $report.timings) {
+        Clear-MonitorRows
+        $footer.Text = $summary
         $status.Text = 'Verified capture. GPU timestamps were unavailable.'
         return
     }
@@ -164,6 +178,8 @@ function Read-QueueCapture {
             }
         }
     }
+    Clear-MonitorRows
+    $footer.Text = $summary
     foreach ($row in $rows) {
         [void]$chart.Series[$row.Stage].Points.AddXY(('Job {0}' -f $row.Job), $row.Duration)
         $item = $table.Items.Add([string]$row.Job)
@@ -176,19 +192,31 @@ function Read-QueueCapture {
     $status.Text = '{0} hardware jobs match CPU Reference' -f $report.jobs
 }
 
+function Clear-MonitorRows {
+    $table.Items.Clear()
+    foreach ($series in $chart.Series) { $series.Points.Clear() }
+    $footer.Text = ''
+}
+
+$script:lastCaptureWrite = $null
+
 function Update-Monitor {
     $refresh.Enabled = $false
     $status.Text = if ($QueueReport) { 'Reading capture...' } else { 'Running workload...' }
     $status.ForeColor = $coherencyColor
     $status.Refresh()
-    $table.Items.Clear()
-    foreach ($series in $chart.Series) { $series.Points.Clear() }
-    $footer.Text = ''
     try {
         if ($QueueReport) {
+            if ($Follow -and !(Test-Path -LiteralPath $QueueReport -PathType Leaf)) {
+                $status.Text = 'Waiting for first capture'
+                return
+            }
+            $changedAt = [IO.File]::GetLastWriteTimeUtc($QueueReport)
             Read-QueueCapture
+            $script:lastCaptureWrite = $changedAt
             return
         }
+        Clear-MonitorRows
         $json = cargo run --quiet --locked --manifest-path $Manifest -p vuma-cli -- workload --json
         if ($LASTEXITCODE -ne 0) { throw 'Synthetic workload failed. See the terminal for details.' }
         $report = $json | ConvertFrom-Json
@@ -218,9 +246,29 @@ function Update-Monitor {
 }
 
 $refresh.Add_Click({ Update-Monitor })
+$timer = $null
+if ($Follow) {
+    $timer = New-Object Windows.Forms.Timer
+    $timer.Interval = 400
+    $timer.Add_Tick({
+        if ((Test-Path -LiteralPath $QueueReport -PathType Leaf) -and
+            [IO.File]::GetLastWriteTimeUtc($QueueReport) -ne $script:lastCaptureWrite) {
+            Update-Monitor
+        }
+    })
+}
 try {
     if ($SmokeTest) {
         $form.CreateControl()
+        if ($timer) {
+            $timer.Start()
+            $deadline = [Diagnostics.Stopwatch]::StartNew()
+            while ($null -eq $script:lastCaptureWrite -and $deadline.ElapsedMilliseconds -lt 2500) {
+                [Windows.Forms.Application]::DoEvents()
+                Start-Sleep -Milliseconds 20
+            }
+            if ($null -eq $script:lastCaptureWrite) { throw 'The capture timer did not load the report.' }
+        }
         Update-Monitor
         Update-Monitor
         if ($Screenshot) {
@@ -234,7 +282,13 @@ try {
         }
         Write-Output 'Monitor smoke test passed.'
     } else {
-        $form.Add_Shown({ Update-Monitor })
+        $form.Add_Shown({
+            Update-Monitor
+            if ($timer) { $timer.Start() }
+        })
         [void]$form.ShowDialog()
     }
-} finally { $form.Dispose() }
+} finally {
+    if ($timer) { $timer.Dispose() }
+    $form.Dispose()
+}

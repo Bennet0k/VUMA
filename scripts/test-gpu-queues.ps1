@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer, [string]$ReportPath)
+param(
+    [switch]$RequireDebugLayer,
+    [string]$ReportPath,
+    [ValidateRange(1, 120)][int]$Captures = 1,
+    [ValidateRange(250, 60000)][int]$IntervalMilliseconds = 1000
+)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
@@ -8,6 +13,7 @@ $out = Join-Path $root 'target/gpu-queues'
 $worker = Join-Path $out 'worker.exe'
 $shader = Join-Path $out 'buffer_write.dxil'
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
+if ($Captures -gt 1 -and !$ReportPath) { throw 'Multiple captures require a report path.' }
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $worker
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
 
@@ -27,12 +33,26 @@ try {
     }
     $session
     if ($ReportPath) {
-        $json = cargo run --quiet --locked -p vuma-cli -- gpu-queues $worker $shader --json
-        if ($LASTEXITCODE -ne 0) { throw 'Hardware report capture failed.' }
-        $capture = $json | ConvertFrom-Json
-        if ($capture.schema -ne 1 -or $capture.mode -ne 'hardware-queues' -or
-            !$capture.correct -or $capture.bytes_verified -ne 8192 -or
-            ($RequireDebugLayer -and !$capture.debug_layer)) { throw 'Capture did not pass validation.' }
-        [IO.File]::WriteAllText($ReportPath, ($json -join [Environment]::NewLine))
+        for ($index = 1; $index -le $Captures; $index++) {
+            $json = cargo run --quiet --locked -p vuma-cli -- gpu-queues $worker $shader --json
+            if ($LASTEXITCODE -ne 0) { throw 'Hardware report capture failed.' }
+            $capture = $json | ConvertFrom-Json
+            if ($capture.schema -ne 1 -or $capture.mode -ne 'hardware-queues' -or
+                !$capture.correct -or $capture.bytes_verified -ne 8192 -or
+                ($RequireDebugLayer -and !$capture.debug_layer)) { throw 'Capture did not pass validation.' }
+            $capture | Add-Member -NotePropertyName capture_index -NotePropertyValue $index
+            $temporary = "$ReportPath.$([Guid]::NewGuid().ToString('N')).tmp"
+            try {
+                [IO.File]::WriteAllText($temporary, ($capture | ConvertTo-Json -Depth 8 -Compress))
+                if ([IO.File]::Exists($ReportPath)) {
+                    [IO.File]::Replace($temporary, $ReportPath, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($temporary, $ReportPath)
+                }
+            } finally {
+                if (Test-Path -LiteralPath $temporary -PathType Leaf) { Remove-Item -LiteralPath $temporary }
+            }
+            if ($index -lt $Captures) { Start-Sleep -Milliseconds $IntervalMilliseconds }
+        }
     }
 } finally { Pop-Location }

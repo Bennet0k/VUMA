@@ -24,6 +24,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Rust dependency graph | HARDWARE_VALIDATED | Rust generates the upload/compute/readback submission order and fence operations. The native worker validates them before submission. Unit tests cover cycles, invalid dependencies and cross-engine fence selection. |
 | Reusable D3D12 queue session | HARDWARE_VALIDATED | One worker reused two sets of buffers and allocators across two batches. Copy fence 8, compute fence 4 and 16,384 verified bytes on GTX 1660 with debug validation. |
 | Calibrated GPU timing and Monitor replay | HARDWARE_VALIDATED | Ten GTX 1660 captures showed no upload/compute overlap in this workload. CPU simulation and a captured hardware report both passed Monitor smoke tests. |
+| Monitor capture feed | TESTED | Producer published three hardware reports by atomic replacement. A Windows Forms timer loaded the current report in follow mode. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
 | Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
 

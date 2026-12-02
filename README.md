@@ -76,6 +76,8 @@ The queue test sends independent buffers through copy and compute queues. A seco
 
 Add `-ReportPath target/queues.json` to capture the hardware timeline. Open it with `.\scripts\run-monitor.ps1 -QueueReport target/queues.json`.
 
+The Monitor can also follow new local captures as a test runs. [Capture feed instructions](docs/MONITOR.md#follow-a-local-capture-feed)
+
 [Development status](docs/DEVELOPMENT_STATUS.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md)
 
 ## License

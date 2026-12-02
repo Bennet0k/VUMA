@@ -12,3 +12,14 @@ The local payload carries a schema version, runtime version, mode, comparison st
 ```
 
 The capture contains the number of verified jobs, both completed fences and the GPU timing intervals for upload, compute and readback. The chart shows duration in microseconds. The table shows calibrated timestamps in nanoseconds relative to the copy queue calibration. **Reload capture** reads the file again. If the adapter cannot timestamp copy work, the capture still shows the verified bytes and fences.
+
+## Follow a local capture feed
+
+Run the producer and Monitor in separate PowerShell windows.
+
+```powershell
+.\scripts\test-gpu-queues.ps1 -RequireDebugLayer -ReportPath target/queues-live.json -Captures 10
+.\scripts\run-monitor.ps1 -QueueReport target/queues-live.json -Follow
+```
+
+The producer validates each hardware result before replacing the report. The Monitor follows the latest report through a desktop timer, keeps the last rendered result if a replacement is invalid, and displays the capture index. The producer exits after the requested capture count.

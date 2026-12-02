@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a local hardware capture feed. Monitor can follow verified report replacements automatically.
+
 - Verified reuse of D3D12 command allocators and buffer slots across two fence-ordered batches in one queue session.
 
 - Moved the hardware queue schedule into a Rust dependency graph and added validation for cycles and fence dependencies.

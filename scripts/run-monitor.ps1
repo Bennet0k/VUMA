@@ -3,7 +3,8 @@
 param(
     [switch]$SmokeTest,
     [string]$Screenshot,
-    [string]$QueueReport
+    [string]$QueueReport,
+    [switch]$Follow
 )
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..'
@@ -13,5 +14,6 @@ $monitorArgs = @('-NoProfile', '-STA', '-File', $monitor, '-Manifest', $cli)
 if ($SmokeTest) { $monitorArgs += '-SmokeTest' }
 if ($Screenshot) { $monitorArgs += @('-Screenshot', [IO.Path]::GetFullPath($Screenshot)) }
 if ($QueueReport) { $monitorArgs += @('-QueueReport', [IO.Path]::GetFullPath($QueueReport)) }
+if ($Follow) { $monitorArgs += '-Follow' }
 powershell.exe @monitorArgs
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
