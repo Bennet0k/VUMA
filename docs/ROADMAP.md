@@ -113,6 +113,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Verify automated CPU workspace checks on Windows and Linux.
 - [x] Run seven hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
+- [x] Measure and publish host-side timings for fresh and pooled queue workers.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.
 - [ ] Verify on additional physical GPU vendors and record the driver matrix.
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.

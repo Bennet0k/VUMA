@@ -5,6 +5,7 @@ param(
     [switch]$Stress,
     [string]$ReportPath,
     [string]$OverlapReport,
+    [string]$PoolReport,
     [ValidateRange(1, 120)][int]$Captures = 1,
     [ValidateRange(250, 60000)][int]$IntervalMilliseconds = 1000
 )
@@ -16,6 +17,7 @@ $worker = Join-Path $out 'worker.exe'
 $shader = Join-Path $out 'buffer_write.dxil'
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
 if ($OverlapReport) { $OverlapReport = [IO.Path]::GetFullPath($OverlapReport) }
+if ($PoolReport) { $PoolReport = [IO.Path]::GetFullPath($PoolReport) }
 if ($Captures -gt 1 -and !$ReportPath) { throw 'Multiple captures require a report path.' }
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/queue_worker.cpp') -Output $worker
 Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output $shader
@@ -72,6 +74,18 @@ try {
                 [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process')
             }
         }
+    }
+    if ($PoolReport) {
+        $csv = cargo run --quiet --locked --release -p vuma-cli -- gpu-benchmark-queue-pool $worker $shader 20
+        if ($LASTEXITCODE -ne 0) { throw 'Queue pool benchmark did not complete.' }
+        $rows = $csv | ConvertFrom-Csv
+        if ($rows.Count -ne 40 -or @($rows | Where-Object { $_.mode -eq 'reused-worker' }).Count -ne 20 -or
+            @($rows | Where-Object { $_.mode -eq 'fresh-worker' }).Count -ne 20 -or
+            ($rows | Where-Object { $_.bytes_verified -ne '8192' -or ($RequireDebugLayer -and $_.debug_layer -ne 'true') })) {
+            throw 'Queue pool benchmark reported incomplete or unverified samples.'
+        }
+        [IO.File]::WriteAllLines($PoolReport, [string[]]$csv)
+        Write-Output "Queue pool benchmark report $PoolReport"
     }
     if ($OverlapReport) {
         $rows = foreach ($blocks in 16,256,2048) {

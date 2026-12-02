@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- Twenty fresh and twenty pooled two-job requests passed byte comparisons on GTX 1660. Median end-to-end host time was 308.628 ms including worker startup and shutdown, and 0.962 ms for checkout from an already warmed worker. [Method and samples](BENCHMARKING.md#queue-session-reuse)
+
 - Monitor checked four sparse stage receipts, each with a completed fence. It replayed a reserved capture and its committed control. The CPU, queue, and DXGI views passed their smoke tests.
 - The first GitHub Actions run passed on Windows Server 2025 and Ubuntu 24.04. It ran the workspace formatting, check, tests, Clippy, and Rustdoc steps. [GitHub Actions result](https://github.com/Bennet0k/VUMA/actions/runs/46857020634)
 

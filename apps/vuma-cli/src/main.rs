@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 mod hardware;
+mod queue_benchmark;
 
 use std::{env, error::Error, process::ExitCode};
 use vuma_core::{workload, PAGE_SIZE};
@@ -58,6 +59,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         [cmd, worker, shader, flag] if cmd == "gpu-queues" && flag == "--json" => {
             hardware::run_queues(worker.as_ref(), shader.as_ref(), true)?
         }
+        [cmd, worker, shader, samples] if cmd == "gpu-benchmark-queue-pool" => {
+            queue_benchmark::run(worker.as_ref(), shader.as_ref(), samples.parse()?)?
+        }
         [cmd, worker, shader, blocks] if cmd == "gpu-queue-wide" => {
             hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?)?
         }
@@ -72,7 +76,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

@@ -53,3 +53,19 @@ The wider experiment used five runs each at 64 KiB, 1 MiB, and 8 MiB per job. On
 ```powershell
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer -OverlapReport target/queue-wide.csv
 ```
+
+
+## Queue session reuse
+
+The release CLI interleaved 20 fresh-worker samples and 20 reused-worker samples on the GTX 1660 with driver 32.0.16.2140 and the debug layer enabled. Each measured request sent two 4,096-byte buffers and confirmed both fences. Both paths were warmed once and each result was compared with CPU Reference after timing.
+
+| Session path | Median host time | 90th percentile host time |
+| --- | ---: | ---: |
+| Fresh worker with startup and shutdown | 308.628 ms | 317.156 ms |
+| Exclusive checkout from a warmed pool | 0.962 ms | 1.097 ms |
+
+These measurements include host and process costs for the stated paths. The reused path leaves the process alive. Both paths perform the same GPU workload. [Raw host timings](benchmarks/queue-pool.csv)
+
+```powershell
+.\scripts\test-gpu-queues.ps1 -RequireDebugLayer -PoolReport target/queue-pool.csv
+```

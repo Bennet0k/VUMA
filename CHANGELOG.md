@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a measured comparison of fresh and reused GPU workers, including raw host timings.
+
 - Added Monitor replay for verified sparse mapping calls, uploads, and buffer accesses by fence.
 
 - Added GitHub Actions checks for the CPU workspace on Windows and Linux.
