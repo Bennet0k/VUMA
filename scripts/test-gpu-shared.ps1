@@ -32,6 +32,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Shared buffer window verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::patches_three_windows_in_one_hardware_session -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Shared buffer window session verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::vuma_allocates_shares_and_retires_its_buffer -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'VUMA-owned shared allocation verification failed.' }
     if ($BenchmarkCsv) {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture

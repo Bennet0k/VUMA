@@ -34,6 +34,81 @@ pub fn verify_shared_buffer(
     verify_reply(&reply, ready, expected)
 }
 
+pub struct SharedAllocation {
+    pub allocation_bytes: u64,
+    pub local_budget: u64,
+    pub local_usage: u64,
+    pub debug_layer: bool,
+    pub ready: u64,
+}
+
+/// Allocate, seed, and share a VUMA-owned 4 KiB D3D12 buffer. Access lasts
+/// for the callback. The client must finish GPU use and release all imported
+/// references before returning. A local cap or DXGI budget denial returns
+/// WouldBlock without invoking the callback.
+pub fn with_allocated_shared_buffer<T: Send>(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    local_cap: u64,
+    initial: &[u8; PAYLOAD_BYTES],
+    use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
+) -> io::Result<T> {
+    validate_handoff(resource, fence, 1)?;
+    let cap = local_cap.to_string();
+    run_worker_conversation(
+        worker,
+        ["--allocate", resource, fence, &cap],
+        |mut input, output| {
+            input.write_all(initial)?;
+            input.flush()?;
+            let mut output = BufReader::new(output);
+            if shared_line(&mut output)? != b"VUMA-SHARED-ALLOCATE/1\n" {
+                return Err(invalid_reply());
+            }
+            let line = shared_line(&mut output)?;
+            let allocation = parse_allocation(&line[..line.len() - 1], local_cap)?;
+            let result = use_buffer(&allocation);
+            drop(input);
+            if !output.fill_buf()?.is_empty() {
+                return Err(invalid_reply());
+            }
+            result
+        },
+    )
+}
+
+fn parse_allocation(line: &[u8], cap: u64) -> io::Result<SharedAllocation> {
+    if line == b"denied" {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "shared allocation denied by local budget or caller cap",
+        ));
+    }
+    let text = std::str::from_utf8(line).map_err(|_| invalid_reply())?;
+    let fields = text.split_ascii_whitespace().collect::<Vec<_>>();
+    let ["local", bytes, budget, usage, debug, "1"] = fields.as_slice() else {
+        return Err(invalid_reply());
+    };
+    let number = |value: &str| value.parse::<u64>().map_err(|_| invalid_reply());
+    let allocation_bytes = number(bytes)?;
+    let local_budget = number(budget)?;
+    let local_usage = number(usage)?;
+    if allocation_bytes < PAYLOAD_BYTES as u64
+        || allocation_bytes > cap
+        || allocation_bytes > local_budget.saturating_sub(local_usage)
+    {
+        return Err(invalid_reply());
+    }
+    Ok(SharedAllocation {
+        allocation_bytes,
+        local_budget,
+        local_usage,
+        debug_layer: debug_value(debug)?,
+        ready: 1,
+    })
+}
+
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.encode_utf16().count() <= 240 && !name.contains('\0')
 }
@@ -1043,6 +1118,65 @@ mod tests {
         assert!(verify_write_reply(&reply, 2, &expected).is_err());
         let conflict = verify_write_reply(b"VUMA-SHARED-WRITE/1\nmismatch\n", 2, &expected);
         assert!(matches!(conflict, Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    #[ignore = "requires two native processes and a D3D12 hardware adapter"]
+    fn vuma_allocates_shares_and_retires_its_buffer() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let resource = format!("Local\\VUMA-owned-buffer-{}-{id}", std::process::id());
+        let fence = format!("Local\\VUMA-owned-fence-{}-{id}", std::process::id());
+        let initial = std::array::from_fn(|i| ((i * 13 + 19) % 251) as u8);
+        let denied =
+            with_allocated_shared_buffer::<()>(worker, &resource, &fence, 0, &initial, |_| {
+                panic!("a denied allocation must not publish ownership")
+            });
+        assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        let allocated = with_allocated_shared_buffer(
+            worker,
+            &resource,
+            &fence,
+            65536,
+            &initial,
+            |allocation| {
+                assert_eq!(allocation.ready, 1);
+                let result =
+                    verify_shared_buffer(worker, &resource, &fence, allocation.ready, &initial)?;
+                if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                    assert!(result.debug_layer && allocation.debug_layer);
+                }
+                assert_eq!(result.bytes_verified, PAYLOAD_BYTES);
+                Ok(allocation.allocation_bytes)
+            },
+        )
+        .unwrap();
+        assert_eq!(allocated, 65536);
+        let closed = verify_shared_buffer(worker, &resource, &fence, 1, &initial);
+        assert!(closed
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("Open named D3D12 handle"));
+        println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified");
+    }
+
+    #[test]
+    fn allocation_receipt_checks_limit_and_completion() {
+        let reply = b"local 65536 67108864 0 1 1";
+        assert!(parse_allocation(reply, 65535).is_err());
+        assert_eq!(
+            parse_allocation(reply, 65536).unwrap().allocation_bytes,
+            65536
+        );
+        assert!(parse_allocation(b"local 65536 67108864 0 1 0", 65536).is_err());
+        assert!(
+            matches!(parse_allocation(b"denied", 0), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+        );
     }
 
     #[test]

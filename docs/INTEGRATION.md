@@ -46,6 +46,8 @@ Reproduce with `scripts/test-gpu-shared.ps1 -RequireDebugLayer`. The external ow
 
 Use `vuma_d3d12::shared::run_shared_patch_session` to keep one worker and its D3D12 device open for up to 32 ordered patches of one shared buffer. The owner keeps the named resource and both fences live throughout the session. Supply increasing owner fence values and grant exclusive access per handoff. A failed transfer ends the session. The usual worker timeout includes time between requests. The worker reuses its transfer queue and staging allocations after confirmed completion and opens the shared objects per request. Use `run_shared_window_session` and `patch_window` to choose a different window at each handoff of the same allocation. Run the shared hardware script with `-ReuseBenchmarkCsv target/shared-worker-reuse.csv` to compare fresh and already open workers with the same partial write.
 
+Use `with_allocated_shared_buffer` when VUMA should own the allocation. It checks the driver's allocation size and live DXGI headroom against the caller's cap, initializes and verifies the 4 KiB resource, then publishes the names and producer fence. External users finish GPU access and release their imported references before the callback returns. VUMA closes its resource and fence at the end of the call. A denied request returns `WouldBlock` without publishing a resource.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

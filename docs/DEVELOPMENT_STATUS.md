@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- VUMA allocated and retired a shared 4 KiB buffer on GTX 1660. The allocation occupied 65,536 bytes, another process verified the initial payload, a zero cap denied allocation, and reopening the handoff after release failed as expected.
+
 - One session patched three windows of a single 12 KiB shared allocation on GTX 1660. It wrote 144 bytes in total, and the owner verified all 36,864 bytes across the three handoffs.
 
 - On GTX 1660, VUMA wrote 48 bytes in the middle 4 KiB of a 12 KiB shared buffer. The owner checked all 12,288 bytes after the handoff. A window extending beyond the allocation was rejected.

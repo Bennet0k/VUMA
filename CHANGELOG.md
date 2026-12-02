@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a VUMA-owned shared D3D12 buffer with budget admission, verified initialization, and scoped release.
+
 - Added multiple window offsets to a persistent shared-buffer transfer session.
 
 - Added bounded patches to 4 KiB windows inside larger caller-owned D3D12 buffers.

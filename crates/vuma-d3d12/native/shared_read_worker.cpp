@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "direct_batch.hpp"
+#include "budget.hpp"
 #include "patch_plan.hpp"
 #include <fcntl.h>
 #include <io.h>
@@ -183,8 +184,69 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
         throw std::runtime_error("Shared session request limit exceeded");
 }
 
+static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
+                            const wchar_t* fence_name, UINT64 cap) {
+    Bytes expected{};
+    if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
+        throw std::runtime_error("Incomplete shared allocation input");
+    const auto& device = hardware.device;
+    ComPtr<IDXGIAdapter3> adapter;
+    check(hardware.dxgi.As(&adapter), "Query allocation adapter");
+    const auto desc = buffer_desc(Payload, D3D12_RESOURCE_FLAG_NONE);
+    const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
+    const auto budget = query(adapter.Get());
+    if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
+        throw std::runtime_error("Invalid shared allocation size");
+    if (info.SizeInBytes > cap || !local_has_space(budget, info.SizeInBytes)) {
+        no_data("VUMA-SHARED-ALLOCATE/1", "denied");
+        return;
+    }
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    ComPtr<ID3D12Resource> resource;
+    check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                          nullptr, IID_PPV_ARGS(&resource)), "Create VUMA-owned shared buffer");
+    const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                               D3D12_RESOURCE_FLAG_NONE);
+    CopyResources copies(device.Get());
+    const D3D12_RANGE empty{0, 0}, span{0, Payload};
+    void* ptr = nullptr;
+    check(upload->Map(0, &empty, &ptr), "Map shared allocation seed");
+    std::memcpy(ptr, expected.data(), expected.size());
+    upload->Unmap(0, &span);
+    auto* list = copies.batch.commands();
+    transition(list, resource.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(resource.Get(), 0, upload.Get(), 0, Payload);
+    transition(list, resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    record_read(list, resource.Get(), copies.destination.Get(), 0);
+    copies.batch.finish();
+    if (read_bytes(copies.destination.Get()) != expected)
+        throw std::runtime_error("Shared allocation seed verification failed");
+    if (hardware.debug_layer) validate_debug_messages(device.Get());
+    ComPtr<ID3D12Fence> fence;
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)), "Create allocation fence");
+    check(fence->Signal(1), "Publish shared allocation fence");
+    SharedHandle shared_resource, shared_fence;
+    check(device->CreateSharedHandle(resource.Get(), nullptr, GENERIC_ALL, resource_name, &shared_resource.value),
+          "Publish VUMA-owned resource");
+    check(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, fence_name, &shared_fence.value),
+          "Publish VUMA-owned fence");
+    if (std::printf("VUMA-SHARED-ALLOCATE/1\nlocal %llu %llu %llu %u 1\n", info.SizeInBytes,
+                    budget.local.Budget, budget.local.CurrentUsage, unsigned(hardware.debug_layer)) < 0 ||
+        std::fflush(stdout) != 0) throw std::runtime_error("Report shared allocation");
+    if (std::fgetc(stdin) != EOF || std::ferror(stdin))
+        throw std::runtime_error("Unexpected shared allocation release input");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 5 && std::wstring_view(argv[1]) == L"--allocate") {
+            if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set allocation streams binary");
+            allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true));
+            return 0;
+        }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";
         if (windows || (argc == 5 && std::wstring_view(argv[1]) == L"--patch-session")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
