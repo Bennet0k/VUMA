@@ -4,10 +4,12 @@
 
 mod address;
 mod coherency;
+mod resources;
 pub mod workload;
 
 pub use address::{Access, Allocation, GuestAddress, PhysicalPageId, Translation, PAGE_SIZE};
 pub use coherency::{Backend, DirtyTracking, PageEpochs, Side, Transfers};
+pub use resources::BufferId;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -19,6 +21,7 @@ pub enum Error {
     Overflow,
     UnknownAllocation,
     UnknownPage,
+    UnknownResource,
     OutOfBounds,
     Unmapped,
     AlreadyMapped,
@@ -64,6 +67,7 @@ pub struct Runtime {
     policy: coherency::Policy,
     space: address::AddressSpace,
     pages: BTreeMap<PhysicalPageId, coherency::Page>,
+    buffers: resources::Registry,
 
     transfers: Transfers,
     epoch: u64,
@@ -79,6 +83,7 @@ impl Runtime {
             policy: coherency::Policy { backend, tracking },
             space: address::AddressSpace::default(),
             pages: BTreeMap::new(),
+            buffers: resources::Registry::default(),
 
             transfers: Transfers::default(),
             epoch: 0,

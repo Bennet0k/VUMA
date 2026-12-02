@@ -10,6 +10,10 @@ For the shadow policies the higher epoch identifies the authoritative copy. Dirt
 
 Allocated backing bytes count only page arrays. Access in the CPU models is explicitly instrumented and synchronous.
 
+## Buffer resource lifetime
+
+The buffer registry owns the virtual allocation and returns a generation-checked ID. Destroying a buffer releases its virtual range and mappings. The caller retains physical page ownership and can destroy a page after all aliases are released. A reused registry slot receives a fresh generation. The Rust CLI routes the hardware buffer paths through these IDs.
+
 ## External synchronous GPU work
 
 `Runtime::transform_external` accepts a nonempty writable span in one logical page. It snapshots the authoritative bytes without modifying either copy. The external operation receives detached staging bytes and must return success only after completion and readback. A failure leaves bytes, versions and simulated transfer counters unchanged. On success the runtime writes back the returned bytes and advances the CPU copy epoch. The GPU copy inside the CPU model remains a simulation. The actual D3D12 allocation is temporary and lives only in the worker.

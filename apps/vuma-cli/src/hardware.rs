@@ -8,12 +8,12 @@ pub fn run(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
     let [(_, reference), _, (_, simulated)] = workload::compare()?;
 
     let mut runtime = Runtime::new(Backend::Lazy);
-    let allocation = runtime.reserve(len as u64, PAGE_SIZE as u64)?;
+    let allocation = runtime.create_buffer(len as u64)?;
     let page = runtime.create_page()?;
-    runtime.map(allocation, 0, page, Access::ReadWrite)?;
-    runtime.write(Side::Cpu, allocation, 0, &workload::initial())?;
+    runtime.map_buffer_page(allocation, 0, page, Access::ReadWrite)?;
+    runtime.write_buffer(Side::Cpu, allocation, 0, &workload::initial())?;
     let before = runtime.page_epochs(page)?;
-    let completion = runtime.transform_external(allocation, 0, len, |staging| {
+    let completion = runtime.transform_buffer(allocation, 0, len, |staging| {
         let completion = vuma_d3d12::execute(worker, shader, staging)?;
         if staging != reference.output {
             return Err(io::Error::new(
@@ -25,7 +25,7 @@ pub fn run(worker: &Path, shader: &Path) -> Result<(), Box<dyn Error>> {
     })?;
     let after = runtime.page_epochs(page)?;
     let mut output = vec![0; len];
-    runtime.read(Side::Cpu, allocation, 0, &mut output)?;
+    runtime.read_buffer(Side::Cpu, allocation, 0, &mut output)?;
     if output != reference.output || after.cpu != before.cpu + 1 || after.gpu != before.gpu {
         return Err(vuma_core::Error::VerificationFailed.into());
     }
@@ -69,18 +69,18 @@ pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Er
         [13, 31, 47].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
 
     let mut runtime = Runtime::new(Backend::Lazy);
-    let a = runtime.reserve(4 * PAGE, PAGE)?;
-    let b = runtime.reserve(4 * PAGE, PAGE)?;
+    let a = runtime.create_buffer(4 * PAGE)?;
+    let b = runtime.create_buffer(4 * PAGE)?;
     let a_page = runtime.create_page()?;
     let b_page = runtime.create_page()?;
-    runtime.map(a, offsets[0], a_page, Access::ReadWrite)?;
-    runtime.map(b, offsets[1], b_page, Access::ReadWrite)?;
+    runtime.map_buffer_page(a, offsets[0], a_page, Access::ReadWrite)?;
+    runtime.map_buffer_page(b, offsets[1], b_page, Access::ReadWrite)?;
     for (allocation, offset, input) in [(a, offsets[0], &inputs[0]), (b, offsets[1], &inputs[1])] {
-        runtime.write(Side::Cpu, allocation, offset, input)?;
+        runtime.write_buffer(Side::Cpu, allocation, offset, input)?;
     }
     let mut staged = [[0; LEN]; 2];
-    runtime.read(Side::Cpu, a, offsets[0], &mut staged[0])?;
-    runtime.read(Side::Cpu, b, offsets[1], &mut staged[1])?;
+    runtime.read_buffer(Side::Cpu, a, offsets[0], &mut staged[0])?;
+    runtime.read_buffer(Side::Cpu, b, offsets[1], &mut staged[1])?;
     let result = sparse::execute(
         worker,
         layout,
@@ -94,11 +94,11 @@ pub fn run_sparse(worker: &Path, force_committed: bool) -> Result<(), Box<dyn Er
     }
     // Both completion fences and all readbacks have been checked. The host may
     // retire its old mapping, then publish the verified bytes at the new offset.
-    runtime.unmap(a, offsets[0])?;
-    runtime.map(a, offsets[2], a_page, Access::ReadWrite)?;
-    runtime.write(Side::Cpu, a, offsets[2], &result.outputs[2])?;
-    runtime.read(Side::Cpu, a, offsets[2], &mut staged[0])?;
-    runtime.read(Side::Cpu, b, offsets[1], &mut staged[1])?;
+    runtime.unmap_buffer_page(a, offsets[0])?;
+    runtime.map_buffer_page(a, offsets[2], a_page, Access::ReadWrite)?;
+    runtime.write_buffer(Side::Cpu, a, offsets[2], &result.outputs[2])?;
+    runtime.read_buffer(Side::Cpu, a, offsets[2], &mut staged[0])?;
+    runtime.read_buffer(Side::Cpu, b, offsets[1], &mut staged[1])?;
     if staged != [inputs[2], inputs[1]] {
         return Err(vuma_core::Error::VerificationFailed.into());
     }

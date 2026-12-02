@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added generation-checked sparse buffer IDs and switched hardware compute and sparse workloads to the buffer registry.
+
 - Added a local hardware capture feed. Monitor can follow verified report replacements automatically.
 
 - Verified reuse of D3D12 command allocators and buffer slots across two fence-ordered batches in one queue session.

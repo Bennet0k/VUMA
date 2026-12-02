@@ -3,7 +3,7 @@
 | Phase | Intended result | Current checkpoint |
 | --- | --- | --- |
 | 0 · 0.0.1-alpha | Research and foundation | Foundation verified. MPL-2.0 selected and recorded. |
-| 1 · 0.1 | CPU runtime | Buffer/page milestone tested. Separate resource registry remains open. |
+| 1 · 0.1 | CPU runtime | Buffer/page model and generation-checked resource registry tested. |
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
@@ -30,9 +30,9 @@ The foundation supports daily development and verification.
 - [x] Map and unmap pages, enforce access permissions, and support aliases.
 - [x] Reject stale and foreign handles and prevent destruction of mapped pages.
 - [x] Run the canonical Reference and Eager shadow models with unit and integration tests.
-- [ ] Introduce a dedicated resource registry with resource IDs, generations, and explicit lifetimes. The current buffer API uses allocation handles.
+- [x] Introduce a dedicated resource registry with generation-checked buffer IDs and explicit lifetimes.
 
-The CPU buffer milestone is tested. The resource registry remains an open Phase 1 item.
+The CPU buffer milestone is tested. The hardware compute and sparse workloads use the checked buffer API.
 
 ## Phase 2 · Lazy coherency proof of concept
 

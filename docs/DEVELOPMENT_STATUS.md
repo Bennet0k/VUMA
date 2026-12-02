@@ -1,6 +1,6 @@
 # Development status · 2026-12-02
 
-Phase 3 is complete for the synchronous committed-buffer workload. The Rust CLI uses an isolated D3D12 worker and checks the GPU output before the runtime advances its host epoch. The dedicated resource registry from Phase 1 remains open.
+Phase 3 is complete for the synchronous committed-buffer workload. The Rust CLI uses an isolated D3D12 worker and checks the GPU output before the runtime advances its host epoch. Hardware compute and sparse workloads now use the generation-checked buffer registry.
 
 The owner selected [MPL-2.0](../LICENSE). The license is recorded in source notices and Cargo metadata.
 
@@ -8,6 +8,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | --- | --- | --- |
 | Cargo workspace | COMPILED | Rust x64 debug and benchmark release builds |
 | Address manager, physical pages, mapped access | TESTED | Unit and integration suites |
+| Sparse buffer registry | TESTED | Recycled slots reject stale handles, foreign IDs are rejected, and buffer destruction releases mappings. The compute and sparse hardware commands use buffer IDs. |
 | Reference, eager, and lazy models | TESTED | Reference equality, fixed-seed mixed operations, exact transfer counters |
 | CLI and telemetry | TESTED | doctor, info, workload, JSON Monitor consumer |
 | CPU benchmark | TESTED | 600 measured samples, each checked against reference |
