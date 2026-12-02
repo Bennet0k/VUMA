@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified eviction and restoration of a VUMA-owned shared allocation around independent GPU work.
+
 - Added bounded shared-buffer reads of up to 1 MiB in one verified transfer.
 
 - Verified VUMA-managed initialization and readback for an external compute workload using three shared shader buffers.

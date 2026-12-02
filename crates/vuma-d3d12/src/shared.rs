@@ -93,6 +93,87 @@ pub fn verify_shared_range(
     verify_reply(&reply, ready, expected)
 }
 
+pub enum SharedMigration<'a> {
+    Ready(&'a SharedAllocation),
+    Evicted { local_usage: u64 },
+    Restored { ready: u64 },
+}
+
+/// Exercise a placement cycle on a VUMA-owned read-only payload. Complete
+/// each resident handoff by signaling and dropping all imported references.
+/// Use the evicted step for other work without accessing this buffer.
+pub fn run_shared_migration(
+    worker: &Path,
+    names: [&str; 3],
+    local_cap: u64,
+    initial: &[u8],
+    mut step: impl FnMut(SharedMigration<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    let [resource, producer, consumer] = names;
+    validate_write_handoff(resource, producer, consumer, 1)?;
+    if !(PAYLOAD_BYTES..=1024 * 1024).contains(&initial.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration requires 4 KiB to 1 MiB",
+        ));
+    }
+    let cap = local_cap.to_string();
+    let size = initial.len().to_string();
+    run_worker_conversation(
+        worker,
+        [
+            "--allocate-cycle",
+            resource,
+            producer,
+            &cap,
+            &size,
+            consumer,
+        ],
+        |mut input, output| {
+            let mut output = BufReader::new(output);
+            input.write_all(initial)?;
+            input.flush()?;
+            if shared_line(&mut output)? != b"VUMA-SHARED-ALLOCATE/1\n" {
+                return Err(invalid_reply());
+            }
+            let line = shared_line(&mut output)?;
+            let allocation = parse_allocation(&line[..line.len() - 1], local_cap)?;
+            if allocation.allocation_bytes < initial.len() as u64 {
+                return Err(invalid_reply());
+            }
+            step(SharedMigration::Ready(&allocation))?;
+            input.write_all(b"E")?;
+            input.flush()?;
+            let line = shared_line(&mut output)?;
+            let local_usage = std::str::from_utf8(&line)
+                .map_err(|_| invalid_reply())?
+                .strip_prefix("evicted ")
+                .ok_or_else(invalid_reply)?
+                .trim_end()
+                .parse()
+                .map_err(|_| invalid_reply())?;
+            step(SharedMigration::Evicted { local_usage })?;
+            input.write_all(b"R")?;
+            input.flush()?;
+            let ready = parse_restored(&shared_line(&mut output)?, initial.len())?;
+            step(SharedMigration::Restored { ready })?;
+            drop(input);
+            if shared_line(&mut output)? != b"retired 2\n" || !output.fill_buf()?.is_empty() {
+                return Err(invalid_reply());
+            }
+            Ok(())
+        },
+    )
+}
+
+fn parse_restored(line: &[u8], size: usize) -> io::Result<u64> {
+    if line == format!("restored 2 {size}\n").as_bytes() {
+        Ok(2)
+    } else {
+        Err(invalid_reply())
+    }
+}
+
 pub struct SharedAllocation {
     pub allocation_bytes: u64,
     pub local_budget: u64,
@@ -1692,6 +1773,109 @@ mod tests {
         pool.release(65536);
         pool.reserve(1).unwrap();
         assert_eq!(pool.used_bytes(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires native processes and a D3D12 hardware adapter"]
+    fn owned_buffer_migrates_while_another_process_uses_memory() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let names = |slot| {
+            ["buffer", "ready", "done"].map(|role| format!("Local\\VUMA-cycle-{id}-{slot}-{role}"))
+        };
+        let target = names(0);
+        let other = names(1);
+        let [buffer, producer, consumer] = target.each_ref().map(String::as_str);
+        let [other_buffer, other_producer, other_consumer] = other.each_ref().map(String::as_str);
+        let original = std::array::from_fn(|i| ((i * 13 + 19) % 251) as u8);
+        let unrelated = [0x93; PAYLOAD_BYTES];
+        let mut steps = 0;
+        run_shared_migration(
+            worker,
+            [buffer, producer, consumer],
+            65536,
+            &original,
+            |event| {
+                match event {
+                    SharedMigration::Ready(allocation) => {
+                        assert_eq!((steps, allocation.ready), (0, 1));
+                        let receipt = replace_shared_buffer(
+                            worker, buffer, producer, consumer, 1, &original, &original,
+                        )?;
+                        if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                            assert!(allocation.debug_layer && receipt.debug_layer);
+                        }
+                    }
+                    SharedMigration::Evicted { local_usage } => {
+                        assert_eq!(steps, 1);
+                        println!("evicted buffer | reported_local_usage={local_usage}");
+                        with_fenced_shared_buffer(
+                            worker,
+                            other_buffer,
+                            other_producer,
+                            other_consumer,
+                            65536,
+                            &unrelated,
+                            |allocation| {
+                                let outcome = replace_shared_buffer(
+                                    worker,
+                                    other_buffer,
+                                    other_producer,
+                                    other_consumer,
+                                    allocation.ready,
+                                    &unrelated,
+                                    &unrelated,
+                                )?;
+                                assert_eq!(outcome.bytes_verified, PAYLOAD_BYTES);
+                                Ok(())
+                            },
+                        )?;
+                    }
+                    SharedMigration::Restored { ready } => {
+                        assert_eq!((steps, ready), (2, 2));
+                        let receipt = replace_shared_buffer(
+                            worker, buffer, producer, consumer, ready, &original, &original,
+                        )?;
+                        assert_eq!(receipt.bytes_verified, PAYLOAD_BYTES);
+                    }
+                }
+                steps += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(steps, 3);
+
+        let missing = run_shared_migration(
+            worker,
+            [buffer, producer, consumer],
+            65536,
+            &original,
+            |event| {
+                assert!(
+                    matches!(event, SharedMigration::Ready(_)),
+                    "must not evict before consumer completion"
+                );
+                Ok(())
+            },
+        );
+        assert!(missing
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("completed consumer fence"));
+        println!("owned shared migration | evictions=1 | restored_bytes=4096 | independent_bytes=4096 | unconfirmed_eviction=rejected");
+    }
+
+    #[test]
+    fn migration_requires_verified_restoration_before_second_handoff() {
+        assert_eq!(parse_restored(b"restored 2 4096\n", 4096).unwrap(), 2);
+        assert!(parse_restored(b"restored 1 4096\n", 4096).is_err());
+        assert!(parse_restored(b"restored 2 4095\n", 4096).is_err());
     }
 
     #[test]

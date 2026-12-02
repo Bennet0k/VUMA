@@ -54,6 +54,8 @@ Use `SharedAllocationPool` to apply one cap across concurrent shared allocations
 
 Resolve the optional ABI 1 export `vuma_adapter_shared_allocate`. Supply the shared worker path, three distinct UTF-8 names, initial bytes, a local cap, and a native callback. The callback runs on the exchange thread. It must finish GPU access, signal the consumer fence, and release imported references before returning. VUMA returns a budget-denial status without calling the callback when admission fails. A successful call requires confirmed retirement.
 
+Use `run_shared_migration` to exercise a residency cycle for an unchanged shared payload. The first client signals completion and drops its imports. VUMA then evicts its allocation and lets the caller run independent work. It checks budget again before restoring and verifies the whole payload before publishing producer fence 2. The second consumer must signal completion again before retirement.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

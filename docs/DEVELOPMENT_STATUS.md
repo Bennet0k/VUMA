@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- VUMA evicted a shared allocation on GTX 1660 after the first consumer signal. An independent allocation completed and verified 4,096 bytes while it was evicted. VUMA restored and verified the original 4,096 bytes before the next handoff. A missing first consumer signal prevented eviction.
+
 - On GTX 1660, one readback verified all 8,192 bytes of the external compute allocation, including output and padding. The shared-buffer test also verified 98,304 bytes in one read, a 9,602-byte interior range, and rejection of an out-of-bounds read.
 
 - A follow-up external compute test used VUMA to initialize all three shader-bound buffers and read the output after the external queue signaled completion. VUMA checked 8,192 bytes on GTX 1660, including 6,400 output bytes and 1,792 untouched padding bytes. The external dispatch path skipped its ordinary upload and readback allocations. It still created its own command and descriptor objects.

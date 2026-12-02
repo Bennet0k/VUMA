@@ -198,7 +198,7 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false) {
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size, bool unordered_access = false, bool cycle = false) {
     if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
     std::vector<unsigned char> expected(static_cast<size_t>(size));
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
@@ -261,11 +261,40 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     if (std::printf("VUMA-SHARED-ALLOCATE/1\nlocal %llu %llu %llu %u 1\n", info.SizeInBytes,
                     budget.local.Budget, budget.local.CurrentUsage, unsigned(hardware.debug_layer)) < 0 ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared allocation");
+    UINT64 retire_at = 1;
+    if (cycle) {
+        const auto evict = std::fgetc(stdin);
+        if (evict == EOF && !std::ferror(stdin)) return;
+        if (evict != 'E' || consumer->GetCompletedValue() != 1)
+            throw std::runtime_error("Shared eviction requires a completed consumer fence");
+        ID3D12Pageable* pages[]{resource.Get()};
+        check(device->Evict(1, pages), "Evict VUMA-owned shared buffer");
+        const auto evicted = query(adapter.Get());
+        if (std::printf("evicted %llu\n", evicted.local.CurrentUsage) < 0 || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report shared eviction");
+        const auto restore = std::fgetc(stdin);
+        if (restore == EOF && !std::ferror(stdin)) return;
+        if (restore != 'R' || !local_has_space(query(adapter.Get()), info.SizeInBytes))
+            throw std::runtime_error("Shared restoration could not be admitted");
+        check(device->MakeResident(1, pages), "Restore VUMA-owned shared buffer");
+        batch.reopen();
+        record_read(batch.commands(), resource.Get(), readback.Get(), 0, size);
+        batch.finish();
+        check(readback->Map(0, &span, &ptr), "Map restored allocation");
+        const bool restored = std::memcmp(ptr, expected.data(), expected.size()) == 0;
+        readback->Unmap(0, &empty);
+        if (!restored) throw std::runtime_error("Restored shared allocation does not match");
+        if (hardware.debug_layer) validate_debug_messages(device.Get());
+        check(fence->Signal(2), "Publish restored allocation fence");
+        retire_at = 2;
+        if (std::printf("restored 2 %llu\n", size) < 0 || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report restored allocation");
+    }
     if (std::fgetc(stdin) != EOF || std::ferror(stdin))
         throw std::runtime_error("Unexpected shared allocation release input");
     if (consumer) {
         const auto value = consumer->GetCompletedValue();
-        const char* status = value == 1 ? "retired 1" : "consumer-incomplete";
+        const char* status = value == retire_at ? (cycle ? "retired 2" : "retired 1") : "consumer-incomplete";
         if (std::puts(status) == EOF || std::fflush(stdout) != 0)
             throw std::runtime_error("Report shared retirement");
     }
@@ -281,11 +310,12 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         const bool uav_allocation = argc == 7 && std::wstring_view(argv[1]) == L"--allocate-uav";
-        if (uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
+        const bool cycle = argc == 7 && std::wstring_view(argv[1]) == L"--allocate-cycle";
+        if (cycle || uav_allocation || (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set sized allocation streams binary");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
-                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation);
+                            argv[6], fence_value(std::wstring_view(argv[5])), uav_allocation, cycle);
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";
