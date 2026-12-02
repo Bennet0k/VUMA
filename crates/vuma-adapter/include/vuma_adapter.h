@@ -115,6 +115,34 @@ typedef uint32_t (*vuma_shared_consumer)(uintptr_t context, uint64_t ready, uint
 uint32_t vuma_adapter_shared_allocate(uint32_t mode, const vuma_shared_request* request,
                                       vuma_shared_consumer consumer, uintptr_t context);
 
+typedef struct vuma_shared_shader_buffer {
+    vuma_shared_name resource;
+    vuma_shared_name producer;
+    vuma_shared_name consumer;
+    const uint8_t* initial;
+    size_t initial_length;
+} vuma_shared_shader_buffer;
+
+typedef struct vuma_shared_shader_session {
+    vuma_shared_name worker;
+    const vuma_shared_shader_buffer* buffers;
+    size_t buffer_count;
+    uint64_t local_cap;
+} vuma_shared_shader_session;
+
+typedef uint32_t (*vuma_shared_next_slot)(uintptr_t context);
+typedef uint32_t (*vuma_shared_shader_use)(uintptr_t context, uint32_t slot, uint64_t ready);
+
+/*
+ * Both callbacks run on the calling thread. Return UINT32_MAX from next_slot
+ * to finish. Return nonzero from use_buffer to abort. On success, finish GPU
+ * use, transition to COMMON, signal the consumer fence and close imports.
+ * Keep the request, its input ranges and callback context valid throughout.
+ */
+uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* request,
+                                        vuma_shared_next_slot next_slot,
+                                        vuma_shared_shader_use use_buffer, uintptr_t context);
+
 #ifdef __cplusplus
 }
 #endif

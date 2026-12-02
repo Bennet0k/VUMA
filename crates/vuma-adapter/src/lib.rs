@@ -9,7 +9,10 @@ pub use queue::{
     vuma_adapter_queue_close, vuma_adapter_queue_open, vuma_adapter_queue_transform, QueueReceipt,
 };
 pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
-pub use shared::{vuma_adapter_shared_allocate, SharedConsumer, SharedName, SharedRequest};
+pub use shared::{
+    vuma_adapter_shared_allocate, vuma_adapter_shared_shader_live, SharedConsumer, SharedName,
+    SharedNextSlot, SharedRequest, SharedShaderBuffer, SharedShaderSession, SharedShaderUse,
+};
 
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::{workload, Access, Backend, Runtime, Side};

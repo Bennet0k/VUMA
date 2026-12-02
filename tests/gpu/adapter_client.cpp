@@ -127,7 +127,7 @@ static uint32_t consume_shared(uintptr_t context, uint64_t ready, uint64_t size)
     auto& client = *reinterpret_cast<SharedClient*>(context);
     ++client.calls;
     try {
-        if (size != 65536 || ready != 1) return 1;
+        if (size != 65536 || !ready) return 1;
         const auto hardware = select_hardware();
         auto* device = hardware.device.Get();
         const auto source = open_client_object<ID3D12Resource>(device, client.resource);
@@ -188,6 +188,74 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
     if (run(mode, &request, consume_shared, context) != VUMA_HARDWARE_ERROR || client.calls != 1) return false;
     client.complete = true;
     return run(mode, &request, consume_shared, context) == VUMA_OK && client.calls == 2;
+}
+
+struct LiveClient {
+    std::array<SharedClient, 2> buffers;
+    std::array<uint32_t, 4> requests{0, 1, 0, 1};
+    size_t cursor = 0;
+    DWORD thread = GetCurrentThreadId();
+};
+
+static uint32_t next_live_slot(uintptr_t context) {
+    auto& client = *reinterpret_cast<LiveClient*>(context);
+    if (client.thread != GetCurrentThreadId()) return 8;
+    return client.cursor < client.requests.size() ? client.requests[client.cursor] : UINT32_MAX;
+}
+
+static uint32_t use_live_slot(uintptr_t context, uint32_t slot, uint64_t ready) {
+    auto& client = *reinterpret_cast<LiveClient*>(context);
+    if (client.thread != GetCurrentThreadId() || client.cursor >= client.requests.size() ||
+        slot != client.requests[client.cursor] || slot >= client.buffers.size() ||
+        ready != client.buffers[slot].calls + 1)
+        return 1;
+    auto& buffer = client.buffers[slot];
+    const auto result = consume_shared(reinterpret_cast<uintptr_t>(&buffer), ready, 65536);
+    if (result == 0) ++client.cursor;
+    return result;
+}
+
+static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path) {
+    const auto run = load<decltype(&vuma_adapter_shared_shader_live)>(dll, "vuma_adapter_shared_shader_live");
+    std::array<char, 32769> worker{};
+    const int length = utf8(worker_path, worker);
+    if (!run || length <= 1) return false;
+    const auto base = std::string("Local\\VUMA-C-live-") + std::to_string(GetCurrentProcessId()) + "-";
+    LiveClient client{};
+    std::array<std::array<std::string, 3>, 2> names;
+    std::array<vuma_shared_shader_buffer, 2> buffers{};
+    const auto name = [](const std::string& value) {
+        return vuma_shared_name{reinterpret_cast<const uint8_t*>(value.data()), value.size()};
+    };
+    for (size_t slot = 0; slot < buffers.size(); ++slot) {
+        const auto key = base + std::to_string(slot);
+        auto& row = names[slot];
+        row = {key + "-buffer", key + "-ready", key + "-done"};
+        auto& buffer = client.buffers[slot];
+        buffer.resource.assign(row[0].begin(), row[0].end());
+        buffer.producer.assign(row[1].begin(), row[1].end());
+        buffer.consumer.assign(row[2].begin(), row[2].end());
+        buffer.expected.fill(static_cast<uint8_t>(31 + slot));
+        buffers[slot] = {name(row[0]), name(row[1]), name(row[2]),
+                         buffer.expected.data(), buffer.expected.size()};
+    }
+    vuma_shared_shader_session request{
+        {reinterpret_cast<const uint8_t*>(worker.data()), static_cast<size_t>(length - 1)},
+        buffers.data(), buffers.size(), 0
+    };
+    const auto context = reinterpret_cast<uintptr_t>(&client);
+    if (run(&request, next_live_slot, use_live_slot, context) != VUMA_BUDGET_DENIED || client.cursor != 0)
+        return false;
+    request.local_cap = 65536;
+    client.requests[0] = 8;
+    if (run(&request, next_live_slot, use_live_slot, context) != VUMA_INVALID_ARGUMENT || client.cursor != 0)
+        return false;
+    client.requests[0] = 0;
+    if (run(&request, next_live_slot, use_live_slot, context) != VUMA_OK || client.cursor != 4 ||
+        client.buffers[0].calls != 2 || client.buffers[1].calls != 2)
+        return false;
+    std::puts("native live shader residency | slots=2 | handoffs=4 | budget_denied=verified");
+    return true;
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -251,6 +319,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc == 10) {
         if (!verify_shared_allocation(dll, argv[9], mode)) return 14;
+        if (!verify_live_shader_residency(dll, argv[9])) return 15;
         std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
     FreeLibrary(dll);

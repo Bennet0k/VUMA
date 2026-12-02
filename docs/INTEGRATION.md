@@ -60,6 +60,8 @@ Use `run_writable_resident_buffers` for clients that write through D3D12 copies.
 
 The shared GPU suite demonstrates the live contract with a single external D3D12 client. It keeps its device, queue and pipeline alive, and releases the imported VUMA buffer and fences after each completed dispatch. VUMA handles residency and uses its own readback buffers to verify each handoff. The client dispatches against the imported buffer and returns a completion receipt without allocating a D3D12 buffer.
 
+Native programs can use `vuma_adapter_shared_shader_live` from the adapter header. Supply the shared worker path, up to eight buffer descriptors, a resident-byte cap, and two callbacks. VUMA calls both on the calling thread. The source returns a slot or `UINT32_MAX` to finish. The consumer dispatches against the named buffer, waits for completion, signals the corresponding consumer fence, and releases its imports.
+
 Use `run_live_shader_residency` for requests generated during an active session. The source returns the next slot or `None` to retire the session. Evictions are reported as they occur. Workers allow up to 45 seconds without session progress. The fixed batch APIs still accept up to 32 requests.
 
 Use `run_shader_resident_buffers` when the external client writes via UAVs. VUMA queries the allocation size with the UAV flag, allocates a UAV-capable resource, and uses the writable migration checks. Finish shader work and transition the buffer back to COMMON before signaling the consumer fence and closing imports.

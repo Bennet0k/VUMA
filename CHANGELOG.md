@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Export a live shader residency session through the native VUMA adapter API.
 - Move shader client readback buffers to VUMA verification so the external fixture only imports workload buffers.
 - Verify live shader residency with one independent D3D12 client retaining its command queue for the entire workload.
 - Accept live shader buffer requests past the fixed 32-request batch, with streaming eviction reports and an inactivity timeout.

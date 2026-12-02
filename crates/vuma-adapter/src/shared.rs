@@ -6,7 +6,9 @@ use super::{
 };
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::workload::PAYLOAD_BYTES;
-use vuma_d3d12::shared::with_fenced_shared_buffer;
+use vuma_d3d12::shared::{
+    run_live_shader_residency, with_fenced_shared_buffer, SharedBufferRequest,
+};
 
 const BUDGET_DENIED: u32 = 7;
 const CALLBACK_ERROR: u32 = 8;
@@ -106,6 +108,130 @@ pub unsafe extern "C" fn vuma_adapter_shared_allocate(
                     ))
                 }
             },
+        )
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
+            io::ErrorKind::InvalidData => VERIFY_ERROR,
+            io::ErrorKind::WouldBlock => BUDGET_DENIED,
+            io::ErrorKind::Interrupted => CALLBACK_ERROR,
+            _ => HARDWARE_ERROR,
+        })
+    }))
+}
+
+#[repr(C)]
+pub struct SharedShaderBuffer {
+    pub resource: SharedName,
+    pub producer: SharedName,
+    pub consumer: SharedName,
+    pub initial: *const u8,
+    pub initial_length: usize,
+}
+
+#[repr(C)]
+pub struct SharedShaderSession {
+    pub worker: SharedName,
+    pub buffers: *const SharedShaderBuffer,
+    pub buffer_count: usize,
+    pub local_cap: u64,
+}
+
+pub type SharedNextSlot = unsafe extern "C" fn(context: usize) -> u32;
+pub type SharedShaderUse = unsafe extern "C" fn(context: usize, slot: u32, ready: u64) -> u32;
+
+/// Run a live shader residency session for a native client. The source callback
+/// returns a slot index or UINT32_MAX to end the session. Both callbacks run on
+/// the calling thread. A successful use callback leaves the resource in COMMON
+/// state and signals its consumer fence before releasing all imported objects.
+///
+/// # Safety
+///
+/// The request and descriptor array must be aligned. All input ranges must be
+/// initialized, readable, and immutable for the call. The callbacks and their
+/// context must remain valid, must not unwind, and must comply with the GPU
+/// handoff contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_shader_live(
+    request: *const SharedShaderSession,
+    next_slot: Option<SharedNextSlot>,
+    use_buffer: Option<SharedShaderUse>,
+    context: usize,
+) -> u32 {
+    let (Some(next_slot), Some(use_buffer)) = (next_slot, use_buffer) else {
+        return INVALID_ARGUMENT;
+    };
+    if request.is_null() || !request.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        // SAFETY: the C contract guarantees a live initialized request.
+        let request = unsafe { &*request };
+        if request.buffers.is_null()
+            || !request.buffers.is_aligned()
+            || !(1..=8).contains(&request.buffer_count)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        let copy_name = |name: SharedName| {
+            if name.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&name.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the C contract guarantees this bounded range is readable.
+            unsafe { copy_path(name.bytes, name.length) }
+        };
+        let worker = copy_name(request.worker)?;
+        // SAFETY: array bounds and alignment are checked above. The caller
+        // keeps all descriptors initialized and immutable for the call.
+        let descriptors =
+            unsafe { std::slice::from_raw_parts(request.buffers, request.buffer_count) };
+        let mut sources = Vec::with_capacity(descriptors.len());
+        for buffer in descriptors {
+            if buffer.initial.is_null()
+                || !(PAYLOAD_BYTES..=1024 * 1024).contains(&buffer.initial_length)
+            {
+                return Err(INVALID_ARGUMENT);
+            }
+            let names = [
+                copy_name(buffer.resource)?,
+                copy_name(buffer.producer)?,
+                copy_name(buffer.consumer)?,
+            ];
+            // SAFETY: this bounded initialized payload remains immutable
+            // and readable for the call under the C contract.
+            let initial =
+                unsafe { std::slice::from_raw_parts(buffer.initial, buffer.initial_length) };
+            sources.push((names, initial));
+        }
+        let buffers: Vec<_> = sources
+            .iter()
+            .map(|(names, initial)| SharedBufferRequest {
+                names: names.each_ref().map(String::as_str),
+                initial,
+            })
+            .collect();
+
+        run_live_shader_residency(
+            Path::new(&worker),
+            request.local_cap,
+            &buffers,
+            || {
+                // SAFETY: both callbacks and the context remain valid on this calling thread.
+                let slot = unsafe { next_slot(context) };
+                Ok((slot != u32::MAX).then_some(slot as usize))
+            },
+            |slot, ready| {
+                // SAFETY: the callback and context stay valid, and the scheduler supplies a slot below 8.
+                let result = unsafe { use_buffer(context, slot as u32, ready) };
+                if result == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "native shader client rejected the handoff",
+                    ))
+                }
+            },
+            |_| {},
         )
         .map_err(|error| match error.kind() {
             io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
