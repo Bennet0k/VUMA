@@ -331,7 +331,12 @@ fn write_queue_report(
     write!(out, "}}")
 }
 
-pub fn run_queue_wide(worker: &Path, shader: &Path, blocks: usize) -> Result<(), Box<dyn Error>> {
+pub fn run_queue_wide(
+    worker: &Path,
+    shader: &Path,
+    blocks: usize,
+    common_start: bool,
+) -> Result<(), Box<dyn Error>> {
     use vuma_d3d12::queues::{Queue, MAX_BLOCKS};
     const LEN: usize = workload::PAYLOAD_BYTES;
     if !(2..=MAX_BLOCKS).contains(&blocks) {
@@ -345,7 +350,12 @@ pub fn run_queue_wide(worker: &Path, shader: &Path, blocks: usize) -> Result<(),
             (state >> 24) as u8
         })
         .collect();
-    let result = Queue::default().try_submit_wide(worker, shader, blocks, &input)?;
+    let queue = Queue::default();
+    let result = if common_start {
+        queue.try_submit_wide_prequeued(worker, shader, blocks, &input)?
+    } else {
+        queue.try_submit_wide(worker, shader, blocks, &input)?
+    };
     for (source, output) in input
         .as_chunks::<LEN>()
         .0

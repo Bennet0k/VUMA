@@ -124,6 +124,28 @@ impl Queue {
         blocks: usize,
         inputs: &[u8],
     ) -> io::Result<WideCompleted> {
+        self.submit_wide(worker, shader, blocks, inputs, false)
+    }
+
+    /// Enqueue both paths behind a common start fence before releasing the batch.
+    pub fn try_submit_wide_prequeued(
+        &self,
+        worker: &Path,
+        shader: &Path,
+        blocks: usize,
+        inputs: &[u8],
+    ) -> io::Result<WideCompleted> {
+        self.submit_wide(worker, shader, blocks, inputs, true)
+    }
+
+    fn submit_wide(
+        &self,
+        worker: &Path,
+        shader: &Path,
+        blocks: usize,
+        inputs: &[u8],
+        common_start: bool,
+    ) -> io::Result<WideCompleted> {
         if !(2..=MAX_BLOCKS).contains(&blocks) || inputs.len() != 2 * blocks * PAYLOAD_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -133,7 +155,11 @@ impl Queue {
         let _admission = self.admit()?;
         let shader = shader.canonicalize()?;
         let plan = workload_plan(2)?;
-        let size = format!("--wide={blocks}");
+        let size = if common_start {
+            format!("--wide-start={blocks}")
+        } else {
+            format!("--wide={blocks}")
+        };
         let args = [
             shader.as_os_str(),
             "2".as_ref(),

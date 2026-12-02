@@ -64,7 +64,10 @@ fn run() -> Result<(), Box<dyn Error>> {
             queue_benchmark::run(worker.as_ref(), shader.as_ref(), samples.parse()?)?
         }
         [cmd, worker, shader, blocks] if cmd == "gpu-queue-wide" => {
-            hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?)?
+            hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?, false)?
+        }
+        [cmd, worker, shader, blocks, flag] if cmd == "gpu-queue-wide" && flag == "--common-start" => {
+            hardware::run_queue_wide(worker.as_ref(), shader.as_ref(), blocks.parse()?, true)?
         }
         [cmd, worker, shader] if cmd == "gpu-queue-live" => {
             hardware::run_queue_live(worker.as_ref(), shader.as_ref(), 3, false)?
@@ -80,7 +83,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         [] => report(false)?,
         _ => return Err(
-            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <blocks> | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
+            "Usage: vuma-cli [info | doctor | workload [--json] | gpu-workload <worker> <shader> | gpu-sparse <worker> [--committed] | gpu-sparse-session <worker> [--committed] [--json] | gpu-texture <worker> | gpu-texture-mips <worker> | gpu-residency <worker> <local-cap-bytes> | gpu-residency-session <worker> [--json] | gpu-adaptive <worker> <pinned-index> | gpu-queues <worker> <shader> [--json] | gpu-benchmark-queue-pool <worker> <shader> <samples> | gpu-queue-wide <worker> <shader> <blocks> [--common-start] | gpu-queue-live <worker> <shader> [<batches> --json] | gpu-queue-session <worker> <shader> [batches]]"
                 .into(),
         ),
     }

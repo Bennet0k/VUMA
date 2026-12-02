@@ -213,9 +213,17 @@ static std::array<Submission, Capacity * 3> parse_schedule(std::wstring_view wir
     return actions;
 }
 
-static void run(const std::filesystem::path& shader, unsigned count, unsigned rounds, UINT blocks,
-                std::vector<unsigned char>& input, bool interactive, bool capture_timing,
-                const std::array<Submission, Capacity * 3>& schedule) {
+struct Options {
+    unsigned rounds = 1;
+    UINT blocks = 1;
+    bool interactive = false;
+    bool capture_timing = false;
+    bool common_start = false;
+};
+
+static void run(const std::filesystem::path& shader, unsigned count, const Options& options,
+                std::vector<unsigned char>& input, const std::array<Submission, Capacity * 3>& schedule) {
+    const auto [rounds, blocks, interactive, capture_timing, common_start] = options;
     const auto hardware = select_hardware();
     const auto& device = hardware.device;
     const auto program = workload_pipeline(device.Get(), shader);
@@ -223,6 +231,9 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
     const auto compute = queue(device.Get(), D3D12_COMMAND_LIST_TYPE_COMPUTE);
     ComPtr<ID3D12Fence> copied;
     ComPtr<ID3D12Fence> computed;
+    ComPtr<ID3D12Fence> start;
+    if (common_start)
+        check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&start)), "Create common start fence");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&copied)), "Create copy fence");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&computed)), "Create compute fence");
     D3D12_FEATURE_DATA_D3D12_OPTIONS3 caps{};
@@ -269,6 +280,8 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
         const auto copy_target = copy_completed + 2 * count;
         const auto compute_target = compute_completed + count;
         check(copied->SetEventOnCompletion(copy_target, event.value), "Register final fence");
+        if (start && (FAILED(copy->Wait(start.Get(), 1)) || FAILED(compute->Wait(start.Get(), 1))))
+            abort_submission("Common start wait failed");
         for (unsigned i = 0; i < count * 3; ++i) {
             const auto& action = schedule[i];
             const auto& job = work[action.job];
@@ -283,6 +296,7 @@ static void run(const std::filesystem::path& shader, unsigned count, unsigned ro
                 abort_submission("Cross-queue wait failed");
             submit(current, commands, fence, signal_base + action.signal);
         }
+        if (start && FAILED(start->Signal(1))) abort_submission("Common start signal failed");
         if (WaitForSingleObject(event.value, 15000) != WAIT_OBJECT_0 ||
             copied->GetCompletedValue() != copy_target || computed->GetCompletedValue() != compute_target ||
             FAILED(device->GetDeviceRemovedReason()))
@@ -334,17 +348,19 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Batch exceeds worker capacity");
         const auto count = static_cast<unsigned>(arg[0] - L'0');
         const auto schedule = parse_schedule(argv[3], count);
-        unsigned rounds = 1;
-        UINT blocks = 1;
-        const bool capture_timing = argc == 5 && std::wstring_view(argv[4]) == L"--interactive-timed";
-        const bool interactive = capture_timing || (argc == 5 && std::wstring_view(argv[4]) == L"--interactive");
+        Options options;
+        auto& [rounds, blocks, interactive, capture_timing, common_start] = options;
+        capture_timing = argc == 5 && std::wstring_view(argv[4]) == L"--interactive-timed";
+        interactive = capture_timing || (argc == 5 && std::wstring_view(argv[4]) == L"--interactive");
         if (interactive) {
             if (count != Capacity) throw std::runtime_error("Interactive sessions require two jobs per batch");
             rounds = MaxRounds;
         } else if (argc == 5) {
             std::wstring_view text = argv[4];
-            const bool wide = text.substr(0, 7) == L"--wide=";
-            if (wide) text.remove_prefix(7);
+            common_start = text.substr(0, 13) == L"--wide-start=";
+            if (common_start) text.remove_prefix(13);
+            const bool wide = common_start || text.substr(0, 7) == L"--wide=";
+            if (wide && !common_start) text.remove_prefix(7);
             if (text.empty() || text.size() > 4) throw std::runtime_error("Invalid work size");
             unsigned size = 0;
             for (const auto digit : text) {
@@ -362,7 +378,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!interactive && (std::fread(input.data(), 1, input.size(), stdin) != input.size() ||
             std::fgetc(stdin) != EOF || std::ferror(stdin)))
             throw std::runtime_error("Cannot read batch");
-        run(argv[1], count, rounds, blocks, input, interactive, capture_timing, schedule);
+        run(argv[1], count, options, input, schedule);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

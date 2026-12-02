@@ -69,3 +69,14 @@ These measurements include host and process costs for the stated paths. The reus
 ```powershell
 .\scripts\test-gpu-queues.ps1 -RequireDebugLayer -PoolReport target/queue-pool.csv
 ```
+
+
+## Common start fence experiment
+
+Both queues can wait on one CPU-signaled fence while the host enqueues uploads, compute, and readbacks. Releasing the start fence leaves the normal dependency fences in place. The experiment interleaved incremental submission and common-start submission on GTX 1660 with driver 32.0.16.2140 and the D3D12 debug layer. It checked ten runs per mode at 1 MiB and 8 MiB per job.
+
+Each of the 40 runs matched CPU Reference. The estimated intersection of compute for job 1 and upload for job 2 was zero in every run. The data describes this schedule and adapter. [Raw timing pairs](benchmarks/queue-start-fence.csv)
+
+```powershell
+.\scripts\test-gpu-queues.ps1 -RequireDebugLayer -StartReport target/queue-start.csv
+```

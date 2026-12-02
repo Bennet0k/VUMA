@@ -86,6 +86,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 - [x] Lower a Rust dependency graph into hardware fence waits and signals. Reject invalid dependencies before submission.
 - [x] Reuse the same queues, buffers and command allocators over two hardware batches after their fences complete.
 - [x] Verify two buffers at sizes up to 8 MiB per job and measure calibrated compute/upload overlap.
+- [x] Compare incremental submissions with two queues released behind a common start fence.
 - [x] Keep resources across independent host requests within one worker and require fresh fences for each reply.
 - [x] Discard a failed worker and verify successful output after reopening a session.
 - [x] Reuse one worker across 32 independently opened sessions and confirm rotation to a fresh generation at the limit.
