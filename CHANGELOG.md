@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added a Windows x64 C ABI proof of concept with validated D3D12 output and caller-controlled CPU fallback.
+
 - Added generation-checked sparse buffer IDs and switched hardware compute and sparse workloads to the buffer registry.
 
 - Added a local hardware capture feed. Monitor can follow verified report replacements automatically.

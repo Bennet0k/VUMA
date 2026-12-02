@@ -1,0 +1,12 @@
+[package]
+name = "vuma-adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+vuma-core = { path = "../vuma-core" }
+vuma-d3d12 = { path = "../vuma-d3d12" }

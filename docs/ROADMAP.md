@@ -89,3 +89,10 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Capture verified hardware queue timings as local JSON and replay them in the desktop Monitor.
 - [x] Follow successive verified local report replacements via a desktop timer.
 - [ ] Add playback history and diagnostic views for more hardware workloads.
+
+
+## Phase 8 · Compatibility integration
+
+- [x] Define a versioned C ABI for one caller-owned buffer and test it from an independent native program.
+- [x] Verify D3D12 output with the debug layer and confirm that a worker failure leaves input available for CPU fallback.
+- [ ] Integrate with an external runtime and validate its resource ownership and lifetime rules.

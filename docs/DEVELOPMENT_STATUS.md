@@ -27,7 +27,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Calibrated GPU timing and Monitor replay | HARDWARE_VALIDATED | Ten GTX 1660 captures showed no upload/compute overlap in this workload. CPU simulation and a captured hardware report both passed Monitor smoke tests. |
 | Monitor capture feed | TESTED | Producer published three hardware reports by atomic replacement. A Windows Forms timer loaded the current report in follow mode. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
-| Compatibility adapters | NOT_STARTED | Platform and lifetime research open |
+| Compatibility adapters | PARTIAL | Native client verified the synchronous C ABI with D3D12 and CPU fallback. External runtime integration remains open. |
 
 ## Verification
 

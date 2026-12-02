@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "vuma-adapter"
+version = "0.0.1-alpha"
+dependencies = [
+ "vuma-core",
+ "vuma-d3d12",
+]
+
+[[package]]
 name = "vuma-benchmark"
 version = "0.0.1-alpha"
 dependencies = [

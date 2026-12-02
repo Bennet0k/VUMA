@@ -10,4 +10,4 @@
 - Residency is measured on node 0 in a single-adapter worker. The artificial local cap only steers the test's policy. It does not model system-wide pressure or a long-running migration policy.
 - The cross-queue worker handles up to two jobs in each batch. The session test retains resources across two batches in one process. The calibrated intervals showed no upload/compute overlap in ten small hardware captures. Correlation is approximate and can drift when the GPU is idle.
 - The Monitor supports the local synthetic dashboard. Live runtime sessions, playback, and GPU timing are pending.
-- External runtime adapters remain unimplemented.
+- The C ABI supports one synchronous 4,096-byte workload. External runtime adapters and caller-owned D3D12 resources remain unimplemented.
