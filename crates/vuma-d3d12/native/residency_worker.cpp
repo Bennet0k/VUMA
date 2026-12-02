@@ -161,6 +161,9 @@ static void run_pair(const Hardware& hardware, IDXGIAdapter3* adapter, unsigned 
         print_budget(query(adapter));
         if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report pair budget");
         const int id = std::fgetc(stdin);
+        // EOF at a request boundary cancels the remaining work. An incomplete
+        // request after the slot byte still fails validation.
+        if (id == EOF && !std::ferror(stdin)) return;
         const int mode = std::fgetc(stdin);
         const int mask = std::fgetc(stdin);
         Bytes input{};

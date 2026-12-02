@@ -2,6 +2,7 @@
 
 use crate::{run_worker, run_worker_conversation};
 use std::{
+    borrow::Borrow,
     io::{self, BufRead, BufReader, Read, Write},
     path::Path,
 };
@@ -551,16 +552,45 @@ pub fn run_pair(worker: &Path, requests: &[PairRequest]) -> io::Result<PairSessi
             "expected 1 to 32 requests for slots 0 and 1",
         ));
     }
-    let count = requests.len().to_string();
-    run_worker_conversation(worker, ["--pair-session", &count], |input, output| {
-        exchange_pair(input, BufReader::new(output), requests)
+    let mut requests = requests.iter();
+    run_pair_source(worker, requests.len(), move |_, _| {
+        requests.next().ok_or_else(invalid)
     })
 }
 
-fn exchange_pair(
+/// Request each payload after the current DXGI budget and all earlier
+/// verified results are available. The callback runs on the worker exchange
+/// thread. Returning an error ends the session before sending that request.
+pub fn run_pair_live(
+    worker: &Path,
+    count: usize,
+    decide: impl FnMut(&Snapshot, &PairSession) -> io::Result<PairRequest> + Send,
+) -> io::Result<PairSession> {
+    run_pair_source(worker, count, decide)
+}
+
+fn run_pair_source<R: Borrow<PairRequest>>(
+    worker: &Path,
+    count: usize,
+    decide: impl FnMut(&Snapshot, &PairSession) -> io::Result<R> + Send,
+) -> io::Result<PairSession> {
+    if !(1..=MAX_REQUESTS).contains(&count) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 residency requests",
+        ));
+    }
+    let count_arg = count.to_string();
+    run_worker_conversation(worker, ["--pair-session", &count_arg], |input, output| {
+        exchange_live_pair(input, BufReader::new(output), count, decide)
+    })
+}
+
+fn exchange_live_pair<R: Borrow<PairRequest>>(
     mut commands: impl Write,
     mut output: impl BufRead,
-    requests: &[PairRequest],
+    count: usize,
+    mut decide: impl FnMut(&Snapshot, &PairSession) -> io::Result<R>,
 ) -> io::Result<PairSession> {
     if frame_line(&mut output)? != b"VUMA-RESIDENCY-PAIR/1" {
         return Err(invalid());
@@ -572,7 +602,7 @@ fn exchange_pair(
     };
     let mut report = PairSession {
         debug_layer,
-        steps: Vec::with_capacity(requests.len()),
+        steps: Vec::with_capacity(count),
         fence: 0,
         evictions: 0,
         restorations: 0,
@@ -580,9 +610,17 @@ fn exchange_pair(
     };
     let mut resident = [None; 2];
     let mut payloads = [None; 2];
-    for PairRequest { slot, request } in requests {
-        let target = usize::from(*slot);
+    for _ in 0..count {
         let budget = snapshot(&frame_line(&mut output)?)?;
+        let next = decide(&budget, &report)?;
+        let PairRequest { slot, request } = next.borrow();
+        let target = usize::from(*slot);
+        if target >= resident.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected slot 0 or 1",
+            ));
+        }
         let residents: Vec<_> = resident
             .iter()
             .copied()
@@ -607,7 +645,7 @@ fn exchange_pair(
             Admission::Staged => (b'S', 0u8, None, "none"),
             Admission::Local { evict } => {
                 let mask = evict.iter().fold(0u8, |mask, id| mask | (1 << id));
-                match (resident[target].is_some(), payloads[target]) {
+                match (resident[target].is_some(), payloads[target].as_ref()) {
                     (true, _) => (b'R', mask, None, "none"),
                     (false, None) => (b'R', mask, None, "create"),
                     (false, Some(previous)) => (b'R', mask, Some(previous), "restore"),
@@ -617,7 +655,8 @@ fn exchange_pair(
         commands.write_all(&[*slot, mode, mask])?;
         commands.write_all(&request.bytes)?;
         commands.flush()?;
-        let fence = report.fence + 1 + u64::from(saved.is_some());
+        let restored = saved.is_some();
+        let fence = report.fence + 1 + u64::from(restored);
         let receipt = format!("{slot} {} {action} {mask} {fence}", char::from(mode));
         if frame_line(&mut output)? != receipt.as_bytes() {
             return Err(invalid());
@@ -642,7 +681,7 @@ fn exchange_pair(
                 busy_until: fence,
                 pinned: false,
             });
-            payloads[target] = Some(&request.bytes);
+            payloads[target] = Some(request.bytes);
         }
         report.steps.push(PairStep {
             slot: *slot,
@@ -653,17 +692,17 @@ fn exchange_pair(
                 Placement::Staged
             },
             evicted_mask: mask,
-            restored: saved.is_some(),
+            restored,
         });
         report.evictions += mask.count_ones() as usize;
-        report.restorations += usize::from(saved.is_some());
+        report.restorations += usize::from(restored);
         report.fence = fence;
+        report.bytes_verified = fence as usize * PAYLOAD_BYTES;
     }
     drop(commands);
     if !output.fill_buf()?.is_empty() {
         return Err(invalid());
     }
-    report.bytes_verified = report.fence as usize * PAYLOAD_BYTES;
     Ok(report)
 }
 
@@ -797,10 +836,112 @@ mod tests {
         assert_eq!(masks, [0, 0, 1, 0, 2, 1, 0, 0]);
         assert_eq!(report.steps[3].placement, Placement::Staged);
         assert!(report.steps[4..7].iter().all(|step| step.restored));
+        let live = run_pair_live(Path::new(&worker), 3, |budget, progress| {
+            assert!(budget.local.bytes > 0);
+            let slot = if let Some(previous) = progress.steps.last() {
+                assert_eq!(previous.placement, Placement::Resident);
+                assert!(progress.bytes_verified >= PAYLOAD_BYTES);
+                1 - previous.slot
+            } else {
+                0
+            };
+            Ok(PairRequest {
+                slot,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes: [progress.fence as u8; PAYLOAD_BYTES],
+                },
+            })
+        })
+        .unwrap();
+        assert!(!require_debug || live.debug_layer);
+        assert!(live.steps[2].restored);
+        assert_eq!(
+            (
+                live.fence,
+                live.evictions,
+                live.restorations,
+                live.bytes_verified
+            ),
+            (4, 2, 1, 4 * PAYLOAD_BYTES)
+        );
+        let cancelled = run_pair_live(Path::new(&worker), 2, |_, progress| {
+            if progress.steps.is_empty() {
+                Ok(PairRequest {
+                    slot: 0,
+                    request: Request {
+                        local_cap: 0,
+                        bytes: [9; PAYLOAD_BYTES],
+                    },
+                })
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "caller cancelled after verified transfer",
+                ))
+            }
+        });
+        assert_eq!(
+            cancelled.err().expect("cancelled session").kind(),
+            io::ErrorKind::Interrupted
+        );
+        println!(
+            "live paired residency | requests=3 | bytes_verified={} | cancellation=verified",
+            live.bytes_verified
+        );
         println!(
             "paired residency | requests=8 | fences=11 | bytes_verified={} | debug_layer={}",
             report.bytes_verified, report.debug_layer
         );
+    }
+
+    #[test]
+    fn live_pair_only_exposes_verified_steps_and_current_budget() {
+        let first = [17; PAYLOAD_BYTES];
+        let second = [23; PAYLOAD_BYTES];
+        let mut reply = b"VUMA-RESIDENCY-PAIR/1\n1\n67108864 0 0 0\n0 R create 0 1\n".to_vec();
+        reply.extend_from_slice(&first);
+        reply.extend_from_slice(b"8388608 0 0 0\n1 S none 0 2\n");
+        reply.extend_from_slice(&second);
+        let mut calls = 0;
+        let result = exchange_live_pair(io::sink(), reply.as_slice(), 2, |budget, progress| {
+            assert_eq!(progress.steps.len(), calls);
+            assert_eq!(progress.bytes_verified, calls * PAYLOAD_BYTES);
+            let bytes = if calls == 0 {
+                first
+            } else {
+                assert_eq!(budget.local.bytes, 8_388_608);
+                assert_eq!(progress.steps[0].placement, Placement::Resident);
+                second
+            };
+            let slot = calls as u8;
+            calls += 1;
+            Ok(PairRequest {
+                slot,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes,
+                },
+            })
+        })
+        .unwrap();
+        assert_eq!(result.steps[1].placement, Placement::Staged);
+        assert_eq!(calls, 2);
+        let first_byte = b"VUMA-RESIDENCY-PAIR/1\n1\n67108864 0 0 0\n0 R create 0 1\n".len();
+        reply[first_byte] ^= 1;
+        let mut calls = 0;
+        let error = exchange_live_pair(io::sink(), reply.as_slice(), 2, |_, _| {
+            calls += 1;
+            Ok(PairRequest {
+                slot: 0,
+                request: Request {
+                    local_cap: LOCAL_ALLOCATION_BYTES,
+                    bytes: first,
+                },
+            })
+        });
+        assert!(error.is_err());
+        assert_eq!(calls, 1);
     }
 
     #[test]
@@ -840,7 +981,11 @@ mod tests {
             reply.extend_from_slice(&requests[index].request.bytes);
         }
         let mut commands = Vec::new();
-        let report = exchange_pair(&mut commands, reply.as_slice(), &requests).unwrap();
+        let mut source = requests.iter();
+        let report = exchange_live_pair(&mut commands, reply.as_slice(), requests.len(), |_, _| {
+            source.next().ok_or_else(invalid)
+        })
+        .unwrap();
         assert_eq!(
             (report.evictions, report.restorations, report.fence),
             (2, 1, 4)
@@ -856,7 +1001,13 @@ mod tests {
         );
         let restore_offset = reply.len() - 2 * PAYLOAD_BYTES;
         reply[restore_offset] ^= 1;
-        assert!(exchange_pair(io::sink(), reply.as_slice(), &requests).is_err());
+        let mut source = requests.iter();
+        assert!(
+            exchange_live_pair(io::sink(), reply.as_slice(), requests.len(), |_, _| source
+                .next()
+                .ok_or_else(invalid))
+            .is_err()
+        );
     }
 
     #[test]

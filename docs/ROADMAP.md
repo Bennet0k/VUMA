@@ -82,6 +82,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Subscribe to OS DXGI budget notifications before placement decisions and fall back to a budget query after a bounded wait.
 - [x] Accept caller-supplied payloads and local caps in a bounded residency session. Verify an eight-request sequence and both restoration cycles on D3D12.
 - [x] Apply one live budget to two independent payload streams in one worker. Verify victim selection, staged fallback, and unchanged bytes before reuse after restoration.
+- [x] Let a caller generate its next request after observing live budget and verified progress. Confirm cancellation at a request boundary.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution

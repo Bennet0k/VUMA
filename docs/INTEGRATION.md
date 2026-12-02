@@ -28,6 +28,8 @@ Rust callers can use `vuma_d3d12::residency::run_requests` with 1 to 32 ordered 
 
 For two buffer streams, use `vuma_d3d12::residency::run_pair`. Requests identify slot 0 or 1. Each request carries a shared local allocation limit, and VUMA may evict the other slot after its last transfer completes. On restoration, VUMA verifies the slot's previous local data before writing the new payload. A staged request completes via temporary memory and leaves any previously stored local payload intact. The report identifies the affected slot and the evictions and restorations at each step.
 
+Use `vuma_d3d12::residency::run_pair_live` when the next payload depends on the current DXGI budget or earlier results. Supply a request count and a callback. It receives the latest budget and only verified earlier steps. It runs on the exchange thread within the worker timeout. Returning an error ends the session at a request boundary and preserves that error for the caller.
+
 ## Native queue handles
 
 C callers can open a queue with `vuma_adapter_queue_open` and the queue worker executable. Each `vuma_adapter_queue_transform` call takes two adjacent 4,096-byte buffers and distinct storage for a receipt. A successful call updates both outputs. A failed transfer preserves both caller ranges. A subsequent call can use a new worker generation after an interrupted receipt.

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added live paired residency callbacks with fresh budget snapshots, verified progress, and cancellation between requests.
+
 - Added a paired residency session that shares one live DXGI budget across two independently retained buffers and verifies old data before overwriting a restored buffer.
 
 - Added bounded D3D12 residency sessions that accept a caller's ordered payloads and per-request local limits.
