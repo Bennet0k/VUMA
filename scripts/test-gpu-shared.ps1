@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer, [string]$WorkerPath)
+param([switch]$RequireDebugLayer, [string]$WorkerPath, [string]$BenchmarkCsv)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
@@ -18,6 +18,8 @@ if ($WorkerPath) {
 $previousOwner = $env:VUMA_SHARED_OWNER
 $previousWorker = $env:VUMA_SHARED_WORKER
 $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
+$previousCsv = $env:VUMA_SHARED_BENCH_CSV
+if ($BenchmarkCsv) { $BenchmarkCsv = [IO.Path]::GetFullPath($BenchmarkCsv) }
 Push-Location $root
 try {
     $env:VUMA_SHARED_OWNER = $owner
@@ -25,9 +27,15 @@ try {
     $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::verifies_buffer_from_independent_d3d12_owner -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Independent D3D12 owner verification failed.' }
+    if ($BenchmarkCsv) {
+        $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
+        cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Shared transfer baseline failed.' }
+    }
 } finally {
     $env:VUMA_SHARED_OWNER = $previousOwner
     $env:VUMA_SHARED_WORKER = $previousWorker
     $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+    $env:VUMA_SHARED_BENCH_CSV = $previousCsv
     Pop-Location
 }

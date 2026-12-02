@@ -123,6 +123,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify guarded writeback to a caller-owned buffer and a separate return fence. Reject an update with stale input or an already completed fence.
 - [x] Verify a 4 KiB fenced writeback using the allocator and command queue of a separately built external Windows runtime.
 - [x] Apply two disjoint patches to an external runtime's shared buffer, report actual GPU write bytes, and preserve the rest of the buffer.
+- [x] Measure the end-to-end wall time of full and partial shared-buffer writes using identical data changes.
+- [ ] Reuse the shared-buffer worker across handoffs and compare it with the one-shot baseline.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads.
 
 

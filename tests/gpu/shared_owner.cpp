@@ -2,6 +2,7 @@
 
 #include "../../crates/vuma-d3d12/native/direct_batch.hpp"
 #include <string>
+#include <string_view>
 
 static Bytes pattern(unsigned seed) {
     Bytes out{};
@@ -10,7 +11,7 @@ static Bytes pattern(unsigned seed) {
     return out;
 }
 
-int main() {
+int main(int argc, char** argv) {
     try {
         const auto hardware = select_hardware();
         const auto& device = hardware.device;
@@ -49,7 +50,10 @@ int main() {
                                      D3D12_RESOURCE_FLAG_NONE);
         const D3D12_RANGE span{0, Payload}, empty{0, 0};
         DirectBatch batch(device.Get());
-        for (unsigned round = 1; round <= 3; ++round) {
+        const bool benchmark = argc == 2 && std::string_view(argv[1]) == "--benchmark";
+        if (argc != 1 && !benchmark) throw std::runtime_error("Invalid shared owner mode");
+        const unsigned rounds = benchmark ? 40 : 3;
+        for (unsigned round = 1; round <= rounds; ++round) {
             const auto expected = pattern(round == 1 ? 13 : 7);
             void* ptr = nullptr;
             check(upload->Map(0, &empty, &ptr), "Map caller upload");

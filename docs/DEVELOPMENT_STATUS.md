@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- On GTX 1660 with the debug layer, 20 full and 20 partial one-shot writes had median wall times of 301.75 ms and 298.62 ms. Both performed two full 4 KiB readbacks and started a fresh worker per call. The partial path wrote 48 bytes instead of 4,096. This run measures the whole call and does not establish a speedup. [Raw samples](benchmarks/shared-write-baseline.csv)
+
 - The shared-buffer patch copied 48 bytes in two ranges on GTX 1660, then verified the entire 4 KiB buffer. The independent owner and a local external-runtime allocator test both confirmed that untouched bytes stayed intact. The before/after GPU readbacks still cover the whole buffer.
 
 - A separately built external Windows runtime allocated a shared 4 KiB buffer through its own allocation path, uploaded data on its queue, and read the replacement back from that same allocation after the VUMA return fence. All three tests in the local allocator suite passed. The external test source stays in its own local checkout. The repository's independent owner test also verifies that a new reader cannot reopen the handed-off fence after the owner has exited.

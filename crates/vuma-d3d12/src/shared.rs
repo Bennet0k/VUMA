@@ -409,6 +409,127 @@ mod tests {
         println!("shared D3D12 | owner_rounds=3 | bytes_verified=12288 | owner_timeout=verified | owner_reuse=verified | shared_write=4096 | stale_input=preserved | replay=rejected | owner_exit=closed | patch_bytes=48 | patch_runs=2");
     }
 
+    fn median_ns(mut samples: Vec<u128>) -> u128 {
+        samples.sort_unstable();
+        let mid = samples.len() / 2;
+        if samples.len().is_multiple_of(2) {
+            samples[mid - 1].midpoint(samples[mid])
+        } else {
+            samples[mid]
+        }
+    }
+
+    #[test]
+    #[ignore = "requires two native processes and a D3D12 hardware adapter"]
+    fn measures_shared_full_and_partial_write_wall_time() {
+        use crate::run_worker_conversation;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            time::Instant,
+        };
+
+        let owner = std::env::var_os("VUMA_SHARED_OWNER").expect("shared owner path");
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").expect("shared worker path");
+        let report = std::env::var_os("VUMA_SHARED_BENCH_CSV").expect("CSV output path");
+        let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+        let (csv, full, partial) = run_worker_conversation(
+            Path::new(&owner),
+            ["--benchmark"],
+            |mut commands, output| {
+                let mut reader = BufReader::new(output);
+                let mut csv =
+                    String::from("sample,mode,write_bytes,readback_bytes,wall_ns,debug_layer\n");
+                let mut samples = [Vec::new(), Vec::new()];
+                let mut line = String::new();
+                for index in 0..40 {
+                    line.clear();
+                    reader.read_line(&mut line)?;
+                    let fields: Vec<_> = line.split_ascii_whitespace().collect();
+                    let [resource, owner_fence, return_fence, ready] = fields.as_slice() else {
+                        return Err(invalid_reply());
+                    };
+                    let ready = ready.parse::<u64>().map_err(|_| invalid_reply())?;
+                    assert_eq!(ready, index as u64 + 1);
+                    let seed = if index == 0 { 13 } else { 7 };
+                    let expected = std::array::from_fn(|i| ((i * seed + 19) % 251) as u8);
+                    let mut replacement = expected;
+                    replacement[16..48].fill(0x7f);
+                    replacement[2048..2064].fill(0xb5);
+                    let use_partial = matches!(index % 4, 1 | 2);
+                    let start = Instant::now();
+                    let (result, write_bytes, mode) = if use_partial {
+                        let result = patch_shared_buffer(
+                            Path::new(&worker),
+                            SharedHandoff {
+                                resource,
+                                owner_fence,
+                                return_fence,
+                                ready,
+                            },
+                            &expected,
+                            &replacement,
+                            &[16..48, 2048..2064],
+                        )?;
+                        assert_eq!(result.runs, 2);
+                        (result.completion, result.copied_bytes, "partial")
+                    } else {
+                        let result = replace_shared_buffer(
+                            Path::new(&worker),
+                            resource,
+                            owner_fence,
+                            return_fence,
+                            ready,
+                            &expected,
+                            &replacement,
+                        )?;
+                        (result, PAYLOAD_BYTES, "full")
+                    };
+                    let elapsed = start.elapsed().as_nanos();
+                    assert_eq!(
+                        (result.return_fence, result.bytes_verified),
+                        (ready, PAYLOAD_BYTES)
+                    );
+                    assert_eq!(write_bytes, if use_partial { 48 } else { PAYLOAD_BYTES });
+                    assert!(!require_debug || result.debug_layer);
+                    samples[usize::from(use_partial)].push(elapsed);
+                    use std::fmt::Write as _;
+                    writeln!(
+                        &mut csv,
+                        "{ready},{mode},{write_bytes},{},{elapsed},{}",
+                        2 * PAYLOAD_BYTES,
+                        result.debug_layer
+                    )
+                    .unwrap();
+                    commands.write_all(b"P")?;
+                    commands.flush()?;
+                }
+                line.clear();
+                reader.read_line(&mut line)?;
+                assert!(
+                    line.trim_end() == "owner-verified 1"
+                        || (!require_debug && line.trim_end() == "owner-verified 0")
+                );
+                assert!(reader.fill_buf()?.is_empty());
+                let [full, partial] = samples;
+                Ok((csv, full, partial))
+            },
+        )
+        .unwrap();
+        assert_eq!((full.len(), partial.len()), (20, 20));
+        println!(
+            "shared write baseline | samples=20+20 | full_median_ns={} | partial_median_ns={}",
+            median_ns(full),
+            median_ns(partial)
+        );
+        std::fs::write(report, csv).unwrap();
+    }
+
+    #[test]
+    fn benchmark_median_handles_even_and_odd_sizes() {
+        assert_eq!(median_ns(vec![99, 10, 12, 14]), 13);
+        assert_eq!(median_ns(vec![15, 2, 8]), 8);
+    }
+
     #[test]
     fn shared_patch_covers_each_changed_byte_before_sending() {
         let expected = [17; PAYLOAD_BYTES];
