@@ -31,6 +31,60 @@ pub fn choose(local: Budget, policy_cap: u64) -> Placement {
     }
 }
 
+/// One local allocation that could be evicted to meet a policy budget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resident {
+    pub id: u64,
+    pub bytes: u64,
+    pub last_use: u64,
+    pub busy_until: u64,
+    pub pinned: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    Local { evict: Vec<u64> },
+    Staged,
+}
+
+/// Plan an admission within a process-owned soft cap. An unsuccessful plan
+/// never supplies a partial list of victims. The caller must enforce the
+/// returned order and confirm completion before reusing local budget.
+pub fn admit(
+    local_cap: u64,
+    demand: u64,
+    completed_fence: u64,
+    residents: &[Resident],
+) -> Admission {
+    if demand > local_cap {
+        return Admission::Staged;
+    }
+    let usage: u128 = residents
+        .iter()
+        .map(|resident| u128::from(resident.bytes))
+        .sum();
+    let mut shortfall = (usage + u128::from(demand)).saturating_sub(u128::from(local_cap));
+    if shortfall == 0 {
+        return Admission::Local { evict: vec![] };
+    }
+    let mut eligible: Vec<_> = residents
+        .iter()
+        .filter(|resident| {
+            !resident.pinned && resident.busy_until <= completed_fence && resident.bytes != 0
+        })
+        .collect();
+    eligible.sort_unstable_by_key(|resident| (resident.last_use, resident.id));
+    let mut evict = Vec::new();
+    for candidate in eligible {
+        evict.push(candidate.id);
+        shortfall = shortfall.saturating_sub(u128::from(candidate.bytes));
+        if shortfall == 0 {
+            return Admission::Local { evict };
+        }
+    }
+    Admission::Staged
+}
+
 #[derive(Debug)]
 pub struct Snapshot {
     pub local: Budget,
@@ -94,6 +148,73 @@ pub fn exercise(
     })
 }
 
+/// Verify an adaptive plan against two live allocations and one newcomer.
+pub fn exercise_admission(worker: &Path, pinned: u64) -> io::Result<(u64, bool)> {
+    if pinned > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected pinned buffer 0 or 1",
+        ));
+    }
+    let residents = [0, 1].map(|id| Resident {
+        id,
+        bytes: LOCAL_ALLOCATION_BYTES,
+        last_use: id,
+        busy_until: 1,
+        pinned: id == pinned,
+    });
+    if admit(
+        2 * LOCAL_ALLOCATION_BYTES,
+        LOCAL_ALLOCATION_BYTES,
+        0,
+        &residents,
+    ) != Admission::Staged
+    {
+        return Err(io::Error::other(
+            "in-flight allocation selected for eviction",
+        ));
+    }
+    let Admission::Local { evict } = admit(
+        2 * LOCAL_ALLOCATION_BYTES,
+        LOCAL_ALLOCATION_BYTES,
+        1,
+        &residents,
+    ) else {
+        return Err(io::Error::other("no eligible completed buffer"));
+    };
+    let [victim] = *evict.as_slice() else {
+        return Err(invalid());
+    };
+    let input: [[u8; PAYLOAD_BYTES]; 3] =
+        [7, 17, 41].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
+    let reply = run_worker(worker, [victim.to_string()], input.as_flattened())?;
+    let body = reply
+        .strip_prefix(b"VUMA-ADAPTIVE/1\n")
+        .ok_or_else(invalid)?;
+    let split = body.iter().position(|&b| b == b'\n').ok_or_else(invalid)?;
+    let yes = format!("{victim} 1 2 1 3");
+    let no = format!("{victim} 0 2 1 3");
+    let debug = match &body[..split] {
+        value if value == yes.as_bytes() => true,
+        value if value == no.as_bytes() => false,
+        _ => return Err(invalid()),
+    };
+    let expected = [
+        input[0],
+        input[1],
+        input[2],
+        input[pinned as usize],
+        input[0],
+        input[1],
+    ];
+    if &body[split + 1..] != expected.as_flattened() {
+        return Err(io::Error::other(
+            "adaptive readback did not preserve all expected bytes",
+        ));
+    }
+    Ok((victim, debug))
+}
+
 fn snapshot(fields: &[u8]) -> io::Result<Snapshot> {
     let line = std::str::from_utf8(fields).map_err(|_| invalid())?;
     let numbers = line
@@ -147,5 +268,42 @@ mod tests {
             ),
             Placement::Staged
         );
+    }
+
+    #[test]
+    fn skips_in_flight_and_pinned_victims_then_evicts_oldest_completed_buffer() {
+        let residents = [
+            Resident {
+                id: 8,
+                bytes: 64,
+                last_use: 1,
+                busy_until: 3,
+                pinned: false,
+            },
+            Resident {
+                id: 9,
+                bytes: 64,
+                last_use: 0,
+                busy_until: 1,
+                pinned: true,
+            },
+            Resident {
+                id: 10,
+                bytes: 64,
+                last_use: 4,
+                busy_until: 2,
+                pinned: false,
+            },
+        ];
+        assert_eq!(admit(192, 64, 1, &residents), Admission::Staged);
+        assert_eq!(
+            admit(192, 64, 2, &residents),
+            Admission::Local { evict: vec![10] }
+        );
+        assert_eq!(
+            admit(192, 64, 3, &residents),
+            Admission::Local { evict: vec![8] }
+        );
+        assert_eq!(admit(192, 192, 3, &residents), Admission::Staged);
     }
 }

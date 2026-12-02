@@ -7,7 +7,7 @@
 | 2 · 0.2 | Lazy proof of concept | Complete. CPU/GPU epochs, both dirty trackers, and the synthetic comparison are verified. |
 | 3 · 0.3 | Real GPU backend | Complete for the synchronous committed-buffer workload. Rust CLI and standalone probe passed on GTX 1660 with debug validation. |
 | 4 · 0.4 | Sparse UMA | Two live Rust allocations passed the synchronous shared-tile-pool workload. The committed control also passed. |
-| 5 · 0.5 | Placement and residency | A budget-driven single-buffer residency test and staged fallback passed on GTX 1660. Adaptive migration across live allocations remains open. |
+| 5 · 0.5 | Placement and residency | DXGI budget policy, staged fallback, and fence-safe victim selection passed on GTX 1660. Continuous runtime migration remains open. |
 | 6 · 0.6 | Asynchronous execution | A bounded two-job batch passed across copy and compute queues. Timestamp captures showed no overlap for the tested workload. General scheduling remains open. |
 | 7 · 0.7 | Monitor | Synthetic dashboard and hardware queue capture replay are available. Live updates and broader diagnostic views remain open. |
 | 8 · 0.8 | Compatibility integration | Validate one resource class behind a reversible adapter. |
@@ -71,7 +71,8 @@ The verified workload is synchronous and uses a fixed two-stage plan. A general 
 - [x] Choose a committed GPU buffer only when the observed local headroom and the local policy cap allow it.
 - [x] Exercise `Evict` and `MakeResident` on a completed local buffer and verify that readback preserves the data.
 - [x] Force the upload-heap path with an artificial zero local cap. Keep the system budget and reservations untouched.
-- [ ] Integrate repeated budget updates and selection of migration or eviction victims across live runtime allocations.
+- [x] Select a completed, unpinned victim across live allocations and verify eviction and restoration under an artificial soft cap.
+- [ ] Integrate repeated budget updates and migration decisions into a persistent runtime session.
 
 ## Phase 6 · Asynchronous execution
 

@@ -19,6 +19,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 | Standalone sparse D3D12 probe | HARDWARE_VALIDATED | GTX 1660, 262,144-byte reserved buffer backed by one 65,536-byte heap tile, three mapping calls, and 8,192 checked bytes |
 | Rust-driven sparse pool | HARDWARE_VALIDATED | Two live buffers, two heap tiles, fences 1 and 2, four mapping operations and 16,384 checked bytes. Committed control passed. |
 | DXGI budget and residency probe | HARDWARE_VALIDATED | Local and non-local budget snapshots, one controlled Evict/MakeResident cycle, and a staged copy with a zero local policy cap. Both paths verified 4,096 bytes. |
+| Adaptive residency admission | HARDWARE_VALIDATED | Rust rejected admission before fence 1, then selected the unpinned buffer from two resident allocations. Both pinned variants verified 24,576 bytes through eviction, admission and restoration. |
 | Bounded cross-queue execution | HARDWARE_VALIDATED | GTX 1660, copy fence 4 and compute fence 2, two 4,096-byte outputs matching CPU Reference. Rust tests check admission pressure and reject incomplete fence receipts. |
 | Calibrated GPU timing and Monitor replay | HARDWARE_VALIDATED | Ten GTX 1660 captures showed no upload/compute overlap in this workload. CPU simulation and a captured hardware report both passed Monitor smoke tests. |
 | Texture translation, adaptive placement, queue scheduler | DESIGNED | [Roadmap](ROADMAP.md) and RFCs |
@@ -37,6 +38,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 - `scripts/test-gpu-sparse.ps1 -RequireDebugLayer -RequireSparse` verified two transfers with a committed buffer and then with a reserved buffer. Physical tile 0 was first mapped at virtual tile 1, then unmapped and safely reused at virtual tile 3 after fence 1. Both readbacks matched, and fence 2 completed with no debug warnings or errors.
 - `scripts/test-gpu-sparse-runtime.ps1 -RequireDebugLayer -RequireSparse` verified the Rust-driven shared heap and forced committed comparison.
 - `scripts/test-gpu-residency.ps1 -RequireDebugLayer` exercised D3D12 eviction and restoration after the first fence, then verified the staged copy when an artificial policy cap disallowed local allocation.
+- `scripts/test-gpu-adaptive.ps1 -RequireDebugLayer` tested both victim indices under a two-buffer soft cap. The pinned buffer retained its data and the evicted buffer was restored and checked.
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer` verified two independent buffers using D3D12 copy and compute queues, native queue waits and both final fence values.
 - `scripts/test-gpu-queues.ps1 -RequireDebugLayer -ReportPath target/queues.json` captured GPU timestamps. `scripts/run-monitor.ps1 -QueueReport target/queues.json -SmokeTest` exercised hardware replay. [Ten raw overlap observations](benchmarks/queue-overlap.csv)
 
@@ -44,4 +46,4 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
-The Rust sparse path covers the fixed synchronous two-allocation workload. The residency test covers one GPU buffer and a staged alternative. Adaptive migration and cross-vendor validation remain open. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+The Rust sparse path covers the fixed synchronous two-allocation workload. Residency and adaptive admission are verified in bounded workloads. Persistent migration and cross-vendor validation remain open. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
