@@ -280,6 +280,9 @@ function Show-ResidencyCapture {
         }
     }
     $status.Text = '{0} evictions  /  {1} restorations' -f $report.evictions, $report.restorations
+    if (($report.notifications + $report.wait_timeouts) -eq 5) {
+        $status.Text += '  /  DXGI events {0}  /  Timeouts {1}' -f $report.notifications, $report.wait_timeouts
+    }
     $footer.Text = 'Fence {0}  /  {1:N0} verified bytes  /  Table values in bytes' -f $report.fence, $report.bytes_verified
     if ($SmokeTest -and ($table.Items.Count -ne 5 -or $chart.Series['Local'].Points.Count -ne 5 -or
         $chart.Series['Non-local'].Points[0].YValues[0] -ne ([double]$report.steps[0].non_local_usage / 1MB))) {

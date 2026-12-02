@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "budget.hpp"
+#include "direct_batch.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
@@ -8,28 +9,18 @@
 class Transfer {
 public:
     explicit Transfer(ID3D12Device* device)
-        : device(device),
+        : batch(device),
           upload(buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                         D3D12_RESOURCE_FLAG_NONE)),
           readback(buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                           D3D12_RESOURCE_FLAG_NONE)) {
-        D3D12_COMMAND_QUEUE_DESC desc{};
-        desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        check(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue)), "Create queue");
-        check(device->CreateCommandAllocator(desc.Type, IID_PPV_ARGS(&allocator)), "Create allocator");
-        check(device->CreateCommandList(0, desc.Type, allocator.Get(), nullptr,
-                                        IID_PPV_ARGS(&list)), "Create list");
-        check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "Create fence");
-        if (!event.value) throw std::runtime_error("CreateEvent failed");
     }
 
     Bytes copy(ID3D12Resource* local, const Bytes& input, bool write = true) {
         const D3D12_RANGE empty{0, 0};
         const D3D12_RANGE payload{0, Payload};
-        if (completed) {
-            check(allocator->Reset(), "Reset completed allocator");
-            check(list->Reset(allocator.Get(), nullptr), "Reset completed list");
-        }
+        if (batch.last_fence()) batch.reopen();
+        auto* list = batch.commands();
         if (write) {
             void* mapped = nullptr;
             check(upload->Map(0, &empty, &mapped), "Map upload");
@@ -38,29 +29,19 @@ public:
         }
         if (local) {
             if (write) {
-                transition(list.Get(), local, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+                transition(list, local, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
                 list->CopyBufferRegion(local, 0, upload.Get(), 0, Payload);
-                transition(list.Get(), local, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(list, local, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
             } else {
-                transition(list.Get(), local, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                transition(list, local, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
             }
             list->CopyBufferRegion(readback.Get(), 0, local, 0, Payload);
-            transition(list.Get(), local, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            transition(list, local, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         } else {
             list->CopyBufferRegion(readback.Get(), 0, upload.Get(), 0, Payload);
         }
 
-        const auto target = completed + 1;
-        check(list->Close(), "Close list");
-        check(fence->SetEventOnCompletion(target, event.value), "Register fence event");
-        ID3D12CommandList* submission[]{list.Get()};
-        queue->ExecuteCommandLists(1, submission);
-        if (FAILED(queue->Signal(fence.Get(), target)) ||
-            WaitForSingleObject(event.value, 15000) != WAIT_OBJECT_0)
-            abort_submission("Residency fence did not signal");
-        if (fence->GetCompletedValue() != target || FAILED(device->GetDeviceRemovedReason()))
-            abort_submission("Residency fence did not confirm completion");
-        completed = target;
+        batch.finish();
         void* output = nullptr;
         check(readback->Map(0, &payload, &output), "Map readback");
         Bytes result{};
@@ -70,18 +51,12 @@ public:
         return result;
     }
 
-    UINT64 last_fence() const { return completed; }
+    UINT64 last_fence() const { return batch.last_fence(); }
 
 private:
-    ID3D12Device* device;
+    DirectBatch batch;
     ComPtr<ID3D12Resource> upload;
     ComPtr<ID3D12Resource> readback;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> list;
-    ComPtr<ID3D12Fence> fence;
-    Handle event;
-    UINT64 completed = 0;
 };
 
 static void run(const Hardware& hardware, IDXGIAdapter3* adapter, bool resident, const Bytes& input) {
@@ -122,14 +97,17 @@ static void run(const Hardware& hardware, IDXGIAdapter3* adapter, bool resident,
 }
 
 
-static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter) {
+static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter, bool watch) {
     const auto& device = hardware.device;
     Transfer transfer(device.Get());
     ComPtr<ID3D12Resource> local;
     bool active = false;
     Bytes last_local{};
+    std::optional<BudgetObserver> observer;
+    if (watch) observer.emplace(adapter);
     std::printf("VUMA-RESIDENCY-SESSION/2\n%u\n", unsigned(hardware.debug_layer));
     for (unsigned step = 0; step < 5; ++step) {
+        if (observer) std::printf("%s\n", observer->wait(150));
         print_budget(query(adapter));
         if (std::fflush(stdout) != 0) throw std::runtime_error("Cannot report DXGI budget");
         const int command = std::fgetc(stdin);
@@ -171,7 +149,7 @@ static void run_session(const Hardware& hardware, IDXGIAdapter3* adapter) {
 }
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 2) throw std::runtime_error("Expected --query, --resident, --staged or --session");
+        if (argc != 2) throw std::runtime_error("Expected --query, --resident, --staged, --session or --watch-session");
         const std::wstring_view mode = argv[1];
         const auto hardware = select_hardware();
         ComPtr<IDXGIAdapter3> adapter;
@@ -180,9 +158,9 @@ int wmain(int argc, wchar_t** argv) {
         if (mode == L"--query") {
             std::printf("VUMA-BUDGET/1\n");
             print_budget(query(adapter.Get()));
-        } else if (mode == L"--session") {
+        } else if (mode == L"--session" || mode == L"--watch-session") {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0) throw std::runtime_error("Cannot configure stdin");
-            run_session(hardware, adapter.Get());
+            run_session(hardware, adapter.Get(), mode == L"--watch-session");
         } else {
             if (mode != L"--staged" && mode != L"--resident") throw std::runtime_error("Invalid residency mode");
             Bytes input{};

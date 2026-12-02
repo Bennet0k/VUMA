@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer, [string]$ReportPath)
+param([switch]$RequireDebugLayer, [string]$ReportPath, [string]$WatchReportPath)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
 if ($ReportPath) { $ReportPath = [IO.Path]::GetFullPath($ReportPath) }
+if ($WatchReportPath) { $WatchReportPath = [IO.Path]::GetFullPath($WatchReportPath) }
 $worker = Join-Path $root 'target/gpu-residency/worker.exe'
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/residency_worker.cpp') -Output $worker
 
@@ -31,15 +32,29 @@ try {
         throw 'Repeated residency decisions failed verification.'
     }
     $session
-    if ($ReportPath) {
-        $json = cargo run --quiet --locked -p vuma-cli -- gpu-residency-session $worker --json
+    $watched = cargo run --quiet --locked -p vuma-cli -- gpu-residency-watch $worker
+    $wait = [regex]::Match(($watched -join "`n"), 'notifications=(\d+) \| timeouts=(\d+)')
+    if ($LASTEXITCODE -ne 0 -or !($watched -match 'steps=5 \| fence=7 \| evictions=2 \| restorations=2 \| bytes_verified=28672') -or
+        !$wait.Success -or ([int]$wait.Groups[1].Value + [int]$wait.Groups[2].Value) -ne 5 -or
+        ($RequireDebugLayer -and !($watched -match 'debug_layer=enabled'))) {
+        throw 'DXGI budget notification session failed verification.'
+    }
+    $watched
+    $captures = @(
+        @{ Path = $ReportPath; Command = 'gpu-residency-session'; Waits = 0 },
+        @{ Path = $WatchReportPath; Command = 'gpu-residency-watch'; Waits = 5 }
+    )
+    foreach ($spec in $captures) {
+        if (!$spec.Path) { continue }
+        $json = cargo run --quiet --locked -p vuma-cli -- $spec.Command $worker --json
         if ($LASTEXITCODE -ne 0) { throw 'Residency capture failed.' }
         $capture = $json | ConvertFrom-Json
         if ($capture.schema -ne 1 -or $capture.mode -ne 'hardware-residency' -or
             !$capture.correct -or $capture.steps.Count -ne 5 -or
+            ($capture.notifications + $capture.wait_timeouts) -ne $spec.Waits -or
             ($RequireDebugLayer -and !$capture.debug_layer)) {
             throw 'Residency capture did not pass validation.'
         }
-        [IO.File]::WriteAllText($ReportPath, ($json -join "`n"))
+        [IO.File]::WriteAllText($spec.Path, ($json -join "`n"))
     }
 } finally { Pop-Location }

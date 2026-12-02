@@ -30,3 +30,32 @@ static bool local_has_space(const Budget& budget, UINT64 demand) {
     const auto remaining = budget.local.Budget - budget.local.CurrentUsage;
     return remaining >= Headroom && remaining - Headroom >= demand;
 }
+
+class BudgetObserver {
+public:
+    explicit BudgetObserver(IDXGIAdapter3* adapter) : adapter(adapter) {
+        if (!event.value) throw std::runtime_error("Create budget event failed");
+        check(adapter->RegisterVideoMemoryBudgetChangeNotificationEvent(event.value, &cookie),
+              "Register DXGI budget notification");
+    }
+
+    BudgetObserver(const BudgetObserver&) = delete;
+    BudgetObserver& operator=(const BudgetObserver&) = delete;
+
+    ~BudgetObserver() {
+        adapter->UnregisterVideoMemoryBudgetChangeNotification(cookie);
+    }
+
+    const char* wait(DWORD milliseconds) const {
+        switch (WaitForSingleObject(event.value, milliseconds)) {
+        case WAIT_OBJECT_0: return "notification";
+        case WAIT_TIMEOUT: return "timeout";
+        default: throw std::runtime_error("DXGI budget event wait failed");
+        }
+    }
+
+private:
+    ComPtr<IDXGIAdapter3> adapter;
+    Handle event;
+    DWORD cookie{};
+};

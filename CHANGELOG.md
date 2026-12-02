@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added live DXGI budget notifications with timed query fallback and local replay of wait outcomes.
+
 - Verified live admission across buffers and a pinned RGBA8 texture, including staged fallback.
 
 - Added configurable sparse pool capacity and verified multiple live tiles per resource with a six-slot shared heap.

@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The registered DXGI budget event signaled once during a five-step residency run. Four waits timed out and used fresh direct queries. The session verified 28,672 bytes and completed both eviction and restoration cycles.
+
 - A mixed residency session pinned an RGBA8 texture while a byte buffer was evicted and restored using live budget data. The staged control retained both allocations. Each path verified 14,532 bytes through three fences on GTX 1660.
 
 - A six-slot shared pool backed four live buffers on GTX 1660. The three-stage workload verified 73,728 bytes with ten mapping calls. The committed control verified the same bytes with zero mapping calls. Replacing and rewriting selected tiles preserved adjacent tiles in their buffers.

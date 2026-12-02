@@ -53,3 +53,6 @@ The chart shows mapping calls and uploads by completed fence. The table shows wh
 ```
 
 The example saves ten batches from the same worker. Select any batch to see its stage intervals and cumulative fences. Each batch uses its own clock calibration. Adapters without copy queue timestamp support still report fences and verified bytes.
+
+
+To include DXGI event and timeout counts in the residency view, generate a watched capture with `-WatchReportPath target/residency-watch.json` and open it with `-ResidencyReport target/residency-watch.json`. Both wake paths refresh the reported budget before Rust chooses a placement. [DXGI budget notification API](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/nf-dxgi1_4-idxgiadapter3-registervideomemorybudgetchangenotificationevent)

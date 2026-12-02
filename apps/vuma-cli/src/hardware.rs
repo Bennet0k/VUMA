@@ -424,15 +424,30 @@ pub fn run_queue_session(
     Ok(())
 }
 
-pub fn run_residency_session(worker: &Path, json: bool) -> Result<(), Box<dyn Error>> {
-    let report = vuma_d3d12::residency::exercise_session(worker)?;
+pub fn run_residency_session(
+    worker: &Path,
+    json: bool,
+    watched: bool,
+) -> Result<(), Box<dyn Error>> {
+    use vuma_d3d12::residency::{self, BudgetWake};
+    let report = if watched {
+        residency::exercise_watched_session(worker)?
+    } else {
+        residency::exercise_session(worker)?
+    };
+    let notifications = report
+        .wakeups
+        .iter()
+        .filter(|&&wake| wake == BudgetWake::Notification)
+        .count();
+    let timeouts = report.wakeups.len() - notifications;
     if json {
         use std::io::Write;
         use vuma_d3d12::residency::Placement;
         let mut out = io::stdout().lock();
         write!(
             out,
-            r#"{{"schema":1,"mode":"hardware-residency","correct":true,"debug_layer":{},"fence":{},"evictions":{},"restorations":{},"bytes_verified":{},"steps":["#,
+            r#"{{"schema":1,"mode":"hardware-residency","correct":true,"debug_layer":{},"fence":{},"evictions":{},"restorations":{},"bytes_verified":{},"notifications":{notifications},"wait_timeouts":{timeouts},"steps":["#,
             report.debug_layer,
             report.fence,
             report.evictions,
@@ -466,6 +481,9 @@ pub fn run_residency_session(worker: &Path, json: bool) -> Result<(), Box<dyn Er
     println!("PASS | steps={} | fence={} | evictions={} | restorations={} | bytes_verified={} | debug_layer={}",
         report.steps.len(), report.fence, report.evictions, report.restorations, report.bytes_verified,
         if report.debug_layer { "enabled" } else { "unavailable" });
+    if watched {
+        println!("DXGI budget wait | notifications={notifications} | timeouts={timeouts}");
+    }
     Ok(())
 }
 

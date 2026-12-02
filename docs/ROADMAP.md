@@ -79,7 +79,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Select a completed, unpinned victim using a fresh DXGI snapshot. Verify both pinned variants, resident admission with spare capacity, and staged admission under a zero local cap.
 - [x] Feed fresh local and non-local DXGI budgets to Rust before each placement decision and verify two eviction and restoration cycles in one worker session.
 - [x] Apply live admission to a byte buffer while preserving a pinned native RGBA8 texture.
-- [ ] Integrate ongoing budget notifications and migration with the general runtime.
+- [x] Subscribe to OS DXGI budget notifications before placement decisions and fall back to a budget query after a bounded wait.
+- [ ] Integrate ongoing migration with independent runtime workloads.
 
 ## Phase 6 · Asynchronous execution
 

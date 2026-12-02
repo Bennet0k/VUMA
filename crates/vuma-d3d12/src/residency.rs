@@ -351,6 +351,7 @@ pub fn exercise_mixed(worker: &Path, force_staged: bool) -> io::Result<MixedComp
 
 pub struct Session {
     pub debug_layer: bool,
+    pub wakeups: Vec<BudgetWake>,
     pub steps: Vec<(Snapshot, Placement)>,
     pub fence: usize,
     pub evictions: usize,
@@ -358,13 +359,34 @@ pub struct Session {
     pub bytes_verified: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BudgetWake {
+    Notification,
+    Timeout,
+}
+
 /// Drive each stage with the latest DXGI budget from the same worker process.
 /// Both the new payload and any restored data must match before the next stage.
 pub fn exercise_session(worker: &Path) -> io::Result<Session> {
+    session(worker, false)
+}
+
+/// Subscribe to OS DXGI budget notifications before making placement decisions.
+/// A bounded wait can also time out and fall back to a budget query.
+pub fn exercise_watched_session(worker: &Path) -> io::Result<Session> {
+    session(worker, true)
+}
+
+fn session(worker: &Path, watched: bool) -> io::Result<Session> {
     let inputs: [[u8; PAYLOAD_BYTES]; 5] =
         [3, 5, 11, 17, 29].map(|seed| std::array::from_fn(|i| ((i * seed + seed) % 251) as u8));
-    run_worker_conversation(worker, ["--session"], |input, output| {
-        exchange_session(input, BufReader::new(output), &inputs)
+    let mode = if watched {
+        "--watch-session"
+    } else {
+        "--session"
+    };
+    run_worker_conversation(worker, [mode], |input, output| {
+        exchange_session(input, BufReader::new(output), &inputs, watched)
     })
 }
 
@@ -372,6 +394,7 @@ fn exchange_session(
     mut commands: impl Write,
     mut output: impl BufRead,
     inputs: &[[u8; PAYLOAD_BYTES]; 5],
+    watched: bool,
 ) -> io::Result<Session> {
     if frame_line(&mut output)? != b"VUMA-RESIDENCY-SESSION/2" {
         return Err(invalid());
@@ -389,12 +412,20 @@ fn exchange_session(
         LOCAL_ALLOCATION_BYTES,
     ];
     let mut steps = Vec::new();
+    let mut wakeups = Vec::new();
     let mut local_payload = None;
     let mut active = false;
     let mut evictions = 0;
     let mut restorations = 0;
     let mut fence = 0;
     for (cap, input) in caps.into_iter().zip(inputs) {
+        if watched {
+            wakeups.push(match frame_line(&mut output)?.as_slice() {
+                b"notification" => BudgetWake::Notification,
+                b"timeout" => BudgetWake::Timeout,
+                _ => return Err(invalid()),
+            });
+        }
         let snapshot = snapshot(&frame_line(&mut output)?)?;
         let placement = choose(snapshot.local, cap);
         let (command, label, action, restored) = match placement {
@@ -441,6 +472,7 @@ fn exchange_session(
     }
     Ok(Session {
         debug_layer,
+        wakeups,
         steps,
         fence,
         evictions,
@@ -513,7 +545,7 @@ mod tests {
             reply.extend_from_slice(&inputs[index]);
         }
         let mut commands = Vec::new();
-        let report = exchange_session(&mut commands, reply.as_slice(), &inputs).unwrap();
+        let report = exchange_session(&mut commands, reply.as_slice(), &inputs, false).unwrap();
         let observed: Vec<_> = commands
             .as_chunks::<{ PAYLOAD_BYTES + 1 }>()
             .0
@@ -526,7 +558,7 @@ mod tests {
             (6, 1, 1)
         );
         reply.push(0);
-        assert!(exchange_session(io::sink(), reply.as_slice(), &inputs).is_err());
+        assert!(exchange_session(io::sink(), reply.as_slice(), &inputs, false).is_err());
     }
 
     #[test]
