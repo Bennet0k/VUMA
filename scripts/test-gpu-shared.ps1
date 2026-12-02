@@ -38,6 +38,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Shared allocation pool verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::owned_buffer_migrates_while_another_process_uses_memory -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Owned shared buffer migration verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::two_owned_buffers_keep_distinct_data_through_nested_migration -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Two-buffer migration verification failed.' }
     if ($BenchmarkCsv) {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture

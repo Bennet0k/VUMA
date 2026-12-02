@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The shared GPU test exercised two distinct allocations with overlapping eviction windows and verified 8,192 bytes on restoration. Each worker used its own admission cap. A shared residency budget across these workers remains open.
 - On GTX 1660 with the D3D12 debug layer, VUMA ran two cycles without recreating the shared buffer. It verified 8,192 bytes across both restores and an independent GPU process verified another 8,192 bytes across the two eviction windows. Coordinating simultaneous eviction across multiple shared buffers remains open.
 - VUMA evicted a shared allocation on GTX 1660 after the first consumer signal. An independent allocation completed and verified 4,096 bytes while it was evicted. VUMA restored and verified the original 4,096 bytes before the next handoff. A missing first consumer signal prevented eviction.
 

@@ -1899,6 +1899,82 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires D3D12 hardware and the native shared worker"]
+    fn two_owned_buffers_keep_distinct_data_through_nested_migration() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let names = |slot| {
+            ["buffer", "ready", "done"].map(|role| format!("Local\\VUMA-pair-{id}-{slot}-{role}"))
+        };
+        let outer = names(0);
+        let inner = names(1);
+        let outer_names = outer.each_ref().map(String::as_str);
+        let inner_names = inner.each_ref().map(String::as_str);
+        let outer_data = std::array::from_fn(|i| ((i * 13 + 19) % 251) as u8);
+        let inner_data = std::array::from_fn(|i| ((i * 17 + 29) % 253) as u8);
+        let verify = |[buffer, producer, consumer]: [&str; 3],
+                      ready,
+                      payload: &[u8; PAYLOAD_BYTES]|
+         -> io::Result<()> {
+            let receipt =
+                replace_shared_buffer(worker, buffer, producer, consumer, ready, payload, payload)?;
+            assert_eq!(receipt.bytes_verified, PAYLOAD_BYTES);
+            if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                assert!(receipt.debug_layer);
+            }
+            Ok(())
+        };
+        let mut order = Vec::new();
+        run_shared_migration(worker, outer_names, 65536, &outer_data, |event| {
+            match event {
+                SharedMigration::Ready(allocation) => {
+                    verify(outer_names, allocation.ready, &outer_data)?;
+                    order.push("outer ready");
+                }
+                SharedMigration::Evicted { .. } => {
+                    order.push("outer evicted");
+                    run_shared_migration(worker, inner_names, 65536, &inner_data, |event| {
+                        match event {
+                            SharedMigration::Ready(allocation) => {
+                                verify(inner_names, allocation.ready, &inner_data)?;
+                                order.push("inner ready");
+                            }
+                            SharedMigration::Evicted { .. } => order.push("inner evicted"),
+                            SharedMigration::Restored { ready } => {
+                                verify(inner_names, ready, &inner_data)?;
+                                order.push("inner restored");
+                            }
+                        }
+                        Ok(())
+                    })?;
+                }
+                SharedMigration::Restored { ready } => {
+                    verify(outer_names, ready, &outer_data)?;
+                    order.push("outer restored");
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            order,
+            [
+                "outer ready",
+                "outer evicted",
+                "inner ready",
+                "inner evicted",
+                "inner restored",
+                "outer restored",
+            ]
+        );
+        println!("owned shared migration | buffers=2 | restored_bytes=8192 | overlapping_evictions=verified");
+    }
+
+    #[test]
     fn migration_requires_verified_restoration_before_second_handoff() {
         assert_eq!(parse_restored(b"restored 2 4096\n", 2, 4096).unwrap(), 2);
         assert!(parse_restored(b"restored 1 4096\n", 2, 4096).is_err());

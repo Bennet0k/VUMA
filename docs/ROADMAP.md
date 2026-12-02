@@ -85,6 +85,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Let a caller generate its next request after observing live budget and verified progress. Confirm cancellation at a request boundary.
 - [x] Evict and restore a VUMA-owned shared allocation around independent GPU work, gated by consumer fences.
 - [x] Repeat shared-buffer eviction and restoration on the same allocation while a separate process uses the GPU between handoffs.
+- [x] Verify two live shared allocations surviving overlapping eviction windows with distinct data.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution
