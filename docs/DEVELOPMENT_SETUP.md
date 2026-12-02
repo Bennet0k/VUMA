@@ -63,6 +63,10 @@ VUMA/
 
 Keep platform-independent behavior in `vuma-core` and D3D12 workers in `vuma-d3d12`. The standalone compute probe lives in `tests/gpu`. The C ABI and its header live in `vuma-adapter`.
 
+## Continuous integration
+
+The Rust workflow runs the workspace checks on Windows and Linux for pushes and pull requests targeting `main`. Physical D3D12 validation uses `scripts/test-hardware-suite.ps1` on a machine with a supported adapter and the debug layer.
+
 ## D3D12 software control
 
 ```powershell

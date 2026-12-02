@@ -109,6 +109,7 @@ The worker still uses a bounded synchronous session. A general tile allocator th
 
 ## Phase 9 · Stabilization
 
+- [ ] Verify automated CPU workspace checks on Windows and Linux.
 - [x] Run seven hardware checks with the D3D12 debug layer and save individual logs and a structured summary.
 - [x] Stress two sets of resources and allocators across 32 fence-ordered batches in one worker.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.

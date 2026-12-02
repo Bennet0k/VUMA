@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Added GitHub Actions checks for the CPU workspace on Windows and Linux.
+
 - Added a one-worker D3D12 session pool with exclusive leases and bounded rotation.
 
 - Added a separately labeled software WARP mode to the standalone D3D12 probe.
