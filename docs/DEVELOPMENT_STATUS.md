@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A follow-up external compute test used VUMA to initialize all three shader-bound buffers and read the output after the external queue signaled completion. VUMA checked 8,192 bytes on GTX 1660, including 6,400 output bytes and 1,792 untouched padding bytes. The external dispatch path skipped its ordinary upload and readback allocations. It still created its own command and descriptor objects.
+
 - VUMA allocated all three shader-bound buffers for an existing external compute test on GTX 1660 under a single 192 KiB cap. The test matched all 6,400 output bytes, signaled all three retirement fences, and returned the pool charge to zero. The external runtime still owned upload and readback allocations.
 
 - An existing compute test in a separately built Windows runtime ran on GTX 1660 with its shader-writable memory allocated by VUMA. All 6,400 output bytes matched the original allocator run. The runtime submitted its own work and signaled retirement. Other allocations in that workload still used the runtime allocator.

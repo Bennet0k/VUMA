@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verified VUMA-managed initialization and readback for an external compute workload using three shared shader buffers.
+
 - Included shader-writable buffers in aggregate shared-allocation accounting and verified three such buffers in one external compute workload.
 
 - Added same-adapter shared buffers for shader writes and verified one in an external runtime's existing compute workload.
