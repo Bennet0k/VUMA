@@ -99,12 +99,13 @@ pub enum SharedMigration<'a> {
     Restored { ready: u64 },
 }
 
-/// Action requested after a migration event. Retirement is available only
+/// Action requested after a migration event. Retirement without restoring is available only
 /// after a confirmed eviction, while no GPU client holds the allocation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MigrationAction {
     Continue,
     RetireEvicted,
+    RetireResident,
 }
 
 /// Exercise a placement cycle on a VUMA-owned read-only payload. Complete
@@ -194,8 +195,15 @@ fn migrate_shared(
                 pool.release(charged - allocation.allocation_bytes);
                 charged = allocation.allocation_bytes;
             }
-            require_resident_handoff(step(SharedMigration::Ready(&allocation))?)?;
+            let mut action = step(SharedMigration::Ready(&allocation))?;
+            let mut last_ready = 1;
             for ready in 2..=u64::from(cycles) + 1 {
+                if action == MigrationAction::RetireResident {
+                    break;
+                }
+                if action != MigrationAction::Continue {
+                    return Err(invalid_reply());
+                }
                 input.write_all(b"E")?;
                 input.flush()?;
                 let line = shared_line(&mut output)?;
@@ -210,8 +218,8 @@ fn migrate_shared(
                     pool.release(charged);
                     charged = 0;
                 }
-                if step(SharedMigration::Evicted { local_usage })? == MigrationAction::RetireEvicted
-                {
+                let next = step(SharedMigration::Evicted { local_usage })?;
+                if next == MigrationAction::RetireEvicted {
                     input.write_all(b"X")?;
                     drop(input);
                     if shared_line(&mut output)? != b"retired-evicted\n"
@@ -221,6 +229,9 @@ fn migrate_shared(
                     }
                     return Ok(());
                 }
+                if next != MigrationAction::Continue {
+                    return Err(invalid_reply());
+                }
                 if let Some(pool) = pool {
                     pool.reserve(allocation.allocation_bytes)?;
                     charged = allocation.allocation_bytes;
@@ -228,11 +239,14 @@ fn migrate_shared(
                 input.write_all(b"R")?;
                 input.flush()?;
                 parse_restored(&shared_line(&mut output)?, ready, initial.len())?;
-                require_resident_handoff(step(SharedMigration::Restored { ready })?)?;
+                last_ready = ready;
+                action = step(SharedMigration::Restored { ready })?;
+            }
+            if action == MigrationAction::RetireEvicted {
+                return Err(invalid_reply());
             }
             drop(input);
-            if shared_line(&mut output)?
-                != format!("retired {}\n", u64::from(cycles) + 1).as_bytes()
+            if shared_line(&mut output)? != format!("retired {last_ready}\n").as_bytes()
                 || !output.fill_buf()?.is_empty()
             {
                 return Err(invalid_reply());
@@ -246,16 +260,6 @@ fn migrate_shared(
         }
     }
     result
-}
-
-fn require_resident_handoff(action: MigrationAction) -> io::Result<()> {
-    match action {
-        MigrationAction::Continue => Ok(()),
-        MigrationAction::RetireEvicted => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "can only retire without restoration after eviction",
-        )),
-    }
 }
 
 fn parse_restored(line: &[u8], ready: u64, size: usize) -> io::Result<u64> {
@@ -494,6 +498,127 @@ impl SharedAllocationPool {
     fn release(&self, bytes: u64) {
         self.used.fetch_sub(bytes, Ordering::Relaxed);
     }
+}
+
+/// Description of a shared allocation managed by the two-buffer scheduler.
+pub struct SharedBufferRequest<'a> {
+    pub names: [&'a str; 3],
+    pub initial: &'a [u8],
+}
+
+/// Serve alternating requests for two immutable shared buffers under a
+/// one-buffer resident cap. VUMA parks the previous buffer and restores the
+/// requested one without changing its exported identity. After each callback
+/// the consumer must finish its GPU work, signal the reported fence value,
+/// and close its imports. Requests are numbered by slot starting at zero.
+pub fn run_budgeted_pair(
+    worker: &Path,
+    cap: u64,
+    buffers: [SharedBufferRequest<'_>; 2],
+    slots: &[usize],
+    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+) -> io::Result<()> {
+    use std::{sync::mpsc, thread};
+
+    if !(2..=32).contains(&slots.len())
+        || slots.iter().any(|&slot| slot >= 2)
+        || slots.windows(2).any(|pair| pair[0] == pair[1])
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 2 to 32 alternating buffer requests",
+        ));
+    }
+
+    let pool = SharedAllocationPool::new(cap);
+    thread::scope(|scope| {
+        let start = |slot: usize| {
+            let buffer = &buffers[slot];
+            let pool = &pool;
+            let (events, receive) = mpsc::channel();
+            let (send, commands) = mpsc::channel();
+            let handle = scope.spawn(move || {
+                pool.control_migration(
+                    worker,
+                    buffer.names,
+                    cap,
+                    buffer.initial,
+                    32,
+                    move |event| {
+                        let ready = match event {
+                            SharedMigration::Ready(allocation) => Some(allocation.ready),
+                            SharedMigration::Restored { ready } => Some(ready),
+                            SharedMigration::Evicted { .. } => None,
+                        };
+                        events.send(ready).map_err(|_| invalid_reply())?;
+                        commands.recv().map_err(|_| invalid_reply())
+                    },
+                )
+            });
+            (send, receive, handle)
+        };
+
+        let first = start(slots[0]);
+        let (first_send, first_events, first_handle) = first;
+        let mut second = None;
+        let result = (|| {
+            let mut ready = first_events.recv().map_err(|_| invalid_reply())?;
+            for (index, &slot) in slots.iter().enumerate() {
+                use_buffer(slot, ready.ok_or_else(invalid_reply)?)?;
+                let (send, events) = if index % 2 == 0 {
+                    (&first_send, &first_events)
+                } else {
+                    let (send, events, _) = second.as_ref().ok_or_else(invalid_reply)?;
+                    (send, events)
+                };
+                if index + 1 == slots.len() {
+                    send.send(MigrationAction::RetireResident)
+                        .map_err(|_| invalid_reply())?;
+                    let parked = if index % 2 == 0 {
+                        &second.as_ref().ok_or_else(invalid_reply)?.0
+                    } else {
+                        &first_send
+                    };
+                    parked
+                        .send(MigrationAction::RetireEvicted)
+                        .map_err(|_| invalid_reply())?;
+                    break;
+                }
+
+                send.send(MigrationAction::Continue)
+                    .map_err(|_| invalid_reply())?;
+                if events.recv().map_err(|_| invalid_reply())?.is_some() {
+                    return Err(invalid_reply());
+                }
+                let destination = if index % 2 == 1 {
+                    first_send
+                        .send(MigrationAction::Continue)
+                        .map_err(|_| invalid_reply())?;
+                    &first_events
+                } else if let Some((send, events, _)) = &second {
+                    send.send(MigrationAction::Continue)
+                        .map_err(|_| invalid_reply())?;
+                    events
+                } else {
+                    &second.insert(start(slots[1])).1
+                };
+                ready = destination.recv().map_err(|_| invalid_reply())?;
+            }
+            Ok(())
+        })();
+        drop(first_send);
+        drop(first_events);
+        if let Some((send, events, handle)) = second {
+            drop(send);
+            drop(events);
+            let second_result = handle.join().expect("migration worker");
+            let first_result = first_handle.join().expect("migration worker");
+            result.and(first_result).and(second_result)
+        } else {
+            let first_result = first_handle.join().expect("migration worker");
+            result.and(first_result)
+        }
+    })
 }
 
 struct AllocationOutcome<T> {
@@ -2118,6 +2243,32 @@ mod tests {
             reopened.is_err(),
             "retirement must close the exported handles"
         );
+        let mut calls = Vec::new();
+        run_budgeted_pair(
+            worker,
+            65536,
+            [
+                SharedBufferRequest {
+                    names: outer_names,
+                    initial: &outer_data,
+                },
+                SharedBufferRequest {
+                    names: inner_names,
+                    initial: &inner_data,
+                },
+            ],
+            &[1, 0, 1, 0, 1],
+            |slot, ready| {
+                calls.push((slot, ready));
+                if slot == 0 {
+                    verify(outer_names, ready, &outer_data)
+                } else {
+                    verify(inner_names, ready, &inner_data)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(calls, [(1, 1), (0, 1), (1, 2), (0, 2), (1, 3)]);
         println!("owned shared migration | buffers=2 | restored_bytes=8192 | shared_cap=65536 | denied_while_resident=verified");
     }
 

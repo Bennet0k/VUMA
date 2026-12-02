@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- With a 65,536-byte cap, the two-buffer scheduler served five alternating GPU handoffs and preserved both payloads through three restorations. It verified 20,480 bytes across consumer handoffs on GTX 1660 with the debug layer. The scheduler supports two read-only buffers and a bounded request sequence.
 - A pooled shared buffer also retired directly from its evicted state. The GPU test verified that the pool charge stayed at zero and the resource could no longer be opened by name.
 - The shared GPU test exercised two distinct allocations with overlapping eviction windows and verified 8,192 bytes on restoration. A single 65,536-byte pool cap blocked admission of the second buffer while the first was resident. The cap was reused after eviction, charged again at restoration, and returned to zero after both retirements. Automatic victim selection across shared workers remains open.
 - On GTX 1660 with the D3D12 debug layer, VUMA ran two cycles without recreating the shared buffer. It verified 8,192 bytes across both restores and an independent GPU process verified another 8,192 bytes across the two eviction windows. Coordinating simultaneous eviction across multiple shared buffers remains open.

@@ -264,7 +264,7 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     UINT64 retire_at = 1;
     for (UINT64 round = 0; round < cycles; ++round) {
         const auto evict = std::fgetc(stdin);
-        if (evict == EOF && !std::ferror(stdin)) return;
+        if (evict == EOF && !std::ferror(stdin)) break;
         if (evict != 'E' || consumer->GetCompletedValue() != retire_at)
             throw std::runtime_error("Shared eviction requires a completed consumer fence");
         ID3D12Pageable* pages[]{resource.Get()};

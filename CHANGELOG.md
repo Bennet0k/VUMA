@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Schedule alternating requests for two shared buffers under a one-buffer residency cap.
 - Allow a pooled shared buffer to retire after confirmed eviction without making it resident again.
 - Apply the shared allocation pool cap to migration, releasing the charge after eviction and reserving it before restoration.
 - Verify overlapping eviction of two VUMA-owned shared buffers and restore their distinct payloads.
