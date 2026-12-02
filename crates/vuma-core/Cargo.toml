@@ -1,0 +1,4 @@
+[package]
+name = "vuma-core"
+version.workspace = true
+edition.workspace = true

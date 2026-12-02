@@ -1,0 +1,82 @@
+use std::{env, error::Error, process::ExitCode};
+use vuma_core::{workload, PAGE_SIZE};
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let args: Vec<_> = env::args().skip(1).collect();
+    match args.as_slice() {
+        [cmd] if cmd == "info" => println!(
+            "VUMA {} | logical page: {PAGE_SIZE} bytes | simulated GPU operations",
+            env!("CARGO_PKG_VERSION")
+        ),
+        [cmd] if cmd == "doctor" => {
+            println!(
+                "Host: {}/{} | runtime: CPU-only simulation",
+                env::consts::OS,
+                env::consts::ARCH
+            );
+            workload::compare()?;
+            println!("Synthetic coherency check: PASS");
+        }
+        [cmd] if cmd == "workload" => report(false)?,
+        [cmd, flag] if cmd == "workload" && flag == "--json" => report(true)?,
+        [] => report(false)?,
+        _ => return Err("Usage: vuma-cli [info | doctor | workload [--json]]".into()),
+    }
+    Ok(())
+}
+
+fn report(json: bool) -> Result<(), Box<dyn Error>> {
+    let results = workload::compare()?;
+    if json {
+        print!(
+            r#"{{"schema":1,"version":"{}","mode":"simulated","correct":true,"payload_bytes":{},"results":["#,
+            env!("CARGO_PKG_VERSION"),
+            workload::PAYLOAD_BYTES
+        );
+    } else {
+        println!("Simulated GPU workload | {} payload bytes | verified against reference and expected bytes", workload::PAYLOAD_BYTES);
+        println!(
+            "{:<12} {:>8} {:>9} {:>12} {:>14} {:>15}",
+            "Backend", "Uploads", "Readbacks", "Upload bytes", "Readback bytes", "Backing bytes"
+        );
+    }
+    for (index, (backend, sample)) in results.iter().enumerate() {
+        let t = sample.transfers;
+        if json {
+            if index != 0 {
+                print!(",");
+            }
+            print!(
+                r#"{{"backend":"{}","uploads":{},"readbacks":{},"upload_bytes":{},"readback_bytes":{},"committed_bytes":{}}}"#,
+                backend.name(),
+                t.uploads,
+                t.readbacks,
+                t.upload_bytes,
+                t.readback_bytes,
+                sample.committed_bytes
+            );
+        } else {
+            println!(
+                "{:<12} {:>8} {:>9} {:>12} {:>14} {:>15}",
+                backend.name(),
+                t.uploads,
+                t.readbacks,
+                t.upload_bytes,
+                t.readback_bytes,
+                sample.committed_bytes
+            );
+        }
+    }
+    if json {
+        println!("]}}");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    if let Err(error) = run() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}

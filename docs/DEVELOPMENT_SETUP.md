@@ -1,0 +1,68 @@
+# Development setup
+
+Open the repository root in **Visual Studio Code** with **rust-analyzer**. Use
+PowerShell at the repository root for builds and tests. The editor recommendation
+is included in the repository. [Rust in VS Code](https://code.visualstudio.com/docs/languages/rust)
+
+## Toolchain
+
+| Scope | Software | Verified development machine |
+| --- | --- | --- |
+| Core, CLI, benchmark | Rust via rustup, Cargo, rustfmt, Clippy, x86-64 MSVC target | Rust 1.100.1 and the required components are installed |
+| Windows linking and native probe | MSVC x64 Build Tools and Windows SDK | Visual Studio Build Tools 2026 18.10.3, SDK 10.0.26100.0 |
+| Repository | Git | Installed |
+| Desktop Monitor | Windows PowerShell 5.1 and Windows Forms | Available, Monitor smoke test passed |
+| Hardware probe | DXC on PATH and a D3D12 hardware adapter with Shader Model 6.0 | DXC 1.9.0.5512 from an existing Vulkan SDK installation, GTX 1660 |
+| GPU diagnostics | Windows Graphics Tools for the D3D12 debug layer, PIX for captures and profiling | Debug layer unavailable during the hardware probe |
+
+Visual Studio Build Tools provide the native compiler and linker. The full
+Visual Studio IDE and Vulkan SDK are optional. A standalone DXC or the
+Windows SDK's DXC can serve the D3D12 build when available on PATH.
+[Windows MSVC Rust target](https://doc.rust-lang.org/rustc/platform-support/windows-msvc.html),
+[DirectX tools and compiler](https://learn.microsoft.com/en-us/windows/desktop/directx-sdk--august-2009-),
+[D3D12 debug setup](https://learn.microsoft.com/en-us/windows/win32/direct3d12/directx-12-programming-environment-set-up),
+[PIX overview](https://learn.microsoft.com/en-us/windows/win32/direct3dtools/pix/articles/general/pix-overview)
+
+## Entry points
+
+- **Main executable** — `apps/vuma-cli/src/main.rs`. Use `doctor` to validate basic operation and `workload` to run the synthetic comparison.
+- **Runtime API** — `crates/vuma-core/src/lib.rs`. The library owns virtual addresses, page mappings, and coherency policies.
+- **Desktop UI** — `apps/vuma-monitor-desktop/Monitor.ps1`. Its data source is the CLI's `workload --json` output.
+- **Hardware probe** — `tests/gpu/buffer_probe.cpp` with `shaders/buffer_write.hlsl`. It validates Direct3D 12 separately from the Rust runtime.
+
+```powershell
+.\scripts\build.ps1
+.\scripts\test.ps1
+cargo run -p vuma-cli -- doctor
+.\scripts\run-monitor.ps1
+.\scripts\benchmark.ps1
+.\scripts\test-gpu.ps1
+```
+
+## Repository layout
+
+```text
+VUMA/
+├── Cargo.toml                  Rust workspace root
+├── Cargo.lock                  Locked Rust dependencies
+├── .vscode/                    Editor recommendations
+├── crates/
+│   └── vuma-core/
+│       ├── src/                Runtime, addresses, coherency, synthetic workload
+│       └── tests/              Integration tests for the Rust runtime
+├── apps/
+│   ├── vuma-cli/               Main executable and telemetry JSON
+│   ├── vuma-benchmark/         Benchmark runner
+│   └── vuma-monitor-desktop/   Windows Forms UI
+├── tests/gpu/                  Standalone native hardware tests
+├── shaders/                    HLSL sources
+├── scripts/                    Build, validation, and launch commands
+├── docs/                       Architecture, decisions, research, benchmark data
+└── target/                     Local build output and captures
+```
+
+Keep platform-independent behavior in `vuma-core`. Add
+`crates/vuma-d3d12/` when the implementation can submit a real buffer transfer
+and report fence completion to the Rust runtime. Keep the hardware probe in
+`tests/gpu/` as an independent diagnostic. Add compatibility adapters as
+separate crates when each adapter has a testable integration path.

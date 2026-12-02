@@ -1,0 +1,206 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
+#include <cstddef>
+#include <cstdio>
+#include <memory>
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+static constexpr UINT Payload = 4096;
+
+static void check(HRESULT result, const char* operation) {
+    if (FAILED(result)) {
+        std::fprintf(stderr, "%s failed (0x%08lX)\n", operation, static_cast<unsigned long>(result));
+        throw std::runtime_error(operation);
+    }
+}
+
+struct Handle {
+    HANDLE value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    ~Handle() { if (value) CloseHandle(value); }
+};
+
+static ComPtr<ID3D12Resource> buffer(ID3D12Device* device, D3D12_HEAP_TYPE type,
+                                    D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = type;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = Payload;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    desc.Flags = flags;
+    ComPtr<ID3D12Resource> result;
+    check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
+                                           IID_PPV_ARGS(&result)), "CreateCommittedResource");
+    return result;
+}
+
+static void transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource,
+                       D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
+    D3D12_RESOURCE_BARRIER barrier{};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition = {resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+    list->ResourceBarrier(1, &barrier);
+}
+
+static void validate_debug_messages(ID3D12Device* device) {
+    ComPtr<ID3D12InfoQueue> info;
+    check(device->QueryInterface(IID_PPV_ARGS(&info)), "QueryInterface(ID3D12InfoQueue)");
+    for (UINT64 index = 0; index < info->GetNumStoredMessages(); ++index) {
+        SIZE_T size = 0;
+        check(info->GetMessage(index, nullptr, &size), "GetMessage(size)");
+        auto storage = std::make_unique<std::byte[]>(size);
+        auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.get());
+        check(info->GetMessage(index, message, &size), "GetMessage");
+        if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
+            std::fprintf(stderr, "D3D12 validation message: %s\n", message->pDescription);
+            throw std::runtime_error("D3D12 debug validation failed");
+        }
+    }
+}
+
+static void run(const char* shader_path) {
+    std::ifstream shader_file(shader_path, std::ios::binary);
+    std::vector<char> shader{std::istreambuf_iterator<char>(shader_file), {}};
+    if (shader.empty()) throw std::runtime_error("Cannot read compiled shader");
+
+    ComPtr<ID3D12Debug> debug;
+    if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
+        debug->EnableDebugLayer();
+    }
+
+    ComPtr<IDXGIFactory4> factory;
+    check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
+    ComPtr<ID3D12Device> device;
+    DXGI_ADAPTER_DESC1 selected{};
+    for (UINT index = 0; ; ++index) {
+        ComPtr<IDXGIAdapter1> adapter;
+        const HRESULT result = factory->EnumAdapters1(index, &adapter);
+        if (result == DXGI_ERROR_NOT_FOUND) break;
+        check(result, "EnumAdapters1");
+        DXGI_ADAPTER_DESC1 desc{};
+        check(adapter->GetDesc1(&desc), "GetDesc1");
+        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) continue;
+        if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
+            selected = desc;
+            break;
+        }
+    }
+    if (!device) throw std::runtime_error("No hardware D3D12 adapter found");
+    std::wprintf(L"Hardware adapter: %ls\n", selected.Description);
+    std::wprintf(L"Debug layer: %ls\n", debug ? L"enabled" : L"unavailable");
+
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)), "OPTIONS");
+    D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
+    check(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof(architecture)), "ARCHITECTURE");
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16{};
+    const HRESULT upload_cap = device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16));
+    std::wprintf(L"Tiled resources tier: %d | UMA: %d | CacheCoherentUMA: %d | GPU upload heap: %ls\n",
+                 options.TiledResourcesTier, architecture.UMA, architecture.CacheCoherentUMA,
+                 FAILED(upload_cap) ? L"unreported" : options16.GPUUploadHeapSupported ? L"supported" : L"unsupported");
+
+    const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+    const auto data = buffer(device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+
+    void* mapped = nullptr;
+    D3D12_RANGE empty{0, 0};
+    D3D12_RANGE payload{0, Payload};
+    check(upload->Map(0, &empty, &mapped), "Map upload");
+    auto* bytes = static_cast<unsigned char*>(mapped);
+    for (UINT i = 0; i < Payload; ++i) bytes[i] = static_cast<unsigned char>(i % 251);
+    upload->Unmap(0, &payload);
+
+    D3D12_ROOT_PARAMETER parameters[2]{};
+    parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    parameters[1].Constants.Num32BitValues = 1;
+    D3D12_ROOT_SIGNATURE_DESC root_desc{};
+    root_desc.NumParameters = 2;
+    root_desc.pParameters = parameters;
+    ComPtr<ID3DBlob> root_blob;
+    check(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &root_blob, nullptr), "SerializeRootSignature");
+    ComPtr<ID3D12RootSignature> root;
+    check(device->CreateRootSignature(0, root_blob->GetBufferPointer(), root_blob->GetBufferSize(), IID_PPV_ARGS(&root)), "CreateRootSignature");
+
+    D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
+    pipeline_desc.pRootSignature = root.Get();
+    pipeline_desc.CS = {shader.data(), shader.size()};
+    ComPtr<ID3D12PipelineState> pipeline;
+    check(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)), "CreateComputePipelineState");
+
+    D3D12_COMMAND_QUEUE_DESC queue_desc{};
+    queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    ComPtr<ID3D12CommandQueue> queue;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence;
+    check(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "CreateCommandQueue");
+    check(device->CreateCommandAllocator(queue_desc.Type, IID_PPV_ARGS(&allocator)), "CreateCommandAllocator");
+    check(device->CreateCommandList(0, queue_desc.Type, allocator.Get(), pipeline.Get(), IID_PPV_ARGS(&list)), "CreateCommandList");
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)), "CreateFence");
+    Handle event;
+    if (!event.value) throw std::runtime_error("CreateEvent failed");
+
+    list->CopyBufferRegion(data.Get(), 0, upload.Get(), 0, Payload);
+    transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    list->SetComputeRootSignature(root.Get());
+    list->SetComputeRootUnorderedAccessView(0, data->GetGPUVirtualAddress());
+    list->SetComputeRoot32BitConstant(1, 0, 0);
+    list->Dispatch(8, 1, 1);
+
+    D3D12_RESOURCE_BARRIER uav{};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    uav.UAV.pResource = data.Get();
+    list->ResourceBarrier(1, &uav);
+    list->SetComputeRoot32BitConstant(1, 1, 0);
+    list->Dispatch(8, 1, 1);
+    transition(list.Get(), data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, data.Get(), 0, Payload);
+
+    check(list->Close(), "Close command list");
+    check(fence->SetEventOnCompletion(1, event.value), "SetEventOnCompletion");
+    ID3D12CommandList* lists[]{list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    check(queue->Signal(fence.Get(), 1), "Signal fence");
+    if (WaitForSingleObject(event.value, 30000) != WAIT_OBJECT_0) throw std::runtime_error("GPU fence wait failed or timed out");
+    check(device->GetDeviceRemovedReason(), "GetDeviceRemovedReason");
+
+    check(readback->Map(0, &payload, &mapped), "Map readback");
+    bytes = static_cast<unsigned char*>(mapped);
+    UINT mismatches = 0;
+    for (UINT i = 0; i < Payload; ++i) {
+        auto expected = static_cast<unsigned char>(i % 251);
+        if (i < 2048) ++expected;
+        if (i >= 1024 && i < 3072) expected ^= 0xa5;
+        if (bytes[i] != expected) ++mismatches;
+    }
+    readback->Unmap(0, &empty);
+    if (mismatches != 0) throw std::runtime_error("GPU output differs from expected bytes");
+    if (debug) validate_debug_messages(device.Get());
+    std::wprintf(L"PASS | 4096 correct bytes | 2 dispatches | 1 upload (4096 B) | 1 final readback (4096 B)\n");
+}
+
+int main(int argc, char** argv) {
+    try {
+        if (argc != 2) throw std::runtime_error("Usage: buffer-probe <shader.dxil>");
+        run(argv[1]);
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

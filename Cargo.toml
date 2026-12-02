@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/vuma-core", "apps/vuma-cli", "apps/vuma-benchmark"]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.1-alpha"
+edition = "2021"

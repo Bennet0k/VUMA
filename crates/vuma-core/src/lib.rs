@@ -1,0 +1,186 @@
+#![forbid(unsafe_code)]
+
+mod address;
+mod coherency;
+pub mod workload;
+
+pub use address::{Access, Allocation, GuestAddress, PhysicalPageId, Translation, PAGE_SIZE};
+pub use coherency::{Backend, Side, Transfers};
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Error {
+    InvalidSize,
+    InvalidAlignment,
+    Overflow,
+    UnknownAllocation,
+    UnknownPage,
+    OutOfBounds,
+    Unmapped,
+    AlreadyMapped,
+    PageInUse,
+    ReadOnly,
+    VerificationFailed,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{self:?}")
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub struct Runtime {
+    backend: Backend,
+    space: address::AddressSpace,
+    pages: BTreeMap<PhysicalPageId, coherency::Page>,
+
+    transfers: Transfers,
+}
+
+impl Runtime {
+    pub fn new(backend: Backend) -> Self {
+        Self {
+            backend,
+            space: address::AddressSpace::default(),
+            pages: BTreeMap::new(),
+
+            transfers: Transfers::default(),
+        }
+    }
+
+    pub fn reserve(&mut self, size: u64, alignment: u64) -> Result<Allocation, Error> {
+        self.space.reserve(size, alignment)
+    }
+
+    pub fn create_page(&mut self) -> Result<PhysicalPageId, Error> {
+        let id = PhysicalPageId(next_id()?);
+
+        self.pages.insert(id, coherency::Page::default());
+        Ok(id)
+    }
+
+    pub fn map(
+        &mut self,
+        allocation: Allocation,
+        offset: u64,
+        page: PhysicalPageId,
+        access: Access,
+    ) -> Result<(), Error> {
+        let backing = self.pages.get_mut(&page).ok_or(Error::UnknownPage)?;
+        self.space.map(allocation, offset, page, access)?;
+        backing.mappings += 1;
+        Ok(())
+    }
+
+    pub fn unmap(&mut self, allocation: Allocation, offset: u64) -> Result<(), Error> {
+        let page = self.space.unmap(allocation, offset)?;
+        self.pages
+            .get_mut(&page)
+            .expect("mapped page exists")
+            .mappings -= 1;
+        Ok(())
+    }
+
+    pub fn release(&mut self, allocation: Allocation) -> Result<(), Error> {
+        let pages = self.space.release(allocation)?;
+        for page in pages {
+            self.pages
+                .get_mut(&page)
+                .expect("mapped page exists")
+                .mappings -= 1;
+        }
+        Ok(())
+    }
+
+    pub fn destroy_page(&mut self, page: PhysicalPageId) -> Result<(), Error> {
+        if self.pages.get(&page).ok_or(Error::UnknownPage)?.mappings != 0 {
+            return Err(Error::PageInUse);
+        }
+        self.pages.remove(&page);
+        Ok(())
+    }
+
+    pub fn translate(
+        &self,
+        allocation: Allocation,
+        address: GuestAddress,
+    ) -> Result<Translation, Error> {
+        let offset = address
+            .0
+            .checked_sub(allocation.base().0)
+            .ok_or(Error::OutOfBounds)?;
+        self.space.translate(allocation, offset)
+    }
+
+    pub fn read(
+        &mut self,
+        side: Side,
+        allocation: Allocation,
+        offset: u64,
+        output: &mut [u8],
+    ) -> Result<(), Error> {
+        let spans = self.space.spans(allocation, offset, output.len(), false)?;
+        let mut cursor = 0;
+        for (page, range) in spans {
+            let end = cursor + range.len();
+            self.pages.get_mut(&page).expect("mapped page exists").read(
+                self.backend,
+                side,
+                range,
+                &mut output[cursor..end],
+                &mut self.transfers,
+            );
+            cursor = end;
+        }
+        Ok(())
+    }
+
+    pub fn write(
+        &mut self,
+        side: Side,
+        allocation: Allocation,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), Error> {
+        let spans = self.space.spans(allocation, offset, data.len(), true)?;
+        let mut cursor = 0;
+        for (page, range) in spans {
+            let end = cursor + range.len();
+            self.pages
+                .get_mut(&page)
+                .expect("mapped page exists")
+                .write(
+                    self.backend,
+                    side,
+                    range,
+                    &data[cursor..end],
+                    &mut self.transfers,
+                );
+            cursor = end;
+        }
+        Ok(())
+    }
+
+    pub fn transfers(&self) -> Transfers {
+        self.transfers
+    }
+
+    pub fn committed_bytes(&self) -> usize {
+        self.pages
+            .values()
+            .map(coherency::Page::committed_bytes)
+            .sum()
+    }
+}
+
+fn next_id() -> Result<u64, Error> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| Error::Overflow)
+}

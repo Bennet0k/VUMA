@@ -1,0 +1,7 @@
+[package]
+name = "vuma-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vuma-core = { path = "../../crates/vuma-core" }

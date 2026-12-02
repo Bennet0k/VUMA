@@ -1,0 +1,211 @@
+use crate::Error;
+use std::{collections::BTreeMap, ops::Range};
+
+pub const PAGE_SIZE: usize = 64 * 1024;
+const PAGE: u64 = PAGE_SIZE as u64;
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct GuestAddress(pub u64);
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct PhysicalPageId(pub(crate) u64);
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct AllocationId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Allocation {
+    id: AllocationId,
+    base: GuestAddress,
+    size: u64,
+}
+
+impl Allocation {
+    pub fn base(self) -> GuestAddress {
+        self.base
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Translation {
+    pub page: PhysicalPageId,
+    pub offset: usize,
+    pub access: Access,
+}
+
+struct Reservation {
+    allocation: Allocation,
+    mappings: BTreeMap<u64, (PhysicalPageId, Access)>,
+}
+
+#[derive(Default)]
+pub(crate) struct AddressSpace {
+    next_address: u64,
+
+    reservations: BTreeMap<AllocationId, Reservation>,
+}
+
+impl AddressSpace {
+    pub fn reserve(&mut self, size: u64, alignment: u64) -> Result<Allocation, Error> {
+        if size == 0 {
+            return Err(Error::InvalidSize);
+        }
+        if alignment < PAGE || !alignment.is_power_of_two() {
+            return Err(Error::InvalidAlignment);
+        }
+        let base = align_up(self.next_address.max(PAGE), alignment)?;
+        let end = base
+            .checked_add(align_up(size, PAGE)?)
+            .ok_or(Error::Overflow)?;
+        let allocation = Allocation {
+            id: AllocationId(crate::next_id()?),
+            base: GuestAddress(base),
+            size,
+        };
+
+        self.next_address = end;
+        self.reservations.insert(
+            allocation.id,
+            Reservation {
+                allocation,
+                mappings: BTreeMap::new(),
+            },
+        );
+        Ok(allocation)
+    }
+
+    fn reservation(&self, allocation: Allocation) -> Result<&Reservation, Error> {
+        self.reservations
+            .get(&allocation.id)
+            .filter(|entry| entry.allocation == allocation)
+            .ok_or(Error::UnknownAllocation)
+    }
+
+    fn mapping_entries(
+        &mut self,
+        allocation: Allocation,
+        offset: u64,
+    ) -> Result<&mut BTreeMap<u64, (PhysicalPageId, Access)>, Error> {
+        self.reservation(allocation)?;
+        if offset >= allocation.size {
+            return Err(Error::OutOfBounds);
+        }
+        if !offset.is_multiple_of(PAGE) {
+            return Err(Error::InvalidAlignment);
+        }
+        Ok(&mut self
+            .reservations
+            .get_mut(&allocation.id)
+            .expect("validated allocation")
+            .mappings)
+    }
+
+    pub fn map(
+        &mut self,
+        allocation: Allocation,
+        offset: u64,
+        page: PhysicalPageId,
+        access: Access,
+    ) -> Result<(), Error> {
+        use std::collections::btree_map::Entry;
+        match self.mapping_entries(allocation, offset)?.entry(offset) {
+            Entry::Vacant(entry) => {
+                entry.insert((page, access));
+                Ok(())
+            }
+            Entry::Occupied(_) => Err(Error::AlreadyMapped),
+        }
+    }
+
+    pub fn unmap(&mut self, allocation: Allocation, offset: u64) -> Result<PhysicalPageId, Error> {
+        self.mapping_entries(allocation, offset)?
+            .remove(&offset)
+            .map(|(page, _)| page)
+            .ok_or(Error::Unmapped)
+    }
+
+    pub fn release(
+        &mut self,
+        allocation: Allocation,
+    ) -> Result<impl Iterator<Item = PhysicalPageId>, Error> {
+        self.reservation(allocation)?;
+        Ok(self
+            .reservations
+            .remove(&allocation.id)
+            .expect("validated allocation")
+            .mappings
+            .into_values()
+            .map(|(page, _)| page))
+    }
+
+    pub fn translate(&self, allocation: Allocation, offset: u64) -> Result<Translation, Error> {
+        let reservation = self.reservation(allocation)?;
+        if offset >= allocation.size {
+            return Err(Error::OutOfBounds);
+        }
+        let within = offset % PAGE;
+        let &(page, access) = reservation
+            .mappings
+            .get(&(offset - within))
+            .ok_or(Error::Unmapped)?;
+        Ok(Translation {
+            page,
+            offset: within as usize,
+            access,
+        })
+    }
+
+    pub fn spans(
+        &self,
+        allocation: Allocation,
+        mut offset: u64,
+        len: usize,
+        write: bool,
+    ) -> Result<Vec<(PhysicalPageId, Range<usize>)>, Error> {
+        self.reservation(allocation)?;
+        let end = offset.checked_add(len as u64).ok_or(Error::Overflow)?;
+        if end > allocation.size {
+            return Err(Error::OutOfBounds);
+        }
+        let mut spans = Vec::new();
+        while offset < end {
+            let translation = self.translate(allocation, offset)?;
+            if write && translation.access == Access::ReadOnly {
+                return Err(Error::ReadOnly);
+            }
+            let count = (end - offset).min((PAGE_SIZE - translation.offset) as u64);
+            spans.push((
+                translation.page,
+                translation.offset..translation.offset + count as usize,
+            ));
+            offset += count;
+        }
+        Ok(spans)
+    }
+}
+
+fn align_up(value: u64, alignment: u64) -> Result<u64, Error> {
+    Ok(value.checked_add(alignment - 1).ok_or(Error::Overflow)? & !(alignment - 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reservations_validate_alignment_and_overflow() {
+        let mut space = AddressSpace::default();
+        assert_eq!(space.reserve(0, PAGE), Err(Error::InvalidSize));
+        assert_eq!(space.reserve(1, PAGE + 1), Err(Error::InvalidAlignment));
+        assert_eq!(space.reserve(u64::MAX, PAGE), Err(Error::Overflow));
+        let first = space.reserve(PAGE + 1, 4 * PAGE).unwrap();
+        let second = space.reserve(1, PAGE).unwrap();
+        assert_eq!(first.base().0 % (4 * PAGE), 0);
+        assert_eq!(second.base().0 - first.base().0, 2 * PAGE);
+    }
+}
