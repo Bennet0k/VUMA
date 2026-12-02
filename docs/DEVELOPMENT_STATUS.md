@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- VUMA initialized and verified a 96 KiB shared buffer that occupied 128 KiB on GTX 1660. The smaller 64 KiB cap rejected it. A consumer verified both end windows, patched the last one, and signaled retirement.
+
 - A separately built runtime read all 4,096 bytes of a VUMA-owned shared buffer on GTX 1660, then submitted the consumer fence signal on its own D3D12 queue. VUMA observed the signal and confirmed retirement. All four tests in the local allocator suite passed.
 
 - On GTX 1660, VUMA rejected a retirement without a consumer signal, then confirmed a separate retirement after an external worker completed and verified its GPU write and signaled the consumer fence.

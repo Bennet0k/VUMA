@@ -185,14 +185,15 @@ static void session(const Hardware& hardware, const wchar_t* resource_name, cons
 }
 
 static void allocate_shared(const Hardware& hardware, const wchar_t* resource_name,
-                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name) {
-    Bytes expected{};
+                            const wchar_t* fence_name, UINT64 cap, const wchar_t* consumer_name, UINT64 size) {
+    if (size < Payload || size > 1024 * 1024) throw std::runtime_error("Invalid shared allocation length");
+    std::vector<unsigned char> expected(static_cast<size_t>(size));
     if (std::fread(expected.data(), 1, expected.size(), stdin) != expected.size() || std::ferror(stdin))
         throw std::runtime_error("Incomplete shared allocation input");
     const auto& device = hardware.device;
     ComPtr<IDXGIAdapter3> adapter;
     check(hardware.dxgi.As(&adapter), "Query allocation adapter");
-    const auto desc = buffer_desc(Payload, D3D12_RESOURCE_FLAG_NONE);
+    const auto desc = buffer_desc(size, D3D12_RESOURCE_FLAG_NONE);
     const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
     const auto budget = query(adapter.Get());
     if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
@@ -208,20 +209,26 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON,
                                           nullptr, IID_PPV_ARGS(&resource)), "Create VUMA-owned shared buffer");
     const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                               D3D12_RESOURCE_FLAG_NONE);
-    CopyResources copies(device.Get());
-    const D3D12_RANGE empty{0, 0}, span{0, Payload};
+                               D3D12_RESOURCE_FLAG_NONE, size);
+    const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                 D3D12_RESOURCE_FLAG_NONE, size);
+    DirectBatch batch(device.Get());
+    const D3D12_RANGE empty{0, 0}, span{0, size};
     void* ptr = nullptr;
     check(upload->Map(0, &empty, &ptr), "Map shared allocation seed");
     std::memcpy(ptr, expected.data(), expected.size());
     upload->Unmap(0, &span);
-    auto* list = copies.batch.commands();
+    auto* list = batch.commands();
     transition(list, resource.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-    list->CopyBufferRegion(resource.Get(), 0, upload.Get(), 0, Payload);
-    transition(list, resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-    record_read(list, resource.Get(), copies.destination.Get(), 0);
-    copies.batch.finish();
-    if (read_bytes(copies.destination.Get()) != expected)
+    list->CopyBufferRegion(resource.Get(), 0, upload.Get(), 0, size);
+    transition(list, resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyBufferRegion(readback.Get(), 0, resource.Get(), 0, size);
+    transition(list, resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    batch.finish();
+    check(readback->Map(0, &span, &ptr), "Map shared allocation verification");
+    const bool seeded = std::memcmp(ptr, expected.data(), expected.size()) == 0;
+    readback->Unmap(0, &empty);
+    if (!seeded)
         throw std::runtime_error("Shared allocation seed verification failed");
     if (hardware.debug_layer) validate_debug_messages(device.Get());
     ComPtr<ID3D12Fence> fence;
@@ -257,7 +264,14 @@ int wmain(int argc, wchar_t** argv) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set allocation streams binary");
             allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
-                            argc == 6 ? argv[5] : nullptr);
+                            argc == 6 ? argv[5] : nullptr, Payload);
+            return 0;
+        }
+        if (argc == 7 && std::wstring_view(argv[1]) == L"--allocate-sized") {
+            if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set sized allocation streams binary");
+            allocate_shared(select_hardware(), argv[2], argv[3], fence_value(std::wstring_view(argv[4]), true),
+                            argv[6], fence_value(std::wstring_view(argv[5])));
             return 0;
         }
         const bool windows = argc == 5 && std::wstring_view(argv[1]) == L"--window-session";

@@ -34,6 +34,32 @@ pub fn verify_shared_buffer(
     verify_reply(&reply, ready, expected)
 }
 
+/// Read a 4 KiB window of a shared allocation at the given byte offset.
+pub fn verify_shared_window(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    ready: u64,
+    offset: u64,
+    expected: &[u8; PAYLOAD_BYTES],
+) -> io::Result<SharedRead> {
+    validate_handoff(resource, fence, ready)?;
+    if offset.checked_add(PAYLOAD_BYTES as u64).is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "shared window offset overflows",
+        ));
+    }
+    let ready_arg = ready.to_string();
+    let offset = offset.to_string();
+    let reply = run_worker(
+        worker,
+        ["--window", &offset, resource, fence, &ready_arg],
+        &[],
+    )?;
+    verify_reply(&reply, ready, expected)
+}
+
 pub struct SharedAllocation {
     pub allocation_bytes: u64,
     pub local_budget: u64,
@@ -59,7 +85,7 @@ pub fn with_allocated_shared_buffer<T: Send>(
     )
 }
 
-/// Allocate a shared buffer with a separate fence the consumer must advance
+/// Allocate a shared buffer of 4 KiB to 1 MiB with a separate fence the consumer must advance
 /// to 1 after its GPU work completes. A missing signal prevents confirmed
 /// retirement. Clients must still release their references before returning.
 pub fn with_fenced_shared_buffer<T: Send>(
@@ -68,7 +94,7 @@ pub fn with_fenced_shared_buffer<T: Send>(
     fence: &str,
     consumer_fence: &str,
     local_cap: u64,
-    initial: &[u8; PAYLOAD_BYTES],
+    initial: &[u8],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<T> {
     validate_write_handoff(resource, fence, consumer_fence, 1)?;
@@ -89,12 +115,23 @@ fn allocate_shared<T: Send>(
     fence: &str,
     consumer_fence: Option<&str>,
     local_cap: u64,
-    initial: &[u8; PAYLOAD_BYTES],
+    initial: &[u8],
     use_buffer: impl FnOnce(&SharedAllocation) -> io::Result<T> + Send,
 ) -> io::Result<T> {
     validate_handoff(resource, fence, 1)?;
     let cap = local_cap.to_string();
-    let mut args = vec!["--allocate", resource, fence, &cap];
+    if !(PAYLOAD_BYTES..=1024 * 1024).contains(&initial.len()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "allocation requires 4 KiB to 1 MiB",
+        ));
+    }
+    let size = initial.len().to_string();
+    let mut args = if initial.len() == PAYLOAD_BYTES {
+        vec!["--allocate", resource, fence, &cap]
+    } else {
+        vec!["--allocate-sized", resource, fence, &cap, &size]
+    };
     args.extend(consumer_fence);
     run_worker_conversation(worker, args, |mut input, output| {
         input.write_all(initial)?;
@@ -105,6 +142,9 @@ fn allocate_shared<T: Send>(
         }
         let line = shared_line(&mut output)?;
         let allocation = parse_allocation(&line[..line.len() - 1], local_cap)?;
+        if allocation.allocation_bytes < initial.len() as u64 {
+            return Err(invalid_reply());
+        }
         let result = use_buffer(&allocation);
         drop(input);
         let retirement = if consumer_fence.is_some() {
@@ -1248,7 +1288,77 @@ mod tests {
             },
         )
         .unwrap();
+        let large: Vec<_> = (0..96 * 1024)
+            .map(|i| ((i * 13 + 19) % 251) as u8)
+            .collect();
+        let denied = with_fenced_shared_buffer::<()>(
+            worker,
+            &resource,
+            &fence,
+            &done,
+            65536,
+            &large,
+            |_| panic!("cap should deny the larger allocation"),
+        );
+        assert!(matches!(denied, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        with_fenced_shared_buffer(
+            worker,
+            &resource,
+            &fence,
+            &done,
+            131072,
+            &large,
+            |allocation| {
+                assert_eq!(allocation.allocation_bytes, 131072);
+                let tail_offset = large.len() - PAYLOAD_BYTES;
+                for offset in [0, tail_offset] {
+                    let expected = large[offset..offset + PAYLOAD_BYTES].try_into().unwrap();
+                    let result = verify_shared_window(
+                        worker,
+                        &resource,
+                        &fence,
+                        1,
+                        offset as u64,
+                        expected,
+                    )?;
+                    assert_eq!(result.bytes_verified, PAYLOAD_BYTES);
+                }
+                let expected: &[u8; PAYLOAD_BYTES] = large[tail_offset..].try_into().unwrap();
+                let mut updated = *expected;
+                updated[..48].fill(0x5a);
+                patch_shared_window(
+                    worker,
+                    SharedHandoff {
+                        resource: &resource,
+                        owner_fence: &fence,
+                        return_fence: &done,
+                        ready: 1,
+                    },
+                    tail_offset as u64,
+                    expected,
+                    &updated,
+                    std::slice::from_ref(&(0..48)),
+                )?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        println!("sized VUMA allocation | logical_bytes=98304 | allocated_bytes=131072 | first_and_last_windows_verified | retirement=verified");
         println!("VUMA-owned shared buffer | allocated_bytes={allocated} | consumer_verified=4096 | zero_cap=denied | release=verified | missing_consumer_fence=rejected | fenced_release=verified");
+    }
+
+    #[test]
+    fn allocation_rejects_small_payload_before_worker_start() {
+        let result = with_fenced_shared_buffer(
+            Path::new("missing-worker"),
+            "buffer",
+            "ready",
+            "done",
+            65536,
+            &[1, 2],
+            |_| Ok(()),
+        );
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::InvalidInput));
     }
 
     #[test]
