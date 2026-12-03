@@ -34,6 +34,44 @@ pub fn with_shared_rgba8(
     initial: &[u8],
     use_texture: impl FnOnce(&SharedTexture) -> io::Result<()> + Send,
 ) -> io::Result<()> {
+    let mut use_texture = Some(use_texture);
+    shared_rgba8(worker, names, layout, cap, initial, false, |event| {
+        let SharedTextureEvent::Resident(texture) = event else {
+            return Err(invalid_reply());
+        };
+        use_texture.take().ok_or_else(invalid_reply)?(texture)
+    })
+}
+
+pub enum SharedTextureEvent<'a> {
+    Resident(&'a SharedTexture),
+    Evicted,
+}
+
+/// Exercise one placement cycle for an immutable RGBA8 texture.
+/// Complete both resident handoffs by returning the texture to COMMON,
+/// signaling its consumer fence, and closing all imported references.
+/// The evicted callback can perform unrelated work and must not use the image.
+pub fn cycle_shared_rgba8(
+    worker: &Path,
+    names: [&str; 3],
+    layout: Rgba8Layout,
+    cap: u64,
+    initial: &[u8],
+    step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    shared_rgba8(worker, names, layout, cap, initial, true, step)
+}
+
+fn shared_rgba8(
+    worker: &Path,
+    names: [&str; 3],
+    layout: Rgba8Layout,
+    cap: u64,
+    initial: &[u8],
+    cycle: bool,
+    mut step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
     let [resource, producer, consumer] = names;
     validate_write_handoff(resource, producer, consumer, 1)?;
     if layout.width() > 256 || layout.height() > 256 || initial.len() != layout.packed_len() {
@@ -48,7 +86,11 @@ pub fn with_shared_rgba8(
     run_worker_conversation(
         worker,
         [
-            "--allocate-shared",
+            if cycle {
+                "--cycle-shared"
+            } else {
+                "--allocate-shared"
+            },
             &width,
             &height,
             &cap_arg,
@@ -79,11 +121,28 @@ pub fn with_shared_rgba8(
             if allocation_bytes < initial.len() as u64 || allocation_bytes > cap {
                 return Err(invalid_reply());
             }
-            let client_result = use_texture(&SharedTexture {
+            let mut receipt = SharedTexture {
                 debug_layer: *debug == "1",
                 allocation_bytes,
                 ready: 1,
-            });
+            };
+            let mut client_result = step(SharedTextureEvent::Resident(&receipt));
+            if cycle && client_result.is_ok() {
+                input.write_all(b"E")?;
+                input.flush()?;
+                if shared_line(&mut reader)? != b"evicted\n" {
+                    return Err(invalid_reply());
+                }
+                step(SharedTextureEvent::Evicted)?;
+                input.write_all(b"R")?;
+                input.flush()?;
+                if shared_line(&mut reader)? != format!("restored 2 {}\n", initial.len()).as_bytes()
+                {
+                    return Err(invalid_reply());
+                }
+                receipt.ready = 2;
+                client_result = step(SharedTextureEvent::Resident(&receipt));
+            }
             drop(input);
             let retirement = match &shared_line(&mut reader)?[..] {
                 b"retired\n" if reader.fill_buf()?.is_empty() => Ok(()),
@@ -401,6 +460,40 @@ mod shared_texture_tests {
         .unwrap();
         let retired = run_worker_with_reply_limit(worker, command, &[], image.len() as u64 + 64);
         assert!(retired.is_err());
+        let mut order = Vec::new();
+        cycle_shared_rgba8(worker, names, layout, 65536, &image, |event| {
+            match event {
+                SharedTextureEvent::Resident(receipt) => {
+                    let ready = receipt.ready.to_string();
+                    let command = ["--consume-shared", resource, producer, consumer, &ready];
+                    let reply =
+                        run_worker_with_reply_limit(worker, command, &[], image.len() as u64 + 64)?;
+                    let header = if receipt.debug_layer {
+                        b"VUMA-TEXTURE-CONSUMER/1\n1\n".as_slice()
+                    } else {
+                        b"VUMA-TEXTURE-CONSUMER/1\n0\n".as_slice()
+                    };
+                    assert_eq!(reply.strip_prefix(header), Some(image.as_slice()));
+                    order.push(receipt.ready);
+                }
+                SharedTextureEvent::Evicted => order.push(0),
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(order, [1, 0, 2]);
+        let unsignaled = cycle_shared_rgba8(worker, names, layout, 65536, &image, |event| {
+            assert!(matches!(event, SharedTextureEvent::Resident(_)));
+            Ok(())
+        });
+        assert!(unsignaled
+            .unwrap_err()
+            .to_string()
+            .contains("completed consumer fence"));
+        println!(
+            "shared RGBA8 cycle | restored_bytes={} | unsignaled_eviction=rejected",
+            image.len()
+        );
         println!("owned shared RGBA8 texture | verified_bytes={} | budget_denied=verified | retirement=verified", image.len());
     }
 }

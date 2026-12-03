@@ -252,7 +252,7 @@ struct SharedTextureCopy {
     }
 };
 
-static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv) {
+static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bool cycle) {
     auto* device = hardware.device.Get();
     const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]));
     const auto cap = texture_cap(argv[4]);
@@ -300,18 +300,55 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv) {
     check(device->CreateSharedHandle(producer.Get(), nullptr, GENERIC_ALL, argv[6], &ready_handle.value), "Publish texture producer");
     check(device->CreateSharedHandle(consumer.Get(), nullptr, GENERIC_ALL, argv[7], &done_handle.value), "Publish texture consumer");
     if (std::printf("VUMA-SHARED-TEXTURE/1\n%u %llu 1\n", unsigned(hardware.debug_layer), info.SizeInBytes) < 0 ||
-        std::fflush(stdout) != 0 || std::fgetc(stdin) != EOF || std::ferror(stdin))
-        throw std::runtime_error("Invalid texture retirement exchange");
-    if (std::puts(consumer->GetCompletedValue() == 1 ? "retired" : "consumer-incomplete") == EOF ||
+        std::fflush(stdout) != 0)
+        throw std::runtime_error("Report shared texture allocation");
+    UINT64 ready = 1;
+    auto command = std::fgetc(stdin);
+    if (cycle && command == 'E') {
+        if (consumer->GetCompletedValue() != 1)
+            throw std::runtime_error("Shared texture eviction requires the completed consumer fence");
+        ID3D12Pageable* pages[]{image.Get()};
+        check(device->Evict(1, pages), "Evict shared RGBA8 texture");
+        if (std::puts("evicted") == EOF || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report shared texture eviction");
+        command = std::fgetc(stdin);
+        if (command == EOF && !std::ferror(stdin)) return;
+        if (command != 'R' || !local_has_space(query(adapter.Get()), info.SizeInBytes))
+            throw std::runtime_error("Shared texture restoration could not be admitted");
+        check(device->MakeResident(1, pages), "Restore shared RGBA8 texture");
+        const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     D3D12_RESOURCE_FLAG_NONE, copy.size);
+        batch.reopen();
+        copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
+        batch.finish();
+        check(readback->Map(0, &span, &mapped), "Map restored texture bytes");
+        bool matches = true;
+        for (UINT row = 0; row < copy.height; ++row) {
+            matches = matches && std::memcmp(static_cast<const unsigned char*>(mapped) +
+                size_t{row} * copy.placed.Footprint.RowPitch, packed.data() + size_t{row} * copy.row_bytes,
+                copy.row_bytes) == 0;
+        }
+        readback->Unmap(0, &empty);
+        if (!matches) throw std::runtime_error("Restored shared texture data differs");
+        if (hardware.debug_layer) validate_debug_messages(device);
+        ready = 2;
+        check(producer->Signal(ready), "Publish restored texture");
+        if (std::printf("restored %llu %zu\n", ready, packed.size()) < 0 || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report restored texture");
+        command = std::fgetc(stdin);
+    }
+    if (command != EOF || std::ferror(stdin))
+        throw std::runtime_error("Unexpected shared texture retirement exchange");
+    if (std::puts(consumer->GetCompletedValue() == ready ? "retired" : "consumer-incomplete") == EOF ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared texture retirement");
 }
 
-static void consume_shared_texture(const Hardware& hardware, wchar_t** argv) {
+static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UINT64 ready) {
     auto* device = hardware.device.Get();
     const auto image = open_texture_object<ID3D12Resource>(device, argv[2]);
     const auto producer = open_texture_object<ID3D12Fence>(device, argv[3]);
     const auto consumer = open_texture_object<ID3D12Fence>(device, argv[4]);
-    if (producer->GetCompletedValue() != 1 || consumer->GetCompletedValue() != 0)
+    if (!ready || producer->GetCompletedValue() != ready || consumer->GetCompletedValue() != ready - 1)
         throw std::runtime_error("Unexpected shared texture fence");
     const auto desc = image->GetDesc();
     if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
@@ -335,20 +372,21 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv) {
     }
     readback->Unmap(0, &empty);
     if (!sent) throw std::runtime_error("Report shared texture bytes");
-    check(consumer->Signal(1), "Complete texture consumer use");
+    check(consumer->Signal(ready), "Complete texture consumer use");
     if (std::fflush(stdout) != 0) throw std::runtime_error("Flush shared texture reply");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
         const bool shared_allocate = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-shared";
-        const bool shared_consume = argc == 5 && std::wstring_view(argv[1]) == L"--consume-shared";
-        if (shared_allocate || shared_consume) {
+        const bool shared_cycle = argc == 8 && std::wstring_view(argv[1]) == L"--cycle-shared";
+        const bool shared_consume = (argc == 5 || argc == 6) && std::wstring_view(argv[1]) == L"--consume-shared";
+        if (shared_allocate || shared_cycle || shared_consume) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared texture streams binary");
             const auto hardware = select_hardware();
-            if (shared_allocate) allocate_shared_texture(hardware, argv);
-            else consume_shared_texture(hardware, argv);
+            if (shared_consume) consume_shared_texture(hardware, argv, argc == 6 ? texture_cap(argv[5]) : 1);
+            else allocate_shared_texture(hardware, argv, shared_cycle);
             return 0;
         }
         const bool bc1_mips = argc == 6 && std::wstring_view(argv[1]) == L"--bc1-mips";

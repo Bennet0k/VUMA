@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Evict and restore a VUMA-owned shared RGBA8 texture between fenced consumer handoffs.
 - Allocate, seed, share, and retire a VUMA-owned single-mip RGBA8 D3D12 texture.
 - Record independent runtime validation with two distinct compute pipelines under shared residency pressure.
 - Verify the independent compute workload with the extracted Windows x64 DLL and shared worker.
