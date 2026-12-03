@@ -47,3 +47,25 @@ release after normal termination. Record adapter, driver, runtime revision,
 baseline and VUMA commands, and exact failures separately. Test the existing
 C++ fixture first and then apply this bridge to one independently built normal
 runtime workload; a fixture result does not establish that integration.
+
+## Deferred CPU-only contract fixture
+
+`tests/native/live_shader_bridge_contract.c` drives the bridge with a fake
+export and runtime hooks. It checks request ordering, opaque context, fence
+values passed to callbacks, and the difference between callback success and
+final session success. It also checks budget denial before a consumer call and
+consumer failure without an automatic retry. It does not open a shared
+resource, submit GPU commands, test retirement, or prove that retry is safe.
+
+When checks resume, compile the single translation unit (do not link the
+example separately) and run it independently of the D3D12 tests:
+
+```bash
+mkdir -p target
+cc -std=c11 -Wall -Wextra -Werror -I crates/vuma-adapter/include \
+  tests/native/live_shader_bridge_contract.c -o target/live_shader_bridge_contract
+./target/live_shader_bridge_contract
+```
+
+This fixture is drafted only. No run result is recorded. Keep the hardware
+and external runtime acceptance steps above separate.
