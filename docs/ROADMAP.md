@@ -158,6 +158,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify the six mock C bridge scenarios locally without a GPU.
 - [x] Verify repeated dispatches in one external compute session with one runtime queue and VUMA-managed residency and retirement.
 - [x] Alternate two differently sized compute jobs in one external runtime session and verify preserved output and retirement under pressure.
+- [x] Expose grouped shader residency through the native adapter and verify admission and fencing from C++.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

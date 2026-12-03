@@ -7,7 +7,8 @@ use super::{
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::workload::PAYLOAD_BYTES;
 use vuma_d3d12::shared::{
-    run_live_shader_residency, with_fenced_shared_buffer, SharedBufferRequest,
+    run_live_shader_groups, run_live_shader_residency, with_fenced_shared_buffer,
+    SharedBufferRequest,
 };
 
 const BUDGET_DENIED: u32 = 7;
@@ -160,6 +161,119 @@ pub unsafe extern "C" fn vuma_adapter_shared_shader_live(
     let (Some(next_slot), Some(use_buffer)) = (next_slot, use_buffer) else {
         return INVALID_ARGUMENT;
     };
+    // SAFETY: the exported contract supplies live input pointers for this call.
+    unsafe {
+        with_shader_session(request, |worker, cap, buffers| {
+            run_live_shader_residency(
+                Path::new(worker),
+                cap,
+                buffers,
+                || {
+                    // SAFETY: both callbacks and the context remain valid on this calling thread.
+                    let slot = next_slot(context);
+                    Ok((slot != u32::MAX).then_some(slot as usize))
+                },
+                |slot, ready| {
+                    // SAFETY: the callback and context stay valid, and the scheduler supplies a slot below 8.
+                    let result = use_buffer(context, slot as u32, ready);
+                    if result == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "native shader client rejected the handoff",
+                        ))
+                    }
+                },
+                |_| {},
+            )
+        })
+    }
+}
+
+#[repr(C)]
+pub struct SharedShaderMember {
+    pub slot: u32,
+    pub reserved: u32,
+    pub ready: u64,
+}
+
+pub type SharedNextGroup = unsafe extern "C" fn(context: usize) -> u32;
+pub type SharedShaderGroupUse =
+    unsafe extern "C" fn(context: usize, members: *const SharedShaderMember, count: usize) -> u32;
+
+/// Run a native shader session with a group of live buffers per dispatch.
+/// The source returns a slot bitmask, or zero to finish. Member receipts are
+/// in ascending slot order and are valid only during the consumer callback.
+///
+/// # Safety
+///
+/// The request and its descriptors obey the input contract of
+/// `vuma_adapter_shared_shader_live`. The callbacks run on the calling thread,
+/// must not unwind, and must finish GPU use, signal fences, and release every
+/// imported object before returning success. The consumer must only read the
+/// supplied member array during the callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_shader_groups(
+    request: *const SharedShaderSession,
+    next_group: Option<SharedNextGroup>,
+    use_group: Option<SharedShaderGroupUse>,
+    context: usize,
+) -> u32 {
+    let (Some(next_group), Some(use_group)) = (next_group, use_group) else {
+        return INVALID_ARGUMENT;
+    };
+    // SAFETY: the exported contract supplies live input pointers and callbacks.
+    unsafe {
+        with_shader_session(request, |worker, cap, buffers| {
+            run_live_shader_groups(
+                Path::new(worker),
+                cap,
+                buffers,
+                || {
+                    let mask = next_group(context);
+                    if mask >= 1u32 << buffers.len() {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "unknown slot in shader group",
+                        ));
+                    }
+                    Ok((mask != 0).then(|| {
+                        (0..buffers.len())
+                            .filter(|slot| mask & (1 << slot) != 0)
+                            .collect()
+                    }))
+                },
+                |group| {
+                    let members: Vec<_> = group
+                        .iter()
+                        .map(|member| SharedShaderMember {
+                            slot: member.slot as u32,
+                            reserved: 0,
+                            ready: member.ready,
+                        })
+                        .collect();
+                    if use_group(context, members.as_ptr(), members.len()) == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::new(
+                            io::ErrorKind::Interrupted,
+                            "native shader client rejected the group",
+                        ))
+                    }
+                },
+                |_| {},
+            )
+        })
+    }
+}
+
+/// # Safety
+/// request and its pointed-to input data must satisfy the exported input contract.
+unsafe fn with_shader_session(
+    request: *const SharedShaderSession,
+    run: impl FnOnce(&str, u64, &[SharedBufferRequest<'_>]) -> io::Result<()> + std::panic::UnwindSafe,
+) -> u32 {
     if request.is_null() || !request.is_aligned() {
         return INVALID_ARGUMENT;
     }
@@ -210,30 +324,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_shader_live(
             })
             .collect();
 
-        run_live_shader_residency(
-            Path::new(&worker),
-            request.local_cap,
-            &buffers,
-            || {
-                // SAFETY: both callbacks and the context remain valid on this calling thread.
-                let slot = unsafe { next_slot(context) };
-                Ok((slot != u32::MAX).then_some(slot as usize))
-            },
-            |slot, ready| {
-                // SAFETY: the callback and context stay valid, and the scheduler supplies a slot below 8.
-                let result = unsafe { use_buffer(context, slot as u32, ready) };
-                if result == 0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "native shader client rejected the handoff",
-                    ))
-                }
-            },
-            |_| {},
-        )
-        .map_err(|error| match error.kind() {
+        run(&worker, request.local_cap, &buffers).map_err(|error| match error.kind() {
             io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
             io::ErrorKind::InvalidData => VERIFY_ERROR,
             io::ErrorKind::WouldBlock => BUDGET_DENIED,

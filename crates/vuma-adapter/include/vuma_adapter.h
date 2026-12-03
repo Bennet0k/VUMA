@@ -145,6 +145,24 @@ uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* reque
                                         vuma_shared_next_slot next_slot,
                                         vuma_shared_shader_use use_buffer, uintptr_t context);
 
+typedef struct vuma_shared_shader_member {
+    uint32_t slot;
+    uint32_t reserved;
+    uint64_t ready;
+} vuma_shared_shader_member;
+
+typedef uint32_t (*vuma_shared_next_group)(uintptr_t context);
+typedef uint32_t (*vuma_shared_shader_group_use)(uintptr_t context,
+    const vuma_shared_shader_member* members, size_t count);
+
+/* The source returns a bitmask of requested slots or zero to finish. The
+ * consumer receives every requested slot, ordered by index. The member
+ * array is readable only during the callback. Finish GPU work, transition
+ * all resources to COMMON, signal their consumer fences, and close imports.
+ * Other lifetime and threading rules match vuma_adapter_shared_shader_live. */
+uint32_t vuma_adapter_shared_shader_groups(const vuma_shared_shader_session* request,
+    vuma_shared_next_group next_group, vuma_shared_shader_group_use use_group, uintptr_t context);
+
 #ifdef __cplusplus
 }
 #endif

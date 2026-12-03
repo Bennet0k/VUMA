@@ -215,6 +215,20 @@ static uint32_t use_live_slot(uintptr_t context, uint32_t slot, uint64_t ready) 
     return result;
 }
 
+static uint32_t next_live_group(uintptr_t context) {
+    auto& client = *reinterpret_cast<LiveClient*>(context);
+    return client.cursor < client.requests.size() ? 3u : 0u;
+}
+
+static uint32_t use_live_group(uintptr_t context, const vuma_shared_shader_member* members, size_t count) {
+    if (count != 2 || members[0].slot != 0 || members[1].slot != 1 ||
+        members[0].reserved != 0 || members[1].reserved != 0) return 1;
+    for (size_t i = 0; i < count; ++i) {
+        if (use_live_slot(context, members[i].slot, members[i].ready) != 0) return 1;
+    }
+    return 0;
+}
+
 static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path) {
     const auto run = load<decltype(&vuma_adapter_shared_shader_live)>(dll, "vuma_adapter_shared_shader_live");
     std::array<char, 32769> worker{};
@@ -255,6 +269,19 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
         client.buffers[0].calls != 2 || client.buffers[1].calls != 2)
         return false;
     std::puts("native live shader residency | slots=2 | handoffs=4 | budget_denied=verified");
+    const auto run_groups = load<decltype(&vuma_adapter_shared_shader_groups)>(dll, "vuma_adapter_shared_shader_groups");
+    if (!run_groups) return false;
+    client.cursor = 0;
+    for (auto& buffer : client.buffers) buffer.calls = 0;
+    if (run_groups(&request, next_live_group, use_live_group, context) != VUMA_BUDGET_DENIED ||
+        client.cursor != 0) return false;
+    const auto invalid_mask = +[](uintptr_t) -> uint32_t { return 4; };
+    if (run_groups(&request, invalid_mask, use_live_group, context) != VUMA_INVALID_ARGUMENT ||
+        client.cursor != 0) return false;
+    request.local_cap = 2 * 65536;
+    if (run_groups(&request, next_live_group, use_live_group, context) != VUMA_OK ||
+        client.cursor != 4 || client.buffers[0].calls != 2 || client.buffers[1].calls != 2) return false;
+    std::puts("native shader groups | groups=2 | handoffs=4 | budget_denied=verified | invalid_mask=verified");
     return true;
 }
 

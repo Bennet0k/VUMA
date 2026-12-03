@@ -66,6 +66,8 @@ See the [draft external runtime bridge and acceptance checklist](LIVE_RUNTIME_HA
 
 Use `read_shared_range` to return actual output bytes from a shared buffer through VUMA-owned readback storage. Wait for the runtime's consumer fence and keep the range exclusively available in COMMON until the readback has finished. The existing `verify_shared_range` service still checks against caller-provided expected bytes.
 
+Native clients can resolve `vuma_adapter_shared_shader_groups` from the VUMA DLL. The source supplies a slot bitmask, or zero to end the session. The consumer receives the members in slot order and must finish GPU use and return all member fences. The receipt array is available only during the callback.
+
 Use `run_live_shader_groups` in Rust when a dispatch needs multiple shared UAV buffers. Each request lists distinct slot indices. VUMA plans room for the whole request and keeps its resident members protected during eviction. The callback receives the ordered slot and fence pairs only after every member is ready. Return all members to COMMON, signal their individual consumer fences, and release their imports before returning success.
 
 Use `run_live_shader_residency` for requests generated during an active session. The source returns the next slot or `None` to retire the session. Evictions are reported as they occur. Workers allow up to 45 seconds without session progress. The fixed batch APIs still accept up to 32 requests.

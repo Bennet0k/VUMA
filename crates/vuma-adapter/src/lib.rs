@@ -10,8 +10,10 @@ pub use queue::{
 };
 pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
 pub use shared::{
-    vuma_adapter_shared_allocate, vuma_adapter_shared_shader_live, SharedConsumer, SharedName,
-    SharedNextSlot, SharedRequest, SharedShaderBuffer, SharedShaderSession, SharedShaderUse,
+    vuma_adapter_shared_allocate, vuma_adapter_shared_shader_groups,
+    vuma_adapter_shared_shader_live, SharedConsumer, SharedName, SharedNextGroup, SharedNextSlot,
+    SharedRequest, SharedShaderBuffer, SharedShaderGroupUse, SharedShaderMember,
+    SharedShaderSession, SharedShaderUse,
 };
 
 use std::{io, panic::catch_unwind, path::Path};
