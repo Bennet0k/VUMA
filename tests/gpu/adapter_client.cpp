@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#if __has_include(<vuma_adapter.h>)
+#include <vuma_adapter.h>
+#else
 #include "../../crates/vuma-adapter/include/vuma_adapter.h"
+#endif
 #include <windows.h>
 #include <array>
 #include <cstdio>
@@ -192,6 +196,18 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
 
 struct LiveClient {
     std::array<SharedClient, 2> buffers;
+    std::array<Bytes, 2> seeds;
+    Hardware hardware;
+    WorkloadPipeline pipeline;
+    DirectBatch queue;
+    ComPtr<ID3D12Resource> readback;
+
+    explicit LiveClient(const wchar_t* shader) :
+        hardware(select_hardware()),
+        pipeline(workload_pipeline(hardware.device.Get(), shader)),
+        queue(hardware.device.Get()),
+        readback(buffer(hardware.device.Get(), D3D12_HEAP_TYPE_READBACK,
+                        D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE)) {}
     std::array<uint32_t, 4> requests{0, 1, 0, 1};
     size_t cursor = 0;
     DWORD thread = GetCurrentThreadId();
@@ -210,18 +226,49 @@ static uint32_t use_live_slot(uintptr_t context, uint32_t slot, uint64_t ready) 
         ready != client.buffers[slot].calls + 1)
         return 1;
     auto& buffer = client.buffers[slot];
-    const auto result = consume_shared(reinterpret_cast<uintptr_t>(&buffer), ready, 65536);
-    if (result == 0) ++client.cursor;
-    return result;
+    try {
+        auto* device = client.hardware.device.Get();
+        const auto data = open_client_object<ID3D12Resource>(device, buffer.resource);
+        const auto producer = open_client_object<ID3D12Fence>(device, buffer.producer);
+        const auto consumer = open_client_object<ID3D12Fence>(device, buffer.consumer);
+        if (producer->GetCompletedValue() != ready || consumer->GetCompletedValue() >= ready)
+            return 1;
+        if (client.queue.last_fence()) client.queue.reopen();
+        auto* list = client.queue.commands();
+        list->SetPipelineState(client.pipeline.pipeline.Get());
+        transition(list, data.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        record_workload(list, data.Get(), client.pipeline.root.Get());
+        transition(list, data.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        list->CopyBufferRegion(client.readback.Get(), 0, data.Get(), 0, Payload);
+        transition(list, data.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+        client.queue.finish();
+        if (client.hardware.debug_layer) validate_debug_messages(device);
+        for (size_t i = 0; i < 2048; ++i) ++buffer.expected[i];
+        for (size_t i = 1024; i < 3072; ++i) buffer.expected[i] ^= 0xa5;
+        void* bytes = nullptr;
+        const D3D12_RANGE span{0, Payload}, empty{0, 0};
+        check(client.readback->Map(0, &span, &bytes), "Map native shader result");
+        const bool valid = std::memcmp(bytes, buffer.expected.data(), buffer.expected.size()) == 0;
+        client.readback->Unmap(0, &empty);
+        if (!valid) return 1;
+        check(consumer->Signal(ready), "Signal native shader completion");
+        ++buffer.calls;
+        ++client.cursor;
+        return 0;
+    } catch (const std::exception&) {
+        return 1;
+    }
 }
 
-static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path) {
+static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path,
+                                         const wchar_t* shader, bool require_debug) {
     const auto run = load<decltype(&vuma_adapter_shared_shader_live)>(dll, "vuma_adapter_shared_shader_live");
     std::array<char, 32769> worker{};
     const int length = utf8(worker_path, worker);
     if (!run || length <= 1) return false;
     const auto base = std::string("Local\\VUMA-C-live-") + std::to_string(GetCurrentProcessId()) + "-";
-    LiveClient client{};
+    LiveClient client(shader);
+    if (require_debug && !client.hardware.debug_layer) return false;
     std::array<std::array<std::string, 3>, 2> names;
     std::array<vuma_shared_shader_buffer, 2> buffers{};
     const auto name = [](const std::string& value) {
@@ -236,8 +283,9 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
         buffer.producer.assign(row[1].begin(), row[1].end());
         buffer.consumer.assign(row[2].begin(), row[2].end());
         buffer.expected.fill(static_cast<uint8_t>(31 + slot));
+        client.seeds[slot] = buffer.expected;
         buffers[slot] = {name(row[0]), name(row[1]), name(row[2]),
-                         buffer.expected.data(), buffer.expected.size()};
+                         client.seeds[slot].data(), client.seeds[slot].size()};
     }
     vuma_shared_shader_session request{
         {reinterpret_cast<const uint8_t*>(worker.data()), static_cast<size_t>(length - 1)},
@@ -254,7 +302,7 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
     if (run(&request, next_live_slot, use_live_slot, context) != VUMA_OK || client.cursor != 4 ||
         client.buffers[0].calls != 2 || client.buffers[1].calls != 2)
         return false;
-    std::puts("native live shader residency | slots=2 | handoffs=4 | budget_denied=verified");
+    std::puts("native live shader residency | slots=2 | handoffs=4 | dispatches=8 | verified_bytes=16384 | budget_denied=verified");
     return true;
 }
 
@@ -319,7 +367,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc == 10) {
         if (!verify_shared_allocation(dll, argv[9], mode)) return 14;
-        if (!verify_live_shader_residency(dll, argv[9])) return 15;
+        if (!verify_live_shader_residency(dll, argv[9], argv[3], mode == VUMA_D3D12_REQUIRE_DEBUG)) return 15;
         std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
     FreeLibrary(dll);

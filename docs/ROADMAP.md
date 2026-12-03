@@ -97,6 +97,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify ongoing shared-buffer migration with one external client reusing a GPU queue across the complete test workload.
 - [x] Run the persistent shader client without client-owned buffers, with VUMA allocating the workload and diagnostic readback buffers.
 - [x] Expose live shader residency through the native adapter and verify a C++ caller using the DLL.
+- [x] Verify shader writes through the native live API using the extracted Windows package.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
 
 ## Phase 6 · Asynchronous execution

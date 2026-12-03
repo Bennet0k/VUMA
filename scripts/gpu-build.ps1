@@ -12,7 +12,8 @@ function Build-VumaGpuProgram {
     param(
         [Parameter(Mandatory)][string]$Source,
         [Parameter(Mandatory)][string]$Output,
-        [switch]$UnsignaledFenceTest
+        [switch]$UnsignaledFenceTest,
+        [string]$IncludeDirectory
     )
     $install = Get-VumaMsvcInstall
     $vcvars = Join-Path $install 'VC/Auxiliary/Build/vcvars64.bat'
@@ -21,9 +22,10 @@ function Build-VumaGpuProgram {
     Push-Location $outDir
     try {
         $define = if ($UnsignaledFenceTest) { '/DVUMA_TEST_UNSIGNALED_FENCE' } else { '' }
+        $include = if ($IncludeDirectory) { '/I"{0}"' -f $IncludeDirectory } else { '' }
         $filename = Split-Path $Output -Leaf
         $object = [IO.Path]::ChangeExtension($filename, 'obj')
-        $compile = 'call "{0}" && cl /nologo /std:c++17 /EHsc /MT /W4 /WX {1} /Fo:"{2}" /Fe:"{3}" "{4}" /link d3d12.lib dxgi.lib' -f $vcvars, $define, $object, $filename, $Source
+        $compile = 'call "{0}" && cl /nologo /std:c++17 /EHsc /MT /W4 /WX {1} {5} /Fo:"{2}" /Fe:"{3}" "{4}" /link d3d12.lib dxgi.lib' -f $vcvars, $define, $object, $filename, $Source, $include
         cmd.exe /d /c $compile
         if ($LASTEXITCODE -ne 0) { throw "MSVC compilation failed for $Source." }
     } finally { Pop-Location }

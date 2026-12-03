@@ -75,7 +75,7 @@ try {
     $hardware
 
     $client = Join-Path $out 'adapter-client.exe'
-    Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/adapter_client.cpp') -Output $client
+    Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/adapter_client.cpp') -Output $client -IncludeDirectory $verify
     $queueWorker = Join-Path $verify 'vuma-d3d12-queue.exe'
     & $client (Join-Path $verify 'vuma_adapter.dll') $worker $shader ([int][bool]$RequireDebugLayer) '-' $queueWorker '-' (Join-Path $verify 'vuma-d3d12-residency.exe') (Join-Path $verify 'vuma-d3d12-shared.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Packaged adapter check failed.' }
