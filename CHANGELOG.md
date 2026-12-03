@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Run the standalone C bridge contract in Ubuntu CI and document the verified MSVC invocation.
 - Add an optional DXGI vendor check and per-check CSV timings to the hardware suite.
 
 - Export a live shader residency session through the native VUMA adapter API.

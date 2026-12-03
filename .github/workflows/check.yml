@@ -4,7 +4,7 @@ name: Rust checks
 
 on:
   push:
-    branches: [main]
+    branches: [main, vuma/autonomous-roadmap]
   pull_request:
     branches: [main]
 
@@ -34,3 +34,10 @@ jobs:
       - name: Check hardware-suite reporting without a GPU
         shell: pwsh
         run: ./tests/scripts/hardware-suite-contract.ps1
+      - name: Check native shader bridge without a GPU
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p target
+          cc -std=c11 -Wall -Wextra -Werror -I crates/vuma-adapter/include tests/native/live_shader_bridge_contract.c -o target/live_shader_bridge_contract
+          ./target/live_shader_bridge_contract

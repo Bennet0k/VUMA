@@ -48,7 +48,7 @@ baseline and VUMA commands, and exact failures separately. Test the existing
 C++ fixture first and then apply this bridge to one independently built normal
 runtime workload; a fixture result does not establish that integration.
 
-## Deferred CPU-only contract fixture
+## CPU-only contract fixture
 
 `tests/native/live_shader_bridge_contract.c` drives the bridge with a fake
 export and runtime hooks. It checks request ordering, opaque context, fence
@@ -57,7 +57,7 @@ final session success. It also checks budget denial before a consumer call and
 consumer failure without an automatic retry. It does not open a shared
 resource, submit GPU commands, test retirement, or prove that retry is safe.
 
-When checks resume, compile the single translation unit (do not link the
+Compile the single translation unit (do not link the
 example separately) and run it independently of the D3D12 tests:
 
 ```bash
@@ -67,5 +67,15 @@ cc -std=c11 -Wall -Wextra -Werror -I crates/vuma-adapter/include \
 ./target/live_shader_bridge_contract
 ```
 
-This fixture is drafted only. No run result is recorded. Keep the hardware
-and external runtime acceptance steps above separate.
+On Windows, run from the repository root in an x64 Developer Command Prompt:
+
+```bat
+if not exist target mkdir target
+cl /nologo /TC /std:c11 /W4 /WX /Icrates\vuma-adapter\include /Fo:target\live_shader_bridge_contract.obj /Fe:target\live_shader_bridge_contract.exe tests\native\live_shader_bridge_contract.c && target\live_shader_bridge_contract.exe
+```
+
+Record the compiler and exit code. This fixture exits silently on success and prints
+the failed condition on stderr on failure. A passing result covers the six
+mock scenarios. GPU and independent runtime acceptance have separate criteria.
+
+All six scenarios passed with MSVC x64 in C11 mode with /W4 and /WX. The Ubuntu CPU workflow also invokes the standalone test.

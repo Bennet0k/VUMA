@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The CPU-only C bridge fixture passed all six mock scenarios with MSVC x64 in C11 mode and warnings treated as errors. D3D12 hardware and external runtime runs are separate.
 - The hardware suite can require a matching physical DXGI vendor and exports each check duration to CSV. A mocked PowerShell contract exercises wrong, unsupported, missing and duplicate adapters, probe failure, child failure and artifact reporting. No additional physical GPU has been validated by this change.
 
 - A native C++ caller loaded the VUMA DLL and drove the live shader-capable residency API on its calling thread. The adapter test checked four fenced handoffs across two buffers under a 64 KiB cap and verified budget denial and invalid-slot handling. Actual shader execution is covered by the separate persistent-client fixture.

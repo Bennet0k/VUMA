@@ -153,6 +153,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Allocate and retire all three shader-bound buffers in an existing external compute workload under one VUMA pool cap.
 - [x] Move upload and readback for the external compute test to VUMA, and verify all output bytes and untouched padding.
 - [x] Verify a full external compute result in one shared-buffer readback and reject a read that crosses the allocation boundary.
+- [x] Verify the six mock C bridge scenarios locally without a GPU.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
