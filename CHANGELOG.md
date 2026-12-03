@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record external compute validation through the dynamically loaded ABI 1 adapter.
 - Export VUMA-owned shared readback for native clients and preserve caller output on failure.
 - Export grouped shader buffer admission through the native adapter API.
 - Record mixed-size external compute dispatches using one queue and VUMA-managed residency.

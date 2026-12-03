@@ -28,6 +28,8 @@ matching consumer fence and release all imported references before returning
 success. Do not retain descriptors referencing the imported resource after the
 handoff. The runtime keeps its own device, queue and pipeline across slots.
 
+For dispatches that need multiple buffers, resolve both `vuma_adapter_shared_shader_groups` and `vuma_adapter_shared_read` after checking ABI 1 and selecting the paired worker. Keep the module loaded through the synchronous session and any readback callbacks. Submit only after the group callback supplies every member. Read completed outputs through VUMA using that member's consumer fence and keep the resource exclusively available until readback returns.
+
 ## Failure and retirement checklist
 
 | Case | Expected runtime behavior |
