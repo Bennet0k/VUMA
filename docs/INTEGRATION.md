@@ -64,6 +64,8 @@ Native programs can use `vuma_adapter_shared_shader_live` from the adapter heade
 
 See the [draft external runtime bridge and acceptance checklist](LIVE_RUNTIME_HANDOFF.md) for a minimal integration slice.
 
+Use `run_live_shader_groups` in Rust when a dispatch needs multiple shared UAV buffers. Each request lists distinct slot indices. VUMA plans room for the whole request and keeps its resident members protected during eviction. The callback receives the ordered slot and fence pairs only after every member is ready. Return all members to COMMON, signal their individual consumer fences, and release their imports before returning success.
+
 Use `run_live_shader_residency` for requests generated during an active session. The source returns the next slot or `None` to retire the session. Evictions are reported as they occur. Workers allow up to 45 seconds without session progress. The fixed batch APIs still accept up to 32 requests.
 
 Use `run_shader_resident_buffers` when the external client writes via UAVs. VUMA queries the allocation size with the UAV flag, allocates a UAV-capable resource, and uses the writable migration checks. Finish shader work and transition the buffer back to COMMON before signaling the consumer fence and closing imports.

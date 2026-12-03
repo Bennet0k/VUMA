@@ -50,6 +50,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Two-buffer migration verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::shader_writes_survive_shared_buffer_eviction -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Shader shared migration verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::groups_keep_requested_buffers_resident_and_admit_as_a_unit -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Shared group residency verification failed.' }
     if ($BenchmarkCsv) {
         $env:VUMA_SHARED_BENCH_CSV = $BenchmarkCsv
         cargo test --release --locked -p vuma-d3d12 --lib shared::tests::measures_shared_full_and_partial_write_wall_time -- --ignored --exact --nocapture

@@ -644,8 +644,8 @@ pub fn run_live_shader_residency(
     worker: &Path,
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
-    next_slot: impl FnMut() -> io::Result<Option<usize>>,
-    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    mut next_slot: impl FnMut() -> io::Result<Option<usize>>,
+    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
     on_evict: impl FnMut(SharedEviction),
 ) -> io::Result<()> {
     schedule_shared_source(
@@ -653,8 +653,38 @@ pub fn run_live_shader_residency(
         cap,
         buffers,
         MigrationAccess::ShaderWrite,
-        next_slot,
-        use_buffer,
+        || Ok(next_slot()?.map(|slot| [slot])),
+        |group| use_buffer(group[0].slot, group[0].ready),
+        on_evict,
+    )
+}
+
+/// One buffer in a group handed to a shader workload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedGroupMember {
+    pub slot: usize,
+    pub ready: u64,
+}
+
+/// Admit all buffers for one dispatch before invoking the consumer, in the
+/// supplied slot order. Requests contain distinct slots. The consumer must
+/// finish GPU use, transition every buffer to COMMON, signal each matching
+/// consumer fence, and release all imports before returning success.
+pub fn run_live_shader_groups(
+    worker: &Path,
+    cap: u64,
+    buffers: &[SharedBufferRequest<'_>],
+    next_group: impl FnMut() -> io::Result<Option<Vec<usize>>>,
+    use_group: impl FnMut(&[SharedGroupMember]) -> io::Result<()>,
+    on_evict: impl FnMut(SharedEviction),
+) -> io::Result<()> {
+    schedule_shared_source(
+        worker,
+        cap,
+        buffers,
+        MigrationAccess::ShaderWrite,
+        next_group,
+        use_group,
         on_evict,
     )
 }
@@ -665,7 +695,7 @@ fn schedule_shared_buffers(
     buffers: &[SharedBufferRequest<'_>],
     slots: &[usize],
     access: MigrationAccess,
-    use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
 ) -> io::Result<Vec<SharedEviction>> {
     if !(1..=32).contains(&slots.len()) || slots.iter().any(|&slot| slot >= buffers.len()) {
         return Err(io::Error::new(
@@ -680,20 +710,20 @@ fn schedule_shared_buffers(
         cap,
         buffers,
         access,
-        || Ok(slots.next()),
-        use_buffer,
+        || Ok(slots.next().map(|slot| [slot])),
+        |group| use_buffer(group[0].slot, group[0].ready),
         |eviction| evictions.push(eviction),
     )?;
     Ok(evictions)
 }
 
-fn schedule_shared_source(
+fn schedule_shared_source<G: AsRef<[usize]>>(
     worker: &Path,
     cap: u64,
     buffers: &[SharedBufferRequest<'_>],
     access: MigrationAccess,
-    mut next_slot: impl FnMut() -> io::Result<Option<usize>>,
-    mut use_buffer: impl FnMut(usize, u64) -> io::Result<()>,
+    mut next_group: impl FnMut() -> io::Result<Option<G>>,
+    mut use_group: impl FnMut(&[SharedGroupMember]) -> io::Result<()>,
     mut on_evict: impl FnMut(SharedEviction),
 ) -> io::Result<()> {
     use crate::residency::{admit, Admission, Resident};
@@ -769,74 +799,102 @@ fn schedule_shared_source(
         let mut sizes = vec![None; buffers.len()];
         let result = (|| {
             let mut request = 0usize;
-            while let Some(slot) = next_slot()? {
-                if slot >= buffers.len() {
+            let mut handoffs = Vec::with_capacity(buffers.len());
+            while let Some(group) = next_group()? {
+                let slots = group.as_ref();
+                let mut requested = [false; 8];
+                if slots.is_empty()
+                    || slots.iter().any(|&slot| {
+                        slot >= buffers.len() || std::mem::replace(&mut requested[slot], true)
+                    })
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "unknown shared buffer slot",
+                        "expected distinct shared buffer slots",
                     ));
                 }
-                let bytes = match sizes[slot] {
-                    Some(bytes) => bytes,
-                    None => {
-                        let bytes =
-                            probe_shared_allocation(worker, buffers[slot].initial.len(), access)?;
-                        sizes[slot] = Some(bytes);
-                        bytes
+                let mut demand = 0u64;
+                for &slot in slots {
+                    if sizes[slot].is_none() {
+                        sizes[slot] = Some(probe_shared_allocation(
+                            worker,
+                            buffers[slot].initial.len(),
+                            access,
+                        )?);
                     }
-                };
-                if resident[slot].is_none() {
-                    let candidates: Vec<Resident> = resident.iter().flatten().copied().collect();
-                    let Admission::Local { evict } = admit(cap, bytes, request as u64, &candidates)
-                    else {
-                        return Err(io::Error::new(
-                            io::ErrorKind::WouldBlock,
-                            "shared buffer exceeds the residency cap",
-                        ));
-                    };
-                    for victim in evict {
-                        let victim = victim as usize;
-                        let (send, events, _) =
-                            sessions[victim].as_ref().ok_or_else(invalid_reply)?;
-                        send.send(MigrationAction::Continue)
-                            .map_err(|_| invalid_reply())?;
-                        if events.recv().map_err(|_| invalid_reply())?.is_some() {
-                            return Err(invalid_reply());
-                        }
-                        resident[victim] = None;
-                        progress.fetch_add(1, Ordering::Relaxed);
-                        on_evict(SharedEviction {
-                            request,
-                            slot: victim,
-                        });
+                    if resident[slot].is_none() {
+                        demand = demand
+                            .checked_add(sizes[slot].ok_or_else(invalid_reply)?)
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::WouldBlock,
+                                    "shared group size exceeds the residency cap",
+                                )
+                            })?;
                     }
                 }
-                let (_, events, _) = match &mut sessions[slot] {
-                    Some(session) => {
-                        let action = if resident[slot].is_some() {
-                            MigrationAction::ReuseResident
-                        } else {
-                            MigrationAction::Continue
-                        };
-                        session.0.send(action).map_err(|_| invalid_reply())?;
-                        session
-                    }
-                    vacant => vacant.insert(start(slot, bytes)),
+                let candidates: Vec<Resident> = resident
+                    .iter()
+                    .flatten()
+                    .map(|existing: &Resident| Resident {
+                        pinned: requested[existing.id as usize],
+                        ..*existing
+                    })
+                    .collect();
+                let Admission::Local { evict } = admit(cap, demand, request as u64, &candidates)
+                else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "shared group exceeds the residency cap",
+                    ));
                 };
-                let ready = events
-                    .recv()
-                    .map_err(|_| invalid_reply())?
-                    .ok_or_else(invalid_reply)?;
+                for victim in evict {
+                    let victim = victim as usize;
+                    let (send, events, _) = sessions[victim].as_ref().ok_or_else(invalid_reply)?;
+                    send.send(MigrationAction::Continue)
+                        .map_err(|_| invalid_reply())?;
+                    if events.recv().map_err(|_| invalid_reply())?.is_some() {
+                        return Err(invalid_reply());
+                    }
+                    resident[victim] = None;
+                    progress.fetch_add(1, Ordering::Relaxed);
+                    on_evict(SharedEviction {
+                        request,
+                        slot: victim,
+                    });
+                }
+
+                handoffs.clear();
+                for &slot in slots {
+                    let bytes = sizes[slot].ok_or_else(invalid_reply)?;
+                    let (_, events, _) = match &mut sessions[slot] {
+                        Some(session) => {
+                            let action = if resident[slot].is_some() {
+                                MigrationAction::ReuseResident
+                            } else {
+                                MigrationAction::Continue
+                            };
+                            session.0.send(action).map_err(|_| invalid_reply())?;
+                            session
+                        }
+                        vacant => vacant.insert(start(slot, bytes)),
+                    };
+                    let ready = events
+                        .recv()
+                        .map_err(|_| invalid_reply())?
+                        .ok_or_else(invalid_reply)?;
+                    handoffs.push(SharedGroupMember { slot, ready });
+                    progress.fetch_add(1, Ordering::Relaxed);
+                    resident[slot] = Some(Resident {
+                        id: slot as u64,
+                        bytes,
+                        last_use: request as u64,
+                        busy_until: request as u64,
+                        pinned: false,
+                    });
+                }
+                use_group(&handoffs)?;
                 progress.fetch_add(1, Ordering::Relaxed);
-                use_buffer(slot, ready)?;
-                progress.fetch_add(1, Ordering::Relaxed);
-                resident[slot] = Some(Resident {
-                    id: slot as u64,
-                    bytes,
-                    last_use: request as u64,
-                    busy_until: request as u64,
-                    pinned: false,
-                });
                 request += 1;
             }
             for (slot, session) in sessions.iter().enumerate() {
@@ -2767,6 +2825,110 @@ mod tests {
         )
         .unwrap();
         println!("persistent shader client | processes=1 | queue_fence=68 | dispatches=136 | vuma_verified_bytes=557056 | confirmed_evictions=67");
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 hardware and the native shared worker"]
+    fn groups_keep_requested_buffers_resident_and_admit_as_a_unit() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::process::id();
+        let names = [0, 1, 2].map(|slot| {
+            ["buffer", "ready", "done"].map(|role| format!("Local\\VUMA-group-{id}-{slot}-{role}"))
+        });
+        let initial = [
+            [0x17; PAYLOAD_BYTES],
+            [0x53; PAYLOAD_BYTES],
+            [0x89; PAYLOAD_BYTES],
+        ];
+        let buffers = [0, 1, 2].map(|slot| SharedBufferRequest {
+            names: names[slot].each_ref().map(String::as_str),
+            initial: &initial[slot],
+        });
+        let mut requests = [vec![0, 1], vec![0, 2], vec![1, 0]].into_iter();
+        let mut fence_values = Vec::new();
+        let mut evictions = Vec::new();
+        run_live_shader_groups(
+            worker,
+            2 * 65536,
+            &buffers,
+            || Ok(requests.next()),
+            |members| {
+                fence_values.push(members.to_vec());
+                // Verify every member is importable before completing any handoff.
+                for member in members {
+                    let [resource, producer, _] = buffers[member.slot].names;
+                    verify_shared_range(
+                        worker,
+                        resource,
+                        producer,
+                        member.ready,
+                        0,
+                        &initial[member.slot],
+                    )?;
+                }
+                for member in members {
+                    let [resource, producer, consumer] = buffers[member.slot].names;
+                    let data = &initial[member.slot];
+                    let receipt = replace_shared_buffer(
+                        worker,
+                        resource,
+                        producer,
+                        consumer,
+                        member.ready,
+                        data,
+                        data,
+                    )?;
+                    if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                        assert!(receipt.debug_layer);
+                    }
+                }
+                Ok(())
+            },
+            |eviction| evictions.push(eviction),
+        )
+        .unwrap();
+        let member = |slot, ready| SharedGroupMember { slot, ready };
+        assert_eq!(
+            fence_values,
+            [
+                vec![member(0, 1), member(1, 1)],
+                vec![member(0, 2), member(2, 1)],
+                vec![member(1, 2), member(0, 3)],
+            ]
+        );
+        assert_eq!(
+            evictions,
+            [
+                SharedEviction {
+                    request: 1,
+                    slot: 1
+                },
+                SharedEviction {
+                    request: 2,
+                    slot: 2
+                },
+            ]
+        );
+        let denied = run_live_shader_groups(
+            worker,
+            65536,
+            &buffers,
+            || Ok(Some(vec![0, 1])),
+            |_| panic!("group exceeds cap"),
+            |_| panic!("cannot evict for a group that exceeds the cap"),
+        );
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let duplicate = run_live_shader_groups(
+            Path::new("missing-worker"),
+            65536,
+            &buffers,
+            || Ok(Some(vec![0, 0])),
+            |_| panic!("duplicate slot"),
+            |_| panic!("invalid group must not evict"),
+        );
+        assert_eq!(duplicate.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        println!("shared groups | handoffs=6 | evictions=2 | oversized_group=rejected");
     }
 
     #[test]

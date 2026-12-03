@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A grouped D3D12 residency test requests three overlapping groups under a two-buffer cap. The test checks handoff order, protects requested resident buffers, checks restored bytes, and rejects oversized and duplicate groups. In a separate independent compute experiment on GTX 1660, VUMA handed three buffers to each of two dispatches under a 192 KiB cap. A fourth allocation forced the output out of local residency, and all 8,192 bytes matched before the second dispatch. This is a bounded integration experiment. The normal runtime path and physical AMD and Intel validation are still open.
 - The CPU-only C bridge fixture passed all six mock scenarios with MSVC x64 in C11 mode and warnings treated as errors. D3D12 hardware and external runtime runs are separate.
 - The hardware suite can require a matching physical DXGI vendor and exports each check duration to CSV. A mocked PowerShell contract exercises wrong, unsupported, missing and duplicate adapters, probe failure, child failure and artifact reporting. No additional physical GPU has been validated by this change.
 
