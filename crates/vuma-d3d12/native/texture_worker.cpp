@@ -207,18 +207,18 @@ static UINT64 texture_cap(std::wstring_view text) {
     return result;
 }
 
-enum class TextureLease { Shared, ImmutableCycle, CopyCycle, RenderCycle };
+enum class TextureLease { Shared, ImmutableCycle, CopyCycle, RenderCycle, FloatRenderCycle };
 enum class TextureWrite { None, Inspect, Copy, Clear };
 
-static D3D12_RESOURCE_DESC shared_texture_desc(UINT width, UINT height, bool render_target) {
+static D3D12_RESOURCE_DESC shared_texture_desc(UINT width, UINT height, TextureLease lease) {
     if (!width || !height) throw std::runtime_error("Empty shared texture");
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
     desc.Width = width;
     desc.Height = height;
     desc.DepthOrArraySize = desc.MipLevels = 1;
-    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (render_target) desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    desc.Format = lease == TextureLease::FloatRenderCycle ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+    if (lease == TextureLease::RenderCycle || lease == TextureLease::FloatRenderCycle) desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     desc.SampleDesc.Count = 1;
     return desc;
 }
@@ -230,7 +230,7 @@ struct SharedTextureCopy {
     size_t row_bytes;
 
     SharedTextureCopy(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc)
-        : height(desc.Height), row_bytes(static_cast<size_t>(desc.Width) * 4) {
+        : height(desc.Height), row_bytes(static_cast<size_t>(desc.Width) * (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16 : 4)) {
         UINT rows = 0;
         UINT64 bytes = 0;
         device->GetCopyableFootprints(&desc, 0, 1, 0, &placed, &rows, &bytes, &size);
@@ -282,7 +282,7 @@ struct SharedTextureCopy {
 
 static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, TextureLease lease) {
     auto* device = hardware.device.Get();
-    const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]), lease == TextureLease::RenderCycle);
+    const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]), lease);
     const auto cap = texture_cap(argv[4]);
     const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
     if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
@@ -331,7 +331,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
             throw std::runtime_error("Shared texture eviction requires the completed consumer fence");
         const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                      D3D12_RESOURCE_FLAG_NONE, copy.size);
-        if (lease == TextureLease::CopyCycle || lease == TextureLease::RenderCycle) {
+        if (lease == TextureLease::CopyCycle || lease == TextureLease::RenderCycle || lease == TextureLease::FloatRenderCycle) {
             batch.reopen();
             copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
             batch.finish();
@@ -372,7 +372,7 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
     if (!ready || producer->GetCompletedValue() != ready || consumer->GetCompletedValue() != ready - 1)
         throw std::runtime_error("Unexpected shared texture fence");
     const auto desc = image->GetDesc();
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || (desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM && desc.Format != DXGI_FORMAT_R32G32B32A32_FLOAT) ||
         !desc.Width || !desc.Height || desc.Width > 256 || desc.Height > 256 ||
         desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1)
         throw std::runtime_error("Invalid shared texture shape");
@@ -429,10 +429,11 @@ int wmain(int argc, wchar_t** argv) {
     try {
         const std::wstring_view command = argc > 1 ? argv[1] : L"";
         if (argc == 8 && (command == L"--allocate-shared" || command == L"--cycle-shared" ||
-                          command == L"--cycle-shared-writable" || command == L"--cycle-shared-render-target")) {
+                          command == L"--cycle-shared-writable" || command == L"--cycle-shared-render-target" || command == L"--cycle-shared-float-target")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared texture streams binary");
-            const auto lease = command == L"--cycle-shared-render-target" ? TextureLease::RenderCycle :
+            const auto lease = command == L"--cycle-shared-float-target" ? TextureLease::FloatRenderCycle :
+                               command == L"--cycle-shared-render-target" ? TextureLease::RenderCycle :
                                command == L"--cycle-shared-writable" ? TextureLease::CopyCycle :
                                command == L"--cycle-shared" ? TextureLease::ImmutableCycle : TextureLease::Shared;
             allocate_shared_texture(select_hardware(), argv, lease);

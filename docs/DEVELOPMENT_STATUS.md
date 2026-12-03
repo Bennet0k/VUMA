@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The native adapter test exercised an offscreen RGBA32F render target on GTX 1660 with the debug layer. A C++ client wrote a rectangle, VUMA migrated the target, and the client checked all 1,024 packed bytes after restoration. The RGBA8 and RGBA32F variants both reject invalid payload lengths and a zero cap. Integration with the independent runtime graphics path remains open.
 - The Windows x64 package includes the texture worker. A native C++ client loaded the extracted DLL and exercised a texture clear, eviction, and restoration, verifying all 256 packed bytes and the three callback events. The adapter check runs offscreen.
 - On GTX 1660 with the debug layer, a separate client copied the restored VUMA-owned frame into a two-buffer DXGI composition swap chain and verified all 2,812 back-buffer bytes. The client owns the swap chain and its diagnostic readback. The opt-in Present check exits from inside DXGI on this host with code 2173. Window-based and composition attempts both failed. Screen presentation remains unverified.
 - A separate graphics test process imported the shared target and used vertex and pixel shaders to draw a patterned rectangle. With the D3D12 debug layer on GTX 1660, VUMA preserved all 2,812 packed bytes across eviction and restoration, including the 55 shader-written pixels. The draw client used no GPU upload, vertex, or readback buffers. This is an offscreen fixture.

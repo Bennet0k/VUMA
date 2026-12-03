@@ -168,6 +168,11 @@ typedef uint32_t (*vuma_shared_render_step)(uintptr_t context, uint64_t ready);
 uint32_t vuma_adapter_shared_render_target_cycle(uint32_t mode,
     const vuma_shared_render_target_request* request, vuma_shared_render_step step, uintptr_t context);
 
+/* Float render target variant. Initial data uses four tightly packed
+ * little-endian 32-bit floats per pixel. All other cycle rules are the same. */
+uint32_t vuma_adapter_shared_render_target_rgba32f_cycle(uint32_t mode,
+    const vuma_shared_render_target_request* request, vuma_shared_render_step step, uintptr_t context);
+
 typedef struct vuma_shared_read_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

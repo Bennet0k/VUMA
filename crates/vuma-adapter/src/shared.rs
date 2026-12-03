@@ -64,8 +64,41 @@ pub unsafe extern "C" fn vuma_adapter_shared_render_target_cycle(
     step: Option<SharedRenderStep>,
     context: usize,
 ) -> u32 {
+    // SAFETY: this wrapper forwards the same caller contract unchanged.
+    unsafe { render_target_cycle(mode, request, step, context, false) }
+}
+
+/// The RGBA32F form of the native render-target cycle. Initial data
+/// contains four tightly packed little-endian floats per pixel.
+///
+/// # Safety
+///
+/// All pointer, callback, and GPU handoff requirements of
+/// `vuma_adapter_shared_render_target_cycle` apply.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_render_target_rgba32f_cycle(
+    mode: u32,
+    request: *const SharedRenderTargetRequest,
+    step: Option<SharedRenderStep>,
+    context: usize,
+) -> u32 {
+    // SAFETY: this wrapper forwards the same caller contract unchanged.
+    unsafe { render_target_cycle(mode, request, step, context, true) }
+}
+
+/// # Safety
+/// The caller satisfies the native render target input and callback contract.
+unsafe fn render_target_cycle(
+    mode: u32,
+    request: *const SharedRenderTargetRequest,
+    step: Option<SharedRenderStep>,
+    context: usize,
+    floating: bool,
+) -> u32 {
     use vuma_core::texture::Rgba8Layout;
-    use vuma_d3d12::texture::{cycle_render_target_rgba8, SharedTextureEvent};
+    use vuma_d3d12::texture::{
+        cycle_render_target_rgba32f, cycle_render_target_rgba8, SharedTextureEvent,
+    };
 
     let Some(step) = step else {
         return INVALID_ARGUMENT;
@@ -79,10 +112,11 @@ pub unsafe extern "C" fn vuma_adapter_shared_render_target_cycle(
         if !(1..=256).contains(&request.width) || !(1..=256).contains(&request.height) {
             return Err(INVALID_ARGUMENT);
         }
-        let width = request.width as usize;
-        let layout = Rgba8Layout::new(width, request.height as usize, width * 4)
-            .map_err(|_| INVALID_ARGUMENT)?;
-        if request.initial.is_null() || request.initial_length != layout.packed_len() {
+        let dimensions = [request.width as usize, request.height as usize];
+        let pixel_bytes = if floating { 16 } else { 4 };
+        if request.initial.is_null()
+            || request.initial_length != dimensions[0] * dimensions[1] * pixel_bytes
+        {
             return Err(INVALID_ARGUMENT);
         }
         let name = |value: SharedName| {
@@ -102,35 +136,44 @@ pub unsafe extern "C" fn vuma_adapter_shared_render_target_cycle(
         // with length bounded by the validated texture dimensions.
         let initial =
             unsafe { std::slice::from_raw_parts(request.initial, request.initial_length) };
-        cycle_render_target_rgba8(
-            Path::new(&worker),
-            names.each_ref().map(String::as_str),
-            layout,
-            request.local_cap,
-            initial,
-            |event| {
-                let ready = match event {
-                    SharedTextureEvent::Resident(info) => {
-                        if mode == D3D12_REQUIRE_DEBUG && !info.debug_layer {
-                            return Err(io::Error::other("D3D12 debug layer required"));
-                        }
-                        info.ready
+        let dispatch = |event: SharedTextureEvent<'_>| {
+            let ready = match event {
+                SharedTextureEvent::Resident(info) => {
+                    if mode == D3D12_REQUIRE_DEBUG && !info.debug_layer {
+                        return Err(io::Error::other("D3D12 debug layer required"));
                     }
-                    SharedTextureEvent::Evicted => 0,
-                };
-                // SAFETY: the contract keeps the callback and its context
-                // valid on the exchange thread for the scoped call.
-                if unsafe { step(context, ready) } == 0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "native client rejected render target handoff",
-                    ))
+                    info.ready
                 }
-            },
-        )
-        .map_err(|error| match error.kind() {
+                SharedTextureEvent::Evicted => 0,
+            };
+            // SAFETY: the contract keeps the callback and its context
+            // valid on the exchange thread for the scoped call.
+            if unsafe { step(context, ready) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "native client rejected render target handoff",
+                ))
+            }
+        };
+        let names = names.each_ref().map(String::as_str);
+        let worker = Path::new(&worker);
+        let result = if floating {
+            cycle_render_target_rgba32f(
+                worker,
+                names,
+                dimensions,
+                request.local_cap,
+                initial,
+                dispatch,
+            )
+        } else {
+            let layout = Rgba8Layout::new(dimensions[0], dimensions[1], dimensions[0] * 4)
+                .map_err(|_| INVALID_ARGUMENT)?;
+            cycle_render_target_rgba8(worker, names, layout, request.local_cap, initial, dispatch)
+        };
+        result.map_err(|error| match error.kind() {
             io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
             io::ErrorKind::InvalidData => VERIFY_ERROR,
             io::ErrorKind::WouldBlock => BUDGET_DENIED,

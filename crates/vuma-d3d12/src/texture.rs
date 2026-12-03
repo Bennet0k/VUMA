@@ -35,10 +35,10 @@ pub fn with_shared_rgba8(
     use_texture: impl FnOnce(&SharedTexture) -> io::Result<()> + Send,
 ) -> io::Result<()> {
     let mut use_texture = Some(use_texture);
-    shared_rgba8(
+    shared_texture(
         worker,
         names,
-        layout,
+        [layout.width(), layout.height()],
         cap,
         initial,
         TextureMode::Lease,
@@ -68,10 +68,10 @@ pub fn cycle_shared_rgba8(
     initial: &[u8],
     step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
-    shared_rgba8(
+    shared_texture(
         worker,
         names,
-        layout,
+        [layout.width(), layout.height()],
         cap,
         initial,
         TextureMode::Immutable,
@@ -90,10 +90,10 @@ pub fn cycle_writable_rgba8(
     initial: &[u8],
     step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
-    shared_rgba8(
+    shared_texture(
         worker,
         names,
-        layout,
+        [layout.width(), layout.height()],
         cap,
         initial,
         TextureMode::Writable,
@@ -112,13 +112,35 @@ pub fn cycle_render_target_rgba8(
     initial: &[u8],
     step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
-    shared_rgba8(
+    shared_texture(
         worker,
         names,
-        layout,
+        [layout.width(), layout.height()],
         cap,
         initial,
         TextureMode::RenderTarget,
+        step,
+    )
+}
+
+/// Migrate one render target containing four tightly packed little-endian
+/// 32-bit floats per pixel. The same exclusive COMMON and fence contract as
+/// `cycle_render_target_rgba8` applies.
+pub fn cycle_render_target_rgba32f(
+    worker: &Path,
+    names: [&str; 3],
+    dimensions: [usize; 2],
+    cap: u64,
+    initial: &[u8],
+    step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    shared_texture(
+        worker,
+        names,
+        dimensions,
+        cap,
+        initial,
+        TextureMode::FloatRenderTarget,
         step,
     )
 }
@@ -129,12 +151,13 @@ enum TextureMode {
     Immutable,
     Writable,
     RenderTarget,
+    FloatRenderTarget,
 }
 
-fn shared_rgba8(
+fn shared_texture(
     worker: &Path,
     names: [&str; 3],
-    layout: Rgba8Layout,
+    [width, height]: [usize; 2],
     cap: u64,
     initial: &[u8],
     mode: TextureMode,
@@ -142,14 +165,22 @@ fn shared_rgba8(
 ) -> io::Result<()> {
     let [resource, producer, consumer] = names;
     validate_write_handoff(resource, producer, consumer, 1)?;
-    if layout.width() > 256 || layout.height() > 256 || initial.len() != layout.packed_len() {
+    let pixel_bytes = if matches!(mode, TextureMode::FloatRenderTarget) {
+        16
+    } else {
+        4
+    };
+    if !(1..=256).contains(&width)
+        || !(1..=256).contains(&height)
+        || initial.len() != width * height * pixel_bytes
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid shared RGBA8 texture",
+            "invalid shared texture dimensions or payload",
         ));
     }
-    let width = layout.width().to_string();
-    let height = layout.height().to_string();
+    let width = width.to_string();
+    let height = height.to_string();
     let cap_arg = cap.to_string();
     run_worker_conversation(
         worker,
@@ -159,6 +190,7 @@ fn shared_rgba8(
                 TextureMode::Immutable => "--cycle-shared",
                 TextureMode::Writable => "--cycle-shared-writable",
                 TextureMode::RenderTarget => "--cycle-shared-render-target",
+                TextureMode::FloatRenderTarget => "--cycle-shared-float-target",
             },
             &width,
             &height,

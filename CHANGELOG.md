@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Support RGBA32F render target migration in Rust and the native adapter.
 - Export fenced RGBA8 render-target migration from the native adapter and include the texture worker in the Windows package.
 - Verify frame pixels copied from a VUMA-owned texture into a DXGI composition back buffer.
 - Verify a separate graphics client's vertex and pixel shader output across shared render-target migration.

@@ -72,6 +72,8 @@ Native clients can resolve `vuma_adapter_shared_shader_groups` from the VUMA DLL
 
 The GPU texture suite checks a copy from a restored VUMA texture into a DXGI composition back buffer. It verifies the back-buffer bytes before confirming retirement. Use `scripts/test-gpu-texture.ps1 -RequireDebugLayer -VerifyPresent` to separately require DXGI presentation and back-buffer rotation.
 
+For floating-point render targets, use `cycle_render_target_rgba32f` in Rust or the native `vuma_adapter_shared_render_target_rgba32f_cycle` export. The initial data consists of four packed little-endian 32-bit floats per pixel. The resource uses DXGI_FORMAT_R32G32B32A32_FLOAT and follows the same callback and fence contract.
+
 Native clients can resolve `vuma_adapter_shared_render_target_cycle` and use the packaged `vuma-d3d12-texture.exe`. Supply tightly packed RGBA8 input. The consumer sees ready values 1, 0, and 2 on the exchange thread. Only resident events grant access. During each resident callback, finish GPU work and signal the corresponding consumer fence before closing the imports.
 
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.

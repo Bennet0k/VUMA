@@ -358,6 +358,7 @@ struct NativeTarget {
     std::array<std::wstring, 3> names;
     std::array<uint64_t, 3> receipts{};
     size_t count = 0;
+    bool floating = false;
 };
 
 static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
@@ -375,7 +376,8 @@ static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
         DirectBatch queue(device);
         auto* list = queue.commands();
         const auto desc = image->GetDesc();
-        if (desc.Width != 8 || desc.Height != 8 || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+        const auto format = target.floating ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM;
+        if (desc.Width != 8 || desc.Height != 8 || desc.Format != format ||
             !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return 1;
         if (ready == 1) {
             D3D12_DESCRIPTOR_HEAP_DESC views{};
@@ -412,12 +414,17 @@ static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
             check(staging->Map(0, &span, &mapped), "Read native adapter texture");
             bool matches = true;
             const std::array<uint8_t, 4> cyan{0, 255, 255, 255}, seed{23, 23, 23, 23};
+            const std::array<float, 4> cyan_float{0, 1, 1, 1}, seed_float{0.25f, 0.25f, 0.25f, 0.25f};
+            const size_t pixel_bytes = target.floating ? sizeof(seed_float) : sizeof(seed);
             for (size_t y = 0; y < 8; ++y) {
                 for (size_t x = 0; x < 8; ++x) {
-                    const auto& expected = x >= 1 && x < 4 && y >= 2 && y < 6 ? cyan : seed;
+                    const bool inside = x >= 1 && x < 4 && y >= 2 && y < 6;
+                    const void* expected = target.floating
+                        ? static_cast<const void*>((inside ? cyan_float : seed_float).data())
+                        : static_cast<const void*>((inside ? cyan : seed).data());
                     const auto* pixel = static_cast<const uint8_t*>(mapped) + placed.Offset +
-                                        y * placed.Footprint.RowPitch + x * 4;
-                    if (std::memcmp(pixel, expected.data(), expected.size()) != 0) matches = false;
+                                        y * placed.Footprint.RowPitch + x * pixel_bytes;
+                    if (std::memcmp(pixel, expected, pixel_bytes) != 0) matches = false;
                 }
             }
             staging->Unmap(0, &empty);
@@ -433,14 +440,17 @@ static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
     }
 }
 
-static bool verify_native_target(HMODULE dll, const wchar_t* worker_path, uint32_t mode) {
-    const auto run = load<decltype(&vuma_adapter_shared_render_target_cycle)>(dll, "vuma_adapter_shared_render_target_cycle");
+static bool verify_native_target(HMODULE dll, const wchar_t* worker_path, uint32_t mode, bool floating) {
+    const auto symbol = floating ? "vuma_adapter_shared_render_target_rgba32f_cycle" :
+                                  "vuma_adapter_shared_render_target_cycle";
+    const auto run = load<decltype(&vuma_adapter_shared_render_target_cycle)>(dll, symbol);
     std::array<char, 32769> worker{};
     const int length = utf8(worker_path, worker);
     if (!run || length <= 1) return false;
     const auto key = std::string("Local\\VUMA-C-render-") + std::to_string(GetCurrentProcessId());
     const std::array<std::string, 3> names{key + "-image", key + "-ready", key + "-done"};
     NativeTarget target{};
+    target.floating = floating;
     for (size_t slot = 0; slot < names.size(); ++slot)
         target.names[slot].assign(names[slot].begin(), names[slot].end());
     const auto name = [](const std::string& value) {
@@ -448,22 +458,27 @@ static bool verify_native_target(HMODULE dll, const wchar_t* worker_path, uint32
     };
     std::array<uint8_t, 256> seed{};
     seed.fill(23);
+    std::array<float, 256> float_seed{};
+    float_seed.fill(0.25f);
+    const auto* initial = floating ? reinterpret_cast<const uint8_t*>(float_seed.data()) : seed.data();
+    const auto bytes = floating ? sizeof(float_seed) : seed.size();
     vuma_shared_render_target_request request{
         {reinterpret_cast<const uint8_t*>(worker.data()), static_cast<size_t>(length - 1)},
-        name(names[0]), name(names[1]), name(names[2]), 8, 8, seed.data(), seed.size(), 0
+        name(names[0]), name(names[1]), name(names[2]), 8, 8, initial, bytes, 0
     };
     const auto context = reinterpret_cast<uintptr_t>(&target);
     if (run(mode, &request, use_native_target, context) != VUMA_BUDGET_DENIED || target.count != 0)
         return false;
     request.local_cap = 65536;
-    request.initial_length = 255;
+    request.initial_length = bytes - 1;
     if (run(mode, &request, use_native_target, context) != VUMA_INVALID_ARGUMENT || target.count != 0)
         return false;
-    request.initial_length = seed.size();
+    request.initial_length = bytes;
     if (run(mode, &request, use_native_target, context) != VUMA_OK || target.count != 3 ||
         target.receipts != std::array<uint64_t, 3>{1, 0, 2})
         return false;
-    std::puts("native RGBA8 target | restored_bytes=256 | events=1,0,2 | budget_denied=verified");
+    std::printf("native %s target | restored_bytes=%zu | events=1,0,2 | budget_denied=verified\n",
+                floating ? "RGBA32F" : "RGBA8", bytes);
     return true;
 }
 
@@ -531,7 +546,8 @@ int wmain(int argc, wchar_t** argv) {
         if (!verify_live_shader_residency(dll, argv[9], argv[3], mode)) return 15;
         std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
-    if (argc == 11 && !verify_native_target(dll, argv[10], mode)) return 16;
+    if (argc == 11 && (!verify_native_target(dll, argv[10], mode, false) ||
+                       !verify_native_target(dll, argv[10], mode, true))) return 16;
     FreeLibrary(dll);
     std::printf("abi=1 bytes_verified=%zu fallback=verified invalid_length=verified debug_required=%d\n",
                 input.size(), mode == VUMA_D3D12_REQUIRE_DEBUG);
