@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Verify frame pixels copied from a VUMA-owned texture into a DXGI composition back buffer.
 - Verify a separate graphics client's vertex and pixel shader output across shared render-target migration.
 - Migrate a shared RGBA8 render target after a fenced write by a graphics client.
 - Preserve client pixel updates across eviction and restoration of a shared RGBA8 texture.

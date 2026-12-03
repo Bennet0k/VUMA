@@ -208,7 +208,7 @@ static UINT64 texture_cap(std::wstring_view text) {
 }
 
 enum class TextureLease { Shared, ImmutableCycle, CopyCycle, RenderCycle };
-enum class TextureWrite { None, Copy, Clear };
+enum class TextureWrite { None, Inspect, Copy, Clear };
 
 static D3D12_RESOURCE_DESC shared_texture_desc(UINT width, UINT height, bool render_target) {
     if (!width || !height) throw std::runtime_error("Empty shared texture");
@@ -382,7 +382,7 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
     DirectBatch batch(device);
     ComPtr<ID3D12Resource> upload;
     ComPtr<ID3D12DescriptorHeap> render_views;
-    if (write != TextureWrite::None) {
+    if (write == TextureWrite::Copy || write == TextureWrite::Clear) {
         const UINT x = dimension(argv[6]), y = dimension(argv[7]);
         const UINT width = dimension(argv[8]), height = dimension(argv[9]);
         if (!width || !height || x + width > desc.Width || y + height > desc.Height)
@@ -421,7 +421,7 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
     if (std::printf("VUMA-TEXTURE-CONSUMER/1\n%u\n", unsigned(hardware.debug_layer)) < 0 ||
         std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size())
         throw std::runtime_error("Report shared texture bytes");
-    check(consumer->Signal(ready), "Complete texture consumer use");
+    if (write != TextureWrite::Inspect) check(consumer->Signal(ready), "Complete texture consumer use");
     if (std::fflush(stdout) != 0) throw std::runtime_error("Flush shared texture reply");
 }
 
@@ -439,12 +439,13 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         const bool consume = (argc == 5 || argc == 6) && command == L"--consume-shared";
+        const bool inspect = argc == 6 && command == L"--inspect-shared";
         const bool patch = argc == 10 && command == L"--patch-shared";
         const bool clear = argc == 10 && command == L"--clear-shared";
-        if (consume || patch || clear) {
+        if (consume || inspect || patch || clear) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared texture streams binary");
-            const auto write = patch ? TextureWrite::Copy : clear ? TextureWrite::Clear : TextureWrite::None;
+            const auto write = patch ? TextureWrite::Copy : clear ? TextureWrite::Clear : inspect ? TextureWrite::Inspect : TextureWrite::None;
             consume_shared_texture(select_hardware(), argv, argc >= 6 ? texture_cap(argv[5]) : 1, write);
             return 0;
         }

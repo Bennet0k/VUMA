@@ -699,7 +699,7 @@ mod shared_texture_tests {
                 };
                 assert_eq!(result, expected);
             } else {
-                let args = ["--consume-shared", resource, producer, consumer, "2"];
+                let args = ["--inspect-shared", resource, producer, consumer, "2"];
                 let reply =
                     run_worker_with_reply_limit(worker, args, &[], image.len() as u64 + 64)?;
                 let header = if receipt.debug_layer {
@@ -708,6 +708,28 @@ mod shared_texture_tests {
                     b"VUMA-TEXTURE-CONSUMER/1\n0\n".as_slice()
                 };
                 assert_eq!(reply.strip_prefix(header), Some(expected.as_slice()));
+                let verify_present = std::env::var_os("VUMA_TEXTURE_VERIFY_PRESENT").is_some();
+                let command = if verify_present {
+                    "--present"
+                } else {
+                    "--copy-frame"
+                };
+                let args = [command, resource, producer, consumer];
+                let copied = run_worker_with_reply_limit(
+                    Path::new(&client),
+                    args,
+                    &[],
+                    image.len() as u64 + 64,
+                )?;
+                let header = format!(
+                    "swap_chain_copy=1 present={} debug={}\n",
+                    u8::from(verify_present),
+                    u8::from(receipt.debug_layer)
+                );
+                assert_eq!(
+                    copied.strip_prefix(header.as_bytes()),
+                    Some(expected.as_slice())
+                );
                 verified_draw = true;
             }
             Ok(())
@@ -715,7 +737,7 @@ mod shared_texture_tests {
         .unwrap();
         assert!(verified_draw);
         println!(
-            "shared RGBA8 shader draw | restored_bytes={} | drawn_pixels=55",
+            "shared RGBA8 shader draw | restored_bytes={} | drawn_pixels=55 | swap_chain_copy=verified",
             image.len()
         );
         println!("owned shared RGBA8 texture | verified_bytes={} | budget_denied=verified | retirement=verified", image.len());

@@ -70,6 +70,8 @@ Use `read_shared_range` to return actual output bytes from a shared buffer throu
 
 Native clients can resolve `vuma_adapter_shared_shader_groups` from the VUMA DLL. The source supplies a slot bitmask, or zero to end the session. The consumer receives the members in slot order and must finish GPU use and return all member fences. The receipt array is available only during the callback.
 
+The GPU texture suite checks a copy from a restored VUMA texture into a DXGI composition back buffer. It verifies the back-buffer bytes before confirming retirement. Use `scripts/test-gpu-texture.ps1 -RequireDebugLayer -VerifyPresent` to separately require DXGI presentation and back-buffer rotation.
+
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.
 
 Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.

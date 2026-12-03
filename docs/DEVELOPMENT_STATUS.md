@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- On GTX 1660 with the debug layer, a separate client copied the restored VUMA-owned frame into a two-buffer DXGI composition swap chain and verified all 2,812 back-buffer bytes. The client owns the swap chain and its diagnostic readback. The opt-in Present check exits from inside DXGI on this host with code 2173. Window-based and composition attempts both failed. Screen presentation remains unverified.
 - A separate graphics test process imported the shared target and used vertex and pixel shaders to draw a patterned rectangle. With the D3D12 debug layer on GTX 1660, VUMA preserved all 2,812 packed bytes across eviction and restoration, including the 55 shader-written pixels. The draw client used no GPU upload, vertex, or readback buffers. This is an offscreen fixture.
 - A separate D3D12 process used a VUMA-owned RGBA8 texture as a render target and cleared a 55-pixel rectangle. VUMA restored the texture and verified all 2,812 packed bytes on GTX 1660 with the debug layer. The test covers a render-target clear. Swap-chain presentation remains open.
 - A separate client process updated a 55-pixel rectangle in a VUMA-owned shared texture. On GTX 1660 with the debug layer, VUMA snapshotted completed writes before eviction and verified all 2,812 packed bytes after restoration, including pixels outside the rectangle. The snapshot adds an extra GPU readback, whose cost is unmeasured.

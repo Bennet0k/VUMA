@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
-param([switch]$RequireDebugLayer)
+param([switch]$RequireDebugLayer, [switch]$VerifyPresent)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'gpu-build.ps1')
 $root = Split-Path $PSScriptRoot -Parent
@@ -15,6 +15,7 @@ Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_texture_draw.cpp
 Build-VumaGpuShader -Source $drawShader -Output $vs -Profile vs_6_0 -EntryPoint vertex_main
 Build-VumaGpuShader -Source $drawShader -Output $ps -Profile ps_6_0 -EntryPoint pixel_main
 
+$previousPresent = $env:VUMA_TEXTURE_VERIFY_PRESENT
 $previousDraw = $env:VUMA_TEXTURE_DRAW_CLIENT
 $previousVs = $env:VUMA_TEXTURE_DRAW_VS
 $previousPs = $env:VUMA_TEXTURE_DRAW_PS
@@ -46,6 +47,7 @@ try {
         throw 'BC1 mip isolation failed verification.'
     }
     $bc1Mips
+    $env:VUMA_TEXTURE_VERIFY_PRESENT = if ($VerifyPresent) { '1' } else { $null }
     $env:VUMA_TEXTURE_DRAW_CLIENT = $drawClient
     $env:VUMA_TEXTURE_DRAW_VS = $vs
     $env:VUMA_TEXTURE_DRAW_PS = $ps
@@ -54,6 +56,7 @@ try {
     cargo test --locked -p vuma-d3d12 --lib texture::shared_texture_tests::shared_rgba8_texture_survives_independent_import_until_retirement -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Shared RGBA8 texture ownership verification failed.' }
 } finally {
+    $env:VUMA_TEXTURE_VERIFY_PRESENT = $previousPresent
     $env:VUMA_TEXTURE_DRAW_CLIENT = $previousDraw
     $env:VUMA_TEXTURE_DRAW_VS = $previousVs
     $env:VUMA_TEXTURE_DRAW_PS = $previousPs

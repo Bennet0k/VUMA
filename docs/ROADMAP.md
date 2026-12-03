@@ -168,6 +168,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Preserve a client-written RGBA8 texture rectangle and untouched pixels through eviction and restoration.
 - [x] Preserve a shared render target across eviction and restore after a fenced graphics clear.
 - [x] Preserve offscreen vertex and pixel shader output in an evicted and restored VUMA-owned render target.
+- [x] Copy a restored VUMA frame into a DXGI back buffer and verify the resulting pixels.
+- [ ] Verify swap-chain presentation on a supported desktop session.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

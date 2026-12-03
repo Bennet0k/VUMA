@@ -20,6 +20,7 @@ public:
 
     ID3D12GraphicsCommandList* commands() const { return list.Get(); }
     UINT64 last_fence() const { return completed; }
+    ID3D12CommandQueue* command_queue() const { return queue.Get(); }
 
     void reopen() {
         check(allocator->Reset(), "Reset completed allocator");
