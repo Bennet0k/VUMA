@@ -161,6 +161,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Expose grouped shader residency through the native adapter and verify admission and fencing from C++.
 - [x] Run grouped shaders through the native adapter and return results via VUMA-owned GPU readback.
 - [x] Verify grouped scheduling and output readback through the dynamically loaded DLL in an independent compute workload.
+- [x] Repeat the independent grouped compute check using the extracted Windows x64 release DLL and shared worker.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
