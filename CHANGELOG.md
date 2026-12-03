@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record independent runtime validation with two distinct compute pipelines under shared residency pressure.
 - Verify the independent compute workload with the extracted Windows x64 DLL and shared worker.
 - Record external compute validation through the dynamically loaded ABI 1 adapter.
 - Export VUMA-owned shared readback for native clients and preserve caller output on failure.
