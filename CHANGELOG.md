@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Migrate a shared RGBA8 render target after a fenced write by a graphics client.
 - Preserve client pixel updates across eviction and restoration of a shared RGBA8 texture.
 - Evict and restore a VUMA-owned shared RGBA8 texture between fenced consumer handoffs.
 - Allocate, seed, share, and retire a VUMA-owned single-mip RGBA8 D3D12 texture.

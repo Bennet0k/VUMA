@@ -31,6 +31,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- A separate D3D12 process used a VUMA-owned RGBA8 texture as a render target and cleared a 55-pixel rectangle. VUMA restored the texture and verified all 2,812 packed bytes on GTX 1660 with the debug layer. The test covers a render-target clear. Shader draws and swap-chain presentation remain open.
 - A separate client process updated a 55-pixel rectangle in a VUMA-owned shared texture. On GTX 1660 with the debug layer, VUMA snapshotted completed writes before eviction and verified all 2,812 packed bytes after restoration, including pixels outside the rectangle. The snapshot adds an extra GPU readback, whose cost is unmeasured.
 - The texture suite on GTX 1660 with the debug layer also verifies eviction and restoration of a shared immutable RGBA8 texture. VUMA rechecks all 2,812 packed bytes before signaling the second handoff. The first handoff without a consumer signal is rejected before eviction. Migration for graphics render targets and presentation remain open.
 - The texture hardware suite verifies a single 37 × 19 RGBA8 texture allocated and seeded by VUMA. A separate GPU process imports the shared texture, reads the 2,812 packed bytes and signals completion. The test also checks budget denial, missing completion fencing, and closed handles after retirement. The client owns the diagnostic readback in this fixture. Broader texture migration and presentation remain open.
