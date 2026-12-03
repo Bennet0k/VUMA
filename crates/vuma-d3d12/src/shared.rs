@@ -75,26 +75,63 @@ pub fn verify_shared_range(
     offset: u64,
     expected: &[u8],
 ) -> io::Result<SharedRead> {
+    let read = read_shared_range(worker, resource, fence, ready, offset, expected.len())?;
+    if read.bytes != expected {
+        return Err(invalid_reply());
+    }
+    Ok(SharedRead {
+        debug_layer: read.debug_layer,
+        owner_fence: read.owner_fence,
+        read_fence: read.read_fence,
+        bytes_verified: read.bytes.len(),
+    })
+}
+
+/// Bytes copied by VUMA from shared memory after a confirmed handoff.
+pub struct SharedRange {
+    pub debug_layer: bool,
+    pub owner_fence: u64,
+    pub read_fence: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Read up to 1 MiB from shared memory using VUMA-owned readback storage.
+/// The caller keeps the resource and fence alive and grants exclusive access
+/// in COMMON state until this call returns. Signal only after GPU writes finish.
+pub fn read_shared_range(
+    worker: &Path,
+    resource: &str,
+    fence: &str,
+    ready: u64,
+    offset: u64,
+    length: usize,
+) -> io::Result<SharedRange> {
     validate_handoff(resource, fence, ready)?;
-    if expected.is_empty()
-        || expected.len() > 1024 * 1024
-        || offset.checked_add(expected.len() as u64).is_none()
-    {
+    if !(1..=1024 * 1024).contains(&length) || offset.checked_add(length as u64).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid shared read range",
         ));
     }
-    let size = expected.len().to_string();
+    let size = length.to_string();
     let offset = offset.to_string();
     let ready_arg = ready.to_string();
     let reply = run_worker_with_reply_limit(
         worker,
         ["--read-span", &offset, &size, resource, fence, &ready_arg],
         &[],
-        expected.len() as u64 + 128,
+        length as u64 + 128,
     )?;
-    verify_reply(&reply, ready, expected)
+    let (debug_layer, owner_fence, bytes) = parse_shared_read(&reply, ready)?;
+    if bytes.len() != length {
+        return Err(invalid_reply());
+    }
+    Ok(SharedRange {
+        debug_layer,
+        owner_fence,
+        read_fence: 1,
+        bytes: bytes.to_vec(),
+    })
 }
 
 pub enum SharedMigration<'a> {
@@ -1489,14 +1526,8 @@ fn debug_value(value: &str) -> io::Result<bool> {
 }
 
 fn verify_reply(reply: &[u8], ready: u64, expected: &[u8]) -> io::Result<SharedRead> {
-    let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-READ/1")?;
-    let fields: Vec<_> = header.split_ascii_whitespace().collect();
-    let [debug, owner, "1"] = fields.as_slice() else {
-        return Err(invalid_reply());
-    };
-    let debug_layer = debug_value(debug)?;
-    let owner_fence = owner.parse::<u64>().map_err(|_| invalid_reply())?;
-    if owner_fence < ready || owner_fence == u64::MAX || bytes != expected {
+    let (debug_layer, owner_fence, bytes) = parse_shared_read(reply, ready)?;
+    if bytes != expected {
         return Err(invalid_reply());
     }
     Ok(SharedRead {
@@ -1505,6 +1536,20 @@ fn verify_reply(reply: &[u8], ready: u64, expected: &[u8]) -> io::Result<SharedR
         read_fence: 1,
         bytes_verified: bytes.len(),
     })
+}
+
+fn parse_shared_read(reply: &[u8], ready: u64) -> io::Result<(bool, u64, &[u8])> {
+    let (header, bytes) = shared_reply(reply, b"VUMA-SHARED-READ/1")?;
+    let fields: Vec<_> = header.split_ascii_whitespace().collect();
+    let [debug, owner, "1"] = fields.as_slice() else {
+        return Err(invalid_reply());
+    };
+    let debug_layer = debug_value(debug)?;
+    let owner_fence = owner.parse::<u64>().map_err(|_| invalid_reply())?;
+    if owner_fence < ready || owner_fence == u64::MAX {
+        return Err(invalid_reply());
+    }
+    Ok((debug_layer, owner_fence, bytes))
 }
 
 #[cfg(test)]
@@ -2858,14 +2903,15 @@ mod tests {
                 // Verify every member is importable before completing any handoff.
                 for member in members {
                     let [resource, producer, _] = buffers[member.slot].names;
-                    verify_shared_range(
+                    let read = read_shared_range(
                         worker,
                         resource,
                         producer,
                         member.ready,
                         0,
-                        &initial[member.slot],
+                        PAYLOAD_BYTES,
                     )?;
+                    assert_eq!(read.bytes, initial[member.slot]);
                 }
                 for member in members {
                     let [resource, producer, consumer] = buffers[member.slot].names;

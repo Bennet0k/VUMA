@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Return shared GPU output through VUMA-owned readback storage for runtime callers.
 - Admit multiple shader buffers together and keep requested resident buffers protected from eviction.
 - Run the standalone C bridge contract in Ubuntu CI and document the verified MSVC invocation.
 - Add an optional DXGI vendor check and per-check CSV timings to the hardware suite.
