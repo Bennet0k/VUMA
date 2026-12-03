@@ -5,6 +5,7 @@ use crate::{
     run_worker_with_reply_limit,
 };
 use std::{
+    collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
@@ -637,6 +638,8 @@ pub fn run_shader_resident_buffers(
 
 /// Drive a shader-writable session from live requests. Return None to retire
 /// all allocations. Each request must complete within the worker idle timeout.
+/// Every descriptor is checked before invoking either callback. Use distinct
+/// resource and fence names across the whole session, not just within a slot.
 pub fn run_live_shader_residency(
     worker: &Path,
     cap: u64,
@@ -701,6 +704,24 @@ fn schedule_shared_source(
             io::ErrorKind::InvalidInput,
             "expected 1 to 8 shared buffers",
         ));
+    }
+
+    let mut names = HashSet::with_capacity(buffers.len() * 3);
+    for buffer in buffers {
+        if !(PAYLOAD_BYTES..=1024 * 1024).contains(&buffer.initial.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "shared buffer requires a 4 KiB to 1 MiB initial payload",
+            ));
+        }
+        for name in buffer.names {
+            if !valid_name(name) || !names.insert(name) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid or repeated shared name in session descriptors",
+                ));
+            }
+        }
     }
 
     let progress = AtomicU64::new(0);
@@ -1431,6 +1452,79 @@ fn verify_reply(reply: &[u8], ready: u64, expected: &[u8]) -> io::Result<SharedR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_invalid_shared_descriptors_before_the_first_request() {
+        let payload = vec![0; PAYLOAD_BYTES];
+        let good = SharedBufferRequest {
+            names: ["buffer-0", "ready-0", "done-0"],
+            initial: &payload,
+        };
+        let oversized_name = "x".repeat(241);
+        let invalid = [
+            SharedBufferRequest {
+                names: ["buffer-1", "ready-1", "buffer-0"],
+                initial: &payload,
+            },
+            SharedBufferRequest {
+                names: ["buffer-1", "ready-1", "ready-1"],
+                initial: &payload,
+            },
+            SharedBufferRequest {
+                names: ["buffer-1", &oversized_name, "done-1"],
+                initial: &payload,
+            },
+            SharedBufferRequest {
+                names: ["buffer-1", "ready-1", "done-1"],
+                initial: &payload[..PAYLOAD_BYTES - 1],
+            },
+        ];
+        for bad in invalid {
+            let source_called = std::cell::Cell::new(false);
+            let result = run_live_shader_residency(
+                Path::new("unused-worker"),
+                65_536,
+                &[SharedBufferRequest { ..good }, bad],
+                || {
+                    source_called.set(true);
+                    Ok(None)
+                },
+                |_, _| unreachable!("no handoff is possible"),
+                |_| unreachable!("no eviction is possible"),
+            );
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+            assert!(!source_called.get());
+        }
+    }
+
+    #[test]
+    fn distinct_shared_descriptors_allow_a_clean_empty_session() {
+        let payload = vec![0; PAYLOAD_BYTES];
+        let buffers = [
+            SharedBufferRequest {
+                names: ["buffer", "ready", "done"],
+                initial: &payload,
+            },
+            SharedBufferRequest {
+                names: ["Buffer", "Ready", "Done"],
+                initial: &payload,
+            },
+        ];
+        let mut source_calls = 0;
+        run_live_shader_residency(
+            Path::new("unused-worker"),
+            65_536,
+            &buffers,
+            || {
+                source_calls += 1;
+                Ok(None)
+            },
+            |_, _| unreachable!("no handoff was requested"),
+            |_| unreachable!("nothing is resident"),
+        )
+        .unwrap();
+        assert_eq!(source_calls, 1);
+    }
 
     #[test]
     #[ignore = "requires two native processes and a D3D12 hardware adapter"]

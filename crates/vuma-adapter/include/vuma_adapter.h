@@ -134,6 +134,8 @@ typedef uint32_t (*vuma_shared_next_slot)(uintptr_t context);
 typedef uint32_t (*vuma_shared_shader_use)(uintptr_t context, uint32_t slot, uint64_t ready);
 
 /*
+ * Use distinct resource and fence names across the entire descriptor array.
+ * Invalid descriptors are rejected before either callback is invoked.
  * Both callbacks run on the calling thread. Return UINT32_MAX from next_slot
  * to finish. Return nonzero from use_buffer to abort. On success, finish GPU
  * use, transition to COMMON, signal the consumer fence and close imports.
