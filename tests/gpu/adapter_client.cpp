@@ -190,11 +190,26 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
     return run(mode, &request, consume_shared, context) == VUMA_OK && client.calls == 2;
 }
 
+struct GroupShader {
+    decltype(&vuma_adapter_shared_read) read;
+    const vuma_shared_shader_session& request;
+    uint32_t mode;
+    Hardware hardware;
+    WorkloadPipeline pipeline;
+    DirectBatch queue;
+
+    GroupShader(decltype(read) read_export, const vuma_shared_shader_session& session,
+                uint32_t selected_mode, const wchar_t* shader)
+        : read(read_export), request(session), mode(selected_mode), hardware(select_hardware()),
+          pipeline(workload_pipeline(hardware.device.Get(), shader)), queue(hardware.device.Get()) {}
+};
+
 struct LiveClient {
     std::array<SharedClient, 2> buffers;
     std::array<uint32_t, 4> requests{0, 1, 0, 1};
     size_t cursor = 0;
     DWORD thread = GetCurrentThreadId();
+    GroupShader* group = nullptr;
 };
 
 static uint32_t next_live_slot(uintptr_t context) {
@@ -223,13 +238,61 @@ static uint32_t next_live_group(uintptr_t context) {
 static uint32_t use_live_group(uintptr_t context, const vuma_shared_shader_member* members, size_t count) {
     if (count != 2 || members[0].slot != 0 || members[1].slot != 1 ||
         members[0].reserved != 0 || members[1].reserved != 0) return 1;
-    for (size_t i = 0; i < count; ++i) {
-        if (use_live_slot(context, members[i].slot, members[i].ready) != 0) return 1;
+    auto& client = *reinterpret_cast<LiveClient*>(context);
+    if (!client.group || client.thread != GetCurrentThreadId() ||
+        client.cursor + count > client.requests.size()) return 1;
+    auto& group = *client.group;
+    auto* device = group.hardware.device.Get();
+    try {
+        std::array<ComPtr<ID3D12Resource>, 2> resources;
+        std::array<ComPtr<ID3D12Fence>, 2> done;
+        if (group.queue.last_fence()) group.queue.reopen();
+        auto* list = group.queue.commands();
+        list->SetPipelineState(group.pipeline.pipeline.Get());
+        for (size_t i = 0; i < count; ++i) {
+            auto& state = client.buffers[i];
+            if (members[i].ready != state.calls + 1) return 1;
+            const auto producer = open_client_object<ID3D12Fence>(device, state.producer);
+            if (producer->GetCompletedValue() != members[i].ready) return 1;
+            resources[i] = open_client_object<ID3D12Resource>(device, state.resource);
+            done[i] = open_client_object<ID3D12Fence>(device, state.consumer);
+            transition(list, resources[i].Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            record_workload(list, resources[i].Get(), group.pipeline.root.Get());
+            transition(list, resources[i].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        }
+        group.queue.finish();
+        if (group.hardware.debug_layer) validate_debug_messages(device);
+        for (size_t i = 0; i < count; ++i) {
+            check(done[i]->Signal(members[i].ready), "Signal grouped shader completion");
+            resources[i].Reset();
+            done[i].Reset();
+            const auto& descriptor = group.request.buffers[i];
+            vuma_shared_read_request read_request{
+                group.request.worker, descriptor.resource, descriptor.consumer, members[i].ready, 0
+            };
+            Bytes output{};
+            output.fill(0x5a);
+            const auto before = output;
+            read_request.offset = UINT64_MAX;
+            if (group.read(group.mode, &read_request, output.data(), output.size()) != VUMA_INVALID_ARGUMENT ||
+                output != before) return 1;
+            read_request.offset = 0;
+            if (group.read(group.mode, &read_request, output.data(), output.size()) != VUMA_OK) return 1;
+            auto& state = client.buffers[i];
+            for (size_t byte = 0; byte < 2048; ++byte) ++state.expected[byte];
+            for (size_t byte = 1024; byte < 3072; ++byte) state.expected[byte] ^= 0xa5;
+            if (output != state.expected) return 1;
+            ++state.calls;
+        }
+        client.cursor += count;
+        return 0;
+    } catch (const std::exception&) {
+        return 1;
     }
-    return 0;
 }
 
-static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path) {
+static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path,
+                                         const wchar_t* shader, uint32_t mode) {
     const auto run = load<decltype(&vuma_adapter_shared_shader_live)>(dll, "vuma_adapter_shared_shader_live");
     std::array<char, 32769> worker{};
     const int length = utf8(worker_path, worker);
@@ -270,7 +333,8 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
         return false;
     std::puts("native live shader residency | slots=2 | handoffs=4 | budget_denied=verified");
     const auto run_groups = load<decltype(&vuma_adapter_shared_shader_groups)>(dll, "vuma_adapter_shared_shader_groups");
-    if (!run_groups) return false;
+    const auto read = load<decltype(&vuma_adapter_shared_read)>(dll, "vuma_adapter_shared_read");
+    if (!run_groups || !read) return false;
     client.cursor = 0;
     for (auto& buffer : client.buffers) buffer.calls = 0;
     if (run_groups(&request, next_live_group, use_live_group, context) != VUMA_BUDGET_DENIED ||
@@ -279,9 +343,14 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
     if (run_groups(&request, invalid_mask, use_live_group, context) != VUMA_INVALID_ARGUMENT ||
         client.cursor != 0) return false;
     request.local_cap = 2 * 65536;
+    const std::array<Bytes, 2> seeds{client.buffers[0].expected, client.buffers[1].expected};
+    for (size_t slot = 0; slot < buffers.size(); ++slot) buffers[slot].initial = seeds[slot].data();
+    GroupShader group(read, request, mode, shader);
+    if (mode == VUMA_D3D12_REQUIRE_DEBUG && !group.hardware.debug_layer) return false;
+    client.group = &group;
     if (run_groups(&request, next_live_group, use_live_group, context) != VUMA_OK ||
         client.cursor != 4 || client.buffers[0].calls != 2 || client.buffers[1].calls != 2) return false;
-    std::puts("native shader groups | groups=2 | handoffs=4 | budget_denied=verified | invalid_mask=verified");
+    std::puts("native shader groups | groups=2 | dispatches=8 | VUMA_readback_bytes=16384 | budget_denied=verified | invalid_mask=verified");
     return true;
 }
 
@@ -346,7 +415,7 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (argc == 10) {
         if (!verify_shared_allocation(dll, argv[9], mode)) return 14;
-        if (!verify_live_shader_residency(dll, argv[9])) return 15;
+        if (!verify_live_shader_residency(dll, argv[9], argv[3], mode)) return 15;
         std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
     FreeLibrary(dll);

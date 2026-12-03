@@ -64,6 +64,8 @@ Native programs can use `vuma_adapter_shared_shader_live` from the adapter heade
 
 See the [draft external runtime bridge and acceptance checklist](LIVE_RUNTIME_HANDOFF.md) for a minimal integration slice.
 
+Native clients can call `vuma_adapter_shared_read` after completing GPU work and signaling the consumer fence. Supply the resource name, fence name and value, byte offset, and CPU output storage. VUMA owns the GPU readback storage and updates the caller's output only on success.
+
 Use `read_shared_range` to return actual output bytes from a shared buffer through VUMA-owned readback storage. Wait for the runtime's consumer fence and keep the range exclusively available in COMMON until the readback has finished. The existing `verify_shared_range` service still checks against caller-provided expected bytes.
 
 Native clients can resolve `vuma_adapter_shared_shader_groups` from the VUMA DLL. The source supplies a slot bitmask, or zero to end the session. The consumer receives the members in slot order and must finish GPU use and return all member fences. The receipt array is available only during the callback.

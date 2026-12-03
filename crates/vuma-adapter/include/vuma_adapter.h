@@ -145,6 +145,21 @@ uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* reque
                                         vuma_shared_next_slot next_slot,
                                         vuma_shared_shader_use use_buffer, uintptr_t context);
 
+typedef struct vuma_shared_read_request {
+    vuma_shared_name worker;
+    vuma_shared_name resource;
+    vuma_shared_name fence;
+    uint64_t ready;
+    uint64_t offset;
+} vuma_shared_read_request;
+
+/* Read 1 byte to 1 MiB using VUMA-owned readback storage. Keep the resource
+ * exclusively available in COMMON and signal its fence after GPU writes.
+ * Output must be writable and separate from the immutable inputs. It is
+ * only updated on success. Use VUMA_D3D12 or VUMA_D3D12_REQUIRE_DEBUG. */
+uint32_t vuma_adapter_shared_read(uint32_t mode, const vuma_shared_read_request* request,
+                                  uint8_t* output, size_t length);
+
 typedef struct vuma_shared_shader_member {
     uint32_t slot;
     uint32_t reserved;

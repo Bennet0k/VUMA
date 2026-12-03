@@ -7,8 +7,8 @@ use super::{
 use std::{io, panic::catch_unwind, path::Path};
 use vuma_core::workload::PAYLOAD_BYTES;
 use vuma_d3d12::shared::{
-    run_live_shader_groups, run_live_shader_residency, with_fenced_shared_buffer,
-    SharedBufferRequest,
+    read_shared_range, run_live_shader_groups, run_live_shader_residency,
+    with_fenced_shared_buffer, SharedBufferRequest,
 };
 
 const BUDGET_DENIED: u32 = 7;
@@ -189,6 +189,75 @@ pub unsafe extern "C" fn vuma_adapter_shared_shader_live(
             )
         })
     }
+}
+
+#[repr(C)]
+pub struct SharedReadRequest {
+    pub worker: SharedName,
+    pub resource: SharedName,
+    pub fence: SharedName,
+    pub ready: u64,
+    pub offset: u64,
+}
+
+/// Copy shared GPU output through VUMA-owned readback storage. Failure leaves
+/// the caller's output unchanged.
+///
+/// # Safety
+///
+/// The request must be aligned with live, immutable name inputs. Output must
+/// point to `length` bytes of exclusive writable storage disjoint from the
+/// request and name ranges. Hold the resource and fence alive and keep the
+/// buffer in COMMON, with no competing GPU operations, throughout the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_read(
+    mode: u32,
+    request: *const SharedReadRequest,
+    output: *mut u8,
+    length: usize,
+) -> u32 {
+    if request.is_null()
+        || !request.is_aligned()
+        || output.is_null()
+        || !(1..=1024 * 1024).contains(&length)
+        || !matches!(mode, D3D12 | D3D12_REQUIRE_DEBUG)
+    {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        // SAFETY: the C contract guarantees a live initialized request.
+        let request = unsafe { &*request };
+        let get_name = |name: SharedName| {
+            if name.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&name.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the bounded input range is readable and immutable under the C contract.
+            unsafe { copy_path(name.bytes, name.length) }
+        };
+        let worker = get_name(request.worker)?;
+        let resource = get_name(request.resource)?;
+        let fence = get_name(request.fence)?;
+        let read = read_shared_range(
+            Path::new(&worker),
+            &resource,
+            &fence,
+            request.ready,
+            request.offset,
+            length,
+        )
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
+            io::ErrorKind::InvalidData => VERIFY_ERROR,
+            _ => HARDWARE_ERROR,
+        })?;
+        if mode == D3D12_REQUIRE_DEBUG && !read.debug_layer {
+            return Err(HARDWARE_ERROR);
+        }
+        // SAFETY: the caller supplies exclusive writable storage of this length.
+        // The worker returned exactly that length in a distinct owned allocation.
+        unsafe { std::ptr::copy_nonoverlapping(read.bytes.as_ptr(), output, length) };
+        Ok(())
+    }))
 }
 
 #[repr(C)]

@@ -159,6 +159,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify repeated dispatches in one external compute session with one runtime queue and VUMA-managed residency and retirement.
 - [x] Alternate two differently sized compute jobs in one external runtime session and verify preserved output and retirement under pressure.
 - [x] Expose grouped shader residency through the native adapter and verify admission and fencing from C++.
+- [x] Run grouped shaders through the native adapter and return results via VUMA-owned GPU readback.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
