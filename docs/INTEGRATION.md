@@ -70,6 +70,8 @@ Use `read_shared_range` to return actual output bytes from a shared buffer throu
 
 Native clients can resolve `vuma_adapter_shared_shader_groups` from the VUMA DLL. The source supplies a slot bitmask, or zero to end the session. The consumer receives the members in slot order and must finish GPU use and return all member fences. The receipt array is available only during the callback.
 
+Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.
+
 Use `cycle_shared_rgba8` for one residency cycle of an immutable texture. VUMA requires the first consumer signal before eviction, checks fresh DXGI headroom before restoration, and compares the entire restored payload before signaling the second handoff. Only unrelated work may run during the evicted callback.
 
 Use `vuma_d3d12::texture::with_shared_rgba8` with the native texture worker to lease a VUMA-owned single-mip RGBA8 texture on the same D3D12 adapter. Pass packed input bytes and a byte cap. Wait for the producer fence, finish all GPU use, return the texture to COMMON, signal the dedicated consumer fence, and close imports before returning.

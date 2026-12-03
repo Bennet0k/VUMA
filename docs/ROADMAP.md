@@ -165,6 +165,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Alternate two distinct compute pipelines on one runtime queue with VUMA handling allocation, residency, readback, and retirement for their shared buffers.
 - [x] Allocate and retire one VUMA-owned RGBA8 texture across a fenced D3D12 handoff.
 - [x] Evict and restore a fenced shared RGBA8 texture and verify all restored pixels before the next handoff.
+- [x] Preserve a client-written RGBA8 texture rectangle and untouched pixels through eviction and restoration.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

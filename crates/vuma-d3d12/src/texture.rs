@@ -35,12 +35,20 @@ pub fn with_shared_rgba8(
     use_texture: impl FnOnce(&SharedTexture) -> io::Result<()> + Send,
 ) -> io::Result<()> {
     let mut use_texture = Some(use_texture);
-    shared_rgba8(worker, names, layout, cap, initial, false, |event| {
-        let SharedTextureEvent::Resident(texture) = event else {
-            return Err(invalid_reply());
-        };
-        use_texture.take().ok_or_else(invalid_reply)?(texture)
-    })
+    shared_rgba8(
+        worker,
+        names,
+        layout,
+        cap,
+        initial,
+        TextureMode::Lease,
+        |event| {
+            let SharedTextureEvent::Resident(texture) = event else {
+                return Err(invalid_reply());
+            };
+            use_texture.take().ok_or_else(invalid_reply)?(texture)
+        },
+    )
 }
 
 pub enum SharedTextureEvent<'a> {
@@ -60,7 +68,44 @@ pub fn cycle_shared_rgba8(
     initial: &[u8],
     step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
-    shared_rgba8(worker, names, layout, cap, initial, true, step)
+    shared_rgba8(
+        worker,
+        names,
+        layout,
+        cap,
+        initial,
+        TextureMode::Immutable,
+        step,
+    )
+}
+
+/// Migrate the latest contents of a copy-writable RGBA8 texture. VUMA
+/// captures completed writes before eviction and verifies them after restore.
+/// The consumer completion and COMMON-state contract is unchanged.
+pub fn cycle_writable_rgba8(
+    worker: &Path,
+    names: [&str; 3],
+    layout: Rgba8Layout,
+    cap: u64,
+    initial: &[u8],
+    step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    shared_rgba8(
+        worker,
+        names,
+        layout,
+        cap,
+        initial,
+        TextureMode::Writable,
+        step,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum TextureMode {
+    Lease,
+    Immutable,
+    Writable,
 }
 
 fn shared_rgba8(
@@ -69,7 +114,7 @@ fn shared_rgba8(
     layout: Rgba8Layout,
     cap: u64,
     initial: &[u8],
-    cycle: bool,
+    mode: TextureMode,
     mut step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
     let [resource, producer, consumer] = names;
@@ -86,10 +131,10 @@ fn shared_rgba8(
     run_worker_conversation(
         worker,
         [
-            if cycle {
-                "--cycle-shared"
-            } else {
-                "--allocate-shared"
+            match mode {
+                TextureMode::Lease => "--allocate-shared",
+                TextureMode::Immutable => "--cycle-shared",
+                TextureMode::Writable => "--cycle-shared-writable",
             },
             &width,
             &height,
@@ -127,7 +172,7 @@ fn shared_rgba8(
                 ready: 1,
             };
             let mut client_result = step(SharedTextureEvent::Resident(&receipt));
-            if cycle && client_result.is_ok() {
+            if !matches!(mode, TextureMode::Lease) && client_result.is_ok() {
                 input.write_all(b"E")?;
                 input.flush()?;
                 if shared_line(&mut reader)? != b"evicted\n" {
@@ -492,6 +537,65 @@ mod shared_texture_tests {
             .contains("completed consumer fence"));
         println!(
             "shared RGBA8 cycle | restored_bytes={} | unsignaled_eviction=rejected",
+            image.len()
+        );
+        let replacement: Vec<_> = image.iter().map(|&byte| byte ^ 0xa5).collect();
+        let rect = Rect {
+            x: 7,
+            y: 3,
+            width: 11,
+            height: 5,
+        };
+        let mut expected = image.clone();
+        layout
+            .patch_packed(&mut expected, &replacement, rect)
+            .unwrap();
+        let mut restored = false;
+        cycle_writable_rgba8(worker, names, layout, 65536, &image, |event| {
+            let SharedTextureEvent::Resident(receipt) = event else {
+                return Ok(());
+            };
+            let (reply, after_restore) = if receipt.ready == 1 {
+                let args = [
+                    "--patch-shared",
+                    resource,
+                    producer,
+                    consumer,
+                    "1",
+                    "7",
+                    "3",
+                    "11",
+                    "5",
+                ];
+                (
+                    run_worker_with_reply_limit(
+                        worker,
+                        args,
+                        &replacement,
+                        image.len() as u64 + 64,
+                    )?,
+                    false,
+                )
+            } else {
+                let args = ["--consume-shared", resource, producer, consumer, "2"];
+                (
+                    run_worker_with_reply_limit(worker, args, &[], image.len() as u64 + 64)?,
+                    true,
+                )
+            };
+            let debug_header = if receipt.debug_layer {
+                b"VUMA-TEXTURE-CONSUMER/1\n1\n".as_slice()
+            } else {
+                b"VUMA-TEXTURE-CONSUMER/1\n0\n".as_slice()
+            };
+            assert_eq!(reply.strip_prefix(debug_header), Some(expected.as_slice()));
+            restored |= after_restore;
+            Ok(())
+        })
+        .unwrap();
+        assert!(restored);
+        println!(
+            "writable shared RGBA8 cycle | restored_bytes={} | updated_pixels=55",
             image.len()
         );
         println!("owned shared RGBA8 texture | verified_bytes={} | budget_denied=verified | retirement=verified", image.len());

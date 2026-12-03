@@ -236,8 +236,31 @@ struct SharedTextureCopy {
             throw std::runtime_error("Invalid shared texture footprint");
     }
 
+    void seed(ID3D12Resource* upload, const std::vector<unsigned char>& packed) const {
+        const D3D12_RANGE empty{0, 0}, span{0, size};
+        void* mapped = nullptr;
+        check(upload->Map(0, &empty, &mapped), "Map shared texture upload");
+        for (UINT row = 0; row < height; ++row)
+            std::memcpy(static_cast<unsigned char*>(mapped) + size_t{row} * placed.Footprint.RowPitch,
+                        packed.data() + size_t{row} * row_bytes, row_bytes);
+        upload->Unmap(0, &span);
+    }
+
+    std::vector<unsigned char> packed(ID3D12Resource* readback) const {
+        std::vector<unsigned char> bytes(row_bytes * height);
+        const D3D12_RANGE empty{0, 0}, span{0, size};
+        void* mapped = nullptr;
+        check(readback->Map(0, &span, &mapped), "Map shared texture readback");
+        for (UINT row = 0; row < height; ++row)
+            std::memcpy(bytes.data() + size_t{row} * row_bytes,
+                        static_cast<const unsigned char*>(mapped) + size_t{row} * placed.Footprint.RowPitch,
+                        row_bytes);
+        readback->Unmap(0, &empty);
+        return bytes;
+    }
+
     void transfer(ID3D12GraphicsCommandList* list, ID3D12Resource* image,
-                  ID3D12Resource* staging, bool upload) const {
+                  ID3D12Resource* staging, bool upload, const D3D12_BOX* region = nullptr) const {
         D3D12_TEXTURE_COPY_LOCATION native{};
         native.pResource = image;
         native.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -247,12 +270,13 @@ struct SharedTextureCopy {
         linear.PlacedFootprint = placed;
         const auto state = upload ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
         transition(list, image, D3D12_RESOURCE_STATE_COMMON, state);
-        list->CopyTextureRegion(upload ? &native : &linear, 0, 0, 0, upload ? &linear : &native, nullptr);
+        list->CopyTextureRegion(upload ? &native : &linear, region ? region->left : 0,
+                                region ? region->top : 0, 0, upload ? &linear : &native, region);
         transition(list, image, state, D3D12_RESOURCE_STATE_COMMON);
     }
 };
 
-static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bool cycle) {
+static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bool cycle, bool capture_writes) {
     auto* device = hardware.device.Get();
     const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]));
     const auto cap = texture_cap(argv[4]);
@@ -279,13 +303,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bo
                                           nullptr, IID_PPV_ARGS(&image)), "Allocate shared texture");
     const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                D3D12_RESOURCE_FLAG_NONE, copy.size);
-    const D3D12_RANGE empty{0, 0}, span{0, copy.size};
-    void* mapped = nullptr;
-    check(upload->Map(0, &empty, &mapped), "Map shared texture upload");
-    for (UINT row = 0; row < copy.height; ++row)
-        std::memcpy(static_cast<unsigned char*>(mapped) + size_t{row} * copy.placed.Footprint.RowPitch,
-                    packed.data() + size_t{row} * copy.row_bytes, copy.row_bytes);
-    upload->Unmap(0, &span);
+    copy.seed(upload.Get(), packed);
     DirectBatch batch(device);
     copy.transfer(batch.commands(), image.Get(), upload.Get(), true);
     batch.finish();
@@ -307,6 +325,14 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bo
     if (cycle && command == 'E') {
         if (consumer->GetCompletedValue() != 1)
             throw std::runtime_error("Shared texture eviction requires the completed consumer fence");
+        const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                     D3D12_RESOURCE_FLAG_NONE, copy.size);
+        if (capture_writes) {
+            batch.reopen();
+            copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
+            batch.finish();
+            packed = copy.packed(readback.Get());
+        }
         ID3D12Pageable* pages[]{image.Get()};
         check(device->Evict(1, pages), "Evict shared RGBA8 texture");
         if (std::puts("evicted") == EOF || std::fflush(stdout) != 0)
@@ -316,20 +342,11 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bo
         if (command != 'R' || !local_has_space(query(adapter.Get()), info.SizeInBytes))
             throw std::runtime_error("Shared texture restoration could not be admitted");
         check(device->MakeResident(1, pages), "Restore shared RGBA8 texture");
-        const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
-                                     D3D12_RESOURCE_FLAG_NONE, copy.size);
         batch.reopen();
         copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
         batch.finish();
-        check(readback->Map(0, &span, &mapped), "Map restored texture bytes");
-        bool matches = true;
-        for (UINT row = 0; row < copy.height; ++row) {
-            matches = matches && std::memcmp(static_cast<const unsigned char*>(mapped) +
-                size_t{row} * copy.placed.Footprint.RowPitch, packed.data() + size_t{row} * copy.row_bytes,
-                copy.row_bytes) == 0;
-        }
-        readback->Unmap(0, &empty);
-        if (!matches) throw std::runtime_error("Restored shared texture data differs");
+        if (copy.packed(readback.Get()) != packed)
+            throw std::runtime_error("Restored shared texture data differs");
         if (hardware.debug_layer) validate_debug_messages(device);
         ready = 2;
         check(producer->Signal(ready), "Publish restored texture");
@@ -343,7 +360,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, bo
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared texture retirement");
 }
 
-static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UINT64 ready) {
+static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UINT64 ready, bool patch) {
     auto* device = hardware.device.Get();
     const auto image = open_texture_object<ID3D12Resource>(device, argv[2]);
     const auto producer = open_texture_object<ID3D12Fence>(device, argv[3]);
@@ -359,19 +376,29 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
     const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                  D3D12_RESOURCE_FLAG_NONE, copy.size);
     DirectBatch batch(device);
+    ComPtr<ID3D12Resource> upload;
+    if (patch) {
+        const UINT x = dimension(argv[6]), y = dimension(argv[7]);
+        const UINT width = dimension(argv[8]), height = dimension(argv[9]);
+        if (!width || !height || x + width > desc.Width || y + height > desc.Height)
+            throw std::runtime_error("Invalid shared texture patch rectangle");
+        std::vector<unsigned char> replacement(copy.row_bytes * copy.height);
+        if (std::fread(replacement.data(), 1, replacement.size(), stdin) != replacement.size() ||
+            std::fgetc(stdin) != EOF || std::ferror(stdin))
+            throw std::runtime_error("Read shared texture patch");
+        upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                        D3D12_RESOURCE_FLAG_NONE, copy.size);
+        copy.seed(upload.Get(), replacement);
+        const D3D12_BOX region{x, y, 0, x + width, y + height, 1};
+        copy.transfer(batch.commands(), image.Get(), upload.Get(), true, &region);
+    }
     copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
     batch.finish();
     if (hardware.debug_layer) validate_debug_messages(device);
-    const D3D12_RANGE empty{0, 0}, span{0, copy.size};
-    void* mapped = nullptr;
-    check(readback->Map(0, &span, &mapped), "Map shared texture readback");
-    bool sent = std::printf("VUMA-TEXTURE-CONSUMER/1\n%u\n", unsigned(hardware.debug_layer)) >= 0;
-    for (UINT row = 0; sent && row < copy.height; ++row) {
-        const auto* start = static_cast<const unsigned char*>(mapped) + size_t{row} * copy.placed.Footprint.RowPitch;
-        sent = std::fwrite(start, 1, copy.row_bytes, stdout) == copy.row_bytes;
-    }
-    readback->Unmap(0, &empty);
-    if (!sent) throw std::runtime_error("Report shared texture bytes");
+    const auto bytes = copy.packed(readback.Get());
+    if (std::printf("VUMA-TEXTURE-CONSUMER/1\n%u\n", unsigned(hardware.debug_layer)) < 0 ||
+        std::fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size())
+        throw std::runtime_error("Report shared texture bytes");
     check(consumer->Signal(ready), "Complete texture consumer use");
     if (std::fflush(stdout) != 0) throw std::runtime_error("Flush shared texture reply");
 }
@@ -379,14 +406,16 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
 int wmain(int argc, wchar_t** argv) {
     try {
         const bool shared_allocate = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-shared";
-        const bool shared_cycle = argc == 8 && std::wstring_view(argv[1]) == L"--cycle-shared";
+        const bool writable_cycle = argc == 8 && std::wstring_view(argv[1]) == L"--cycle-shared-writable";
+        const bool shared_cycle = writable_cycle || (argc == 8 && std::wstring_view(argv[1]) == L"--cycle-shared");
+        const bool shared_patch = argc == 10 && std::wstring_view(argv[1]) == L"--patch-shared";
         const bool shared_consume = (argc == 5 || argc == 6) && std::wstring_view(argv[1]) == L"--consume-shared";
-        if (shared_allocate || shared_cycle || shared_consume) {
+        if (shared_allocate || shared_cycle || shared_consume || shared_patch) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared texture streams binary");
             const auto hardware = select_hardware();
-            if (shared_consume) consume_shared_texture(hardware, argv, argc == 6 ? texture_cap(argv[5]) : 1);
-            else allocate_shared_texture(hardware, argv, shared_cycle);
+            if (shared_consume || shared_patch) consume_shared_texture(hardware, argv, argc >= 6 ? texture_cap(argv[5]) : 1, shared_patch);
+            else allocate_shared_texture(hardware, argv, shared_cycle, writable_cycle);
             return 0;
         }
         const bool bc1_mips = argc == 6 && std::wstring_view(argv[1]) == L"--bc1-mips";
