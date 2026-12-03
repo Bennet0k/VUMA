@@ -30,9 +30,14 @@ function Build-VumaGpuProgram {
 }
 
 function Build-VumaGpuShader {
-    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Output)
+    param(
+        [Parameter(Mandatory)][string]$Source,
+        [Parameter(Mandatory)][string]$Output,
+        [string]$Profile = 'cs_6_0',
+        [string]$EntryPoint = 'main'
+    )
     [void][IO.Directory]::CreateDirectory((Split-Path $Output -Parent))
-    dxc -WX -T cs_6_0 -E main -Fo $Output $Source
+    dxc -WX -T $Profile -E $EntryPoint -Fo $Output $Source
     if ($LASTEXITCODE -ne 0) { throw "DXC compilation failed for $Source." }
 }
 

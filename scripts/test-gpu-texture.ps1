@@ -7,6 +7,17 @@ $root = Split-Path $PSScriptRoot -Parent
 $worker = Join-Path $root 'target/gpu-texture/worker.exe'
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/texture_worker.cpp') -Output $worker
 
+$drawClient = Join-Path $root 'target/gpu-texture/draw-client.exe'
+$vs = Join-Path $root 'target/gpu-texture/draw-vs.dxil'
+$ps = Join-Path $root 'target/gpu-texture/draw-ps.dxil'
+$drawShader = Join-Path $root 'tests/gpu/shared_texture_draw.hlsl'
+Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/shared_texture_draw.cpp') -Output $drawClient
+Build-VumaGpuShader -Source $drawShader -Output $vs -Profile vs_6_0 -EntryPoint vertex_main
+Build-VumaGpuShader -Source $drawShader -Output $ps -Profile ps_6_0 -EntryPoint pixel_main
+
+$previousDraw = $env:VUMA_TEXTURE_DRAW_CLIENT
+$previousVs = $env:VUMA_TEXTURE_DRAW_VS
+$previousPs = $env:VUMA_TEXTURE_DRAW_PS
 $previousWorker = $env:VUMA_TEXTURE_WORKER
 $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
 Push-Location $root
@@ -35,11 +46,17 @@ try {
         throw 'BC1 mip isolation failed verification.'
     }
     $bc1Mips
+    $env:VUMA_TEXTURE_DRAW_CLIENT = $drawClient
+    $env:VUMA_TEXTURE_DRAW_VS = $vs
+    $env:VUMA_TEXTURE_DRAW_PS = $ps
     $env:VUMA_TEXTURE_WORKER = $worker
     $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
     cargo test --locked -p vuma-d3d12 --lib texture::shared_texture_tests::shared_rgba8_texture_survives_independent_import_until_retirement -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Shared RGBA8 texture ownership verification failed.' }
 } finally {
+    $env:VUMA_TEXTURE_DRAW_CLIENT = $previousDraw
+    $env:VUMA_TEXTURE_DRAW_VS = $previousVs
+    $env:VUMA_TEXTURE_DRAW_PS = $previousPs
     $env:VUMA_TEXTURE_WORKER = $previousWorker
     $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
     Pop-Location

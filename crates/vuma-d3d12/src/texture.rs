@@ -666,6 +666,58 @@ mod shared_texture_tests {
             "shared RGBA8 render target | restored_bytes={} | cleared_pixels=55",
             image.len()
         );
+        let client = std::env::var_os("VUMA_TEXTURE_DRAW_CLIENT").unwrap();
+        let vertex = std::env::var_os("VUMA_TEXTURE_DRAW_VS").unwrap();
+        let pixel = std::env::var_os("VUMA_TEXTURE_DRAW_PS").unwrap();
+        let mut expected = image.clone();
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x..rect.x + rect.width {
+                let rgba = if (x + y) % 2 == 0 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 255, 255, 255]
+                };
+                let start = (y * layout.width() + x) * 4;
+                expected[start..start + 4].copy_from_slice(&rgba);
+            }
+        }
+        let mut verified_draw = false;
+        cycle_render_target_rgba8(worker, names, layout, 65536, &image, |event| {
+            let SharedTextureEvent::Resident(receipt) = event else {
+                return Ok(());
+            };
+            if receipt.ready == 1 {
+                let args = [resource, producer, consumer].map(std::ffi::OsStr::new);
+                let args = args
+                    .into_iter()
+                    .chain([vertex.as_os_str(), pixel.as_os_str()]);
+                let result = run_worker_with_reply_limit(Path::new(&client), args, &[], 64)?;
+                let expected = if receipt.debug_layer {
+                    b"draw=1 debug=1"
+                } else {
+                    b"draw=1 debug=0"
+                };
+                assert_eq!(result, expected);
+            } else {
+                let args = ["--consume-shared", resource, producer, consumer, "2"];
+                let reply =
+                    run_worker_with_reply_limit(worker, args, &[], image.len() as u64 + 64)?;
+                let header = if receipt.debug_layer {
+                    b"VUMA-TEXTURE-CONSUMER/1\n1\n".as_slice()
+                } else {
+                    b"VUMA-TEXTURE-CONSUMER/1\n0\n".as_slice()
+                };
+                assert_eq!(reply.strip_prefix(header), Some(expected.as_slice()));
+                verified_draw = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(verified_draw);
+        println!(
+            "shared RGBA8 shader draw | restored_bytes={} | drawn_pixels=55",
+            image.len()
+        );
         println!("owned shared RGBA8 texture | verified_bytes={} | budget_denied=verified | retirement=verified", image.len());
     }
 }
