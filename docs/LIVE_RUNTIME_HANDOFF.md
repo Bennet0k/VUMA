@@ -1,0 +1,49 @@
+# Live shader handoff: external runtime integration draft
+
+This example is glue for an existing D3D12 runtime, not a new runtime or a
+hardware verification result. `examples/native/live_shader_bridge.c` uses only
+the public adapter header and adds no ABI entry point. Build the example with
+the adapter include directory when the project resumes validation.
+
+## First integration slice
+
+Keep the runtime's original allocator behind a switch. Route just one
+deterministic compute workload through VUMA, leaving textures, presentation,
+and unrelated allocations on the existing path. Run baseline and VUMA with
+the same input, adapter, descriptor layout and shader. Resolve the optional
+`vuma_adapter_shared_shader_live` export from the verified ABI 1 DLL, keep its
+paired worker executable, and construct descriptors out of data that lives
+until the call returns. Use distinct named resources and producer/consumer
+fences for every slot and the same DXGI adapter on both sides.
+
+The source hook yields the next ready-to-run slot or `UINT32_MAX` to finish;
+do not block inside it waiting for the runtime's producer indefinitely.
+Run the synchronous bridge on a runtime-owned thread that can submit GPU work.
+Do not hold a lock also needed by the consumer, queue completion, or teardown.
+
+The consumer hook opens the resource and both fences, queues a wait for the
+producer value supplied by VUMA, transitions from COMMON, executes the
+workload, transitions back to COMMON, and confirms completion. Signal the
+matching consumer fence and release all imported references before returning
+success. Do not retain descriptors referencing the imported resource after the
+handoff. The runtime keeps its own device, queue and pipeline across slots.
+
+## Failure and retirement checklist
+
+| Case | Expected runtime behavior |
+| --- | --- |
+| Source stops before any request | No consumer work. Return cleanly; no GPU output is claimed. |
+| Invalid descriptor / wrong slot | Record the returned status; do not treat it as a valid handoff. A bad later slot does not undo prior GPU work. |
+| Budget denied | No consumer call for the denied slot. Do not replay earlier confirmed requests; recover from the last known output on the original path. |
+| Import or recording fails before submission | Release partial imports. Record the failed job and whether any commands were submitted. |
+| Error after submission or missing consumer signal | Treat completion as unknown. Do not reuse the resource or retry the request on it without independent completion evidence. |
+| Successful consumer but failing final session status | The callback count is diagnostic only. Inspect the fence and retirement record; do not mark the entire workload as committed. |
+
+A staged acceptance run should compare the whole output and untouched padding
+byte-for-byte, check ordered producer and consumer fence values, exercise the
+original allocator fallback before submission, and keep a separate record of
+withdrawn vs. completed work. Also compare the residency cap and eventual
+release after normal termination. Record adapter, driver, runtime revision,
+baseline and VUMA commands, and exact failures separately. Test the existing
+C++ fixture first and then apply this bridge to one independently built normal
+runtime workload; a fixture result does not establish that integration.
