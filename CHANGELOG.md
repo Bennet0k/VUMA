@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record a persistent external compute session with a reused queue, output eviction, recovery and retirement.
 - Return shared GPU output through VUMA-owned readback storage for runtime callers.
 - Admit multiple shader buffers together and keep requested resident buffers protected from eviction.
 - Run the standalone C bridge contract in Ubuntu CI and document the verified MSVC invocation.
