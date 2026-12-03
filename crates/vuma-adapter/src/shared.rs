@@ -32,6 +32,114 @@ pub struct SharedRequest {
     pub local_cap: u64,
 }
 
+#[repr(C)]
+pub struct SharedRenderTargetRequest {
+    pub worker: SharedName,
+    pub resource: SharedName,
+    pub producer: SharedName,
+    pub consumer: SharedName,
+    pub width: u32,
+    pub height: u32,
+    pub initial: *const u8,
+    pub initial_length: usize,
+    pub local_cap: u64,
+}
+
+pub type SharedRenderStep = unsafe extern "C" fn(context: usize, ready: u64) -> u32;
+
+/// Share and migrate one RGBA8 render target. A zero ready value reports an
+/// evicted resource, while values 1 and 2 grant exclusive resident access.
+///
+/// # Safety
+///
+/// The request and its pointed-to inputs remain aligned where required, live,
+/// readable, and immutable for the call. The callback and context must be valid
+/// on the worker exchange thread and must not unwind. After each resident
+/// event the client finishes GPU work, returns the target to COMMON, signals
+/// the consumer fence, and releases all imports. Do not access an evicted target.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_render_target_cycle(
+    mode: u32,
+    request: *const SharedRenderTargetRequest,
+    step: Option<SharedRenderStep>,
+    context: usize,
+) -> u32 {
+    use vuma_core::texture::Rgba8Layout;
+    use vuma_d3d12::texture::{cycle_render_target_rgba8, SharedTextureEvent};
+
+    let Some(step) = step else {
+        return INVALID_ARGUMENT;
+    };
+    if request.is_null() || !request.is_aligned() || !matches!(mode, D3D12 | D3D12_REQUIRE_DEBUG) {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        // SAFETY: the C contract guarantees a live initialized request with checked alignment.
+        let request = unsafe { &*request };
+        if !(1..=256).contains(&request.width) || !(1..=256).contains(&request.height) {
+            return Err(INVALID_ARGUMENT);
+        }
+        let width = request.width as usize;
+        let layout = Rgba8Layout::new(width, request.height as usize, width * 4)
+            .map_err(|_| INVALID_ARGUMENT)?;
+        if request.initial.is_null() || request.initial_length != layout.packed_len() {
+            return Err(INVALID_ARGUMENT);
+        }
+        let name = |value: SharedName| {
+            if value.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&value.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the C contract guarantees the bounded input range stays readable.
+            unsafe { copy_path(value.bytes, value.length) }
+        };
+        let worker = name(request.worker)?;
+        let names = [
+            name(request.resource)?,
+            name(request.producer)?,
+            name(request.consumer)?,
+        ];
+        // SAFETY: the caller keeps the initial bytes immutable and readable,
+        // with length bounded by the validated texture dimensions.
+        let initial =
+            unsafe { std::slice::from_raw_parts(request.initial, request.initial_length) };
+        cycle_render_target_rgba8(
+            Path::new(&worker),
+            names.each_ref().map(String::as_str),
+            layout,
+            request.local_cap,
+            initial,
+            |event| {
+                let ready = match event {
+                    SharedTextureEvent::Resident(info) => {
+                        if mode == D3D12_REQUIRE_DEBUG && !info.debug_layer {
+                            return Err(io::Error::other("D3D12 debug layer required"));
+                        }
+                        info.ready
+                    }
+                    SharedTextureEvent::Evicted => 0,
+                };
+                // SAFETY: the contract keeps the callback and its context
+                // valid on the exchange thread for the scoped call.
+                if unsafe { step(context, ready) } == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "native client rejected render target handoff",
+                    ))
+                }
+            },
+        )
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
+            io::ErrorKind::InvalidData => VERIFY_ERROR,
+            io::ErrorKind::WouldBlock => BUDGET_DENIED,
+            io::ErrorKind::Interrupted => CALLBACK_ERROR,
+            _ => HARDWARE_ERROR,
+        })
+    }))
+}
+
 pub type SharedConsumer =
     unsafe extern "C" fn(context: usize, ready: u64, allocation_bytes: u64) -> u32;
 

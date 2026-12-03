@@ -170,6 +170,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Preserve offscreen vertex and pixel shader output in an evicted and restored VUMA-owned render target.
 - [x] Copy a restored VUMA frame into a DXGI back buffer and verify the resulting pixels.
 - [ ] Verify swap-chain presentation on a supported desktop session.
+- [x] Expose single-target RGBA8 migration through the native adapter and verify the extracted Windows package.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

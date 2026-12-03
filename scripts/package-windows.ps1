@@ -29,7 +29,9 @@ try {
     Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/residency_worker.cpp') -Output $residencyWorker
     $sharedWorker = Join-Path $out 'vuma-d3d12-shared.exe'
     Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $sharedWorker
-    Copy-Item -LiteralPath $worker,$queueWorker,$residencyWorker,$sharedWorker -Destination $stage
+    $textureWorker = Join-Path $out 'vuma-d3d12-texture.exe'
+    Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/texture_worker.cpp') -Output $textureWorker
+    Copy-Item -LiteralPath $worker,$queueWorker,$residencyWorker,$sharedWorker,$textureWorker -Destination $stage
     Build-VumaGpuShader -Source (Join-Path $root 'shaders/buffer_write.hlsl') -Output (Join-Path $stage 'buffer_write.dxil')
 
     $cliPackage = $metadata.packages | Where-Object { $_.name -eq 'vuma-cli' }
@@ -77,7 +79,7 @@ try {
     $client = Join-Path $out 'adapter-client.exe'
     Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/adapter_client.cpp') -Output $client
     $queueWorker = Join-Path $verify 'vuma-d3d12-queue.exe'
-    & $client (Join-Path $verify 'vuma_adapter.dll') $worker $shader ([int][bool]$RequireDebugLayer) '-' $queueWorker '-' (Join-Path $verify 'vuma-d3d12-residency.exe') (Join-Path $verify 'vuma-d3d12-shared.exe')
+    & $client (Join-Path $verify 'vuma_adapter.dll') $worker $shader ([int][bool]$RequireDebugLayer) '-' $queueWorker '-' (Join-Path $verify 'vuma-d3d12-residency.exe') (Join-Path $verify 'vuma-d3d12-shared.exe') (Join-Path $verify 'vuma-d3d12-texture.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Packaged adapter check failed.' }
     & (Join-Path $PSScriptRoot 'test-gpu-shared.ps1') -RequireDebugLayer:$RequireDebugLayer -WorkerPath (Join-Path $verify 'vuma-d3d12-shared.exe')
     Write-Output "Verified local archive $archive"

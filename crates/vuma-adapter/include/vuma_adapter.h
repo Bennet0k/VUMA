@@ -145,6 +145,29 @@ uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* reque
                                         vuma_shared_next_slot next_slot,
                                         vuma_shared_shader_use use_buffer, uintptr_t context);
 
+typedef struct vuma_shared_render_target_request {
+    vuma_shared_name worker;
+    vuma_shared_name resource;
+    vuma_shared_name producer;
+    vuma_shared_name consumer;
+    uint32_t width;
+    uint32_t height;
+    const uint8_t* initial;
+    size_t initial_length;
+    uint64_t local_cap;
+} vuma_shared_render_target_request;
+
+typedef uint32_t (*vuma_shared_render_step)(uintptr_t context, uint64_t ready);
+
+/* Lease one 1..256 pixel RGBA8 render target per dimension with tightly
+ * packed initial bytes. The exchange thread calls the consumer with 1,
+ * 0 (evicted), and 2 (restored). During a resident handoff finish all GPU
+ * use, return to COMMON, signal the consumer fence, and release imports.
+ * Do not use the target during the evicted callback. Keep all inputs and
+ * the callback context live throughout the call and do not unwind. */
+uint32_t vuma_adapter_shared_render_target_cycle(uint32_t mode,
+    const vuma_shared_render_target_request* request, vuma_shared_render_step step, uintptr_t context);
+
 typedef struct vuma_shared_read_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

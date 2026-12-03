@@ -354,8 +354,121 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
     return true;
 }
 
+struct NativeTarget {
+    std::array<std::wstring, 3> names;
+    std::array<uint64_t, 3> receipts{};
+    size_t count = 0;
+};
+
+static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
+    auto& target = *reinterpret_cast<NativeTarget*>(context);
+    if (target.count >= target.receipts.size()) return 1;
+    target.receipts[target.count++] = ready;
+    if (ready == 0) return 0;
+    try {
+        const auto hardware = select_hardware();
+        auto* device = hardware.device.Get();
+        const auto image = open_client_object<ID3D12Resource>(device, target.names[0]);
+        const auto producer = open_client_object<ID3D12Fence>(device, target.names[1]);
+        const auto consumer = open_client_object<ID3D12Fence>(device, target.names[2]);
+        if (producer->GetCompletedValue() != ready || consumer->GetCompletedValue() != ready - 1) return 1;
+        DirectBatch queue(device);
+        auto* list = queue.commands();
+        const auto desc = image->GetDesc();
+        if (desc.Width != 8 || desc.Height != 8 || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+            !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return 1;
+        if (ready == 1) {
+            D3D12_DESCRIPTOR_HEAP_DESC views{};
+            views.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
+            views.NumDescriptors = 1;
+            ComPtr<ID3D12DescriptorHeap> heap;
+            check(device->CreateDescriptorHeap(&views, IID_PPV_ARGS(&heap)), "Create native adapter RTV heap");
+            const auto view = heap->GetCPUDescriptorHandleForHeapStart();
+            device->CreateRenderTargetView(image.Get(), nullptr, view);
+            const D3D12_RECT region{1, 2, 4, 6};
+            const FLOAT clear[]{0.0f, 1.0f, 1.0f, 1.0f};
+            transition(list, image.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            list->ClearRenderTargetView(view, clear, 1, &region);
+            transition(list, image.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+            queue.finish();
+        } else if (ready == 2) {
+            UINT64 total = 0;
+            D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed{};
+            device->GetCopyableFootprints(&desc, 0, 1, 0, &placed, nullptr, nullptr, &total);
+            const auto staging = buffer(device, D3D12_HEAP_TYPE_READBACK,
+                                        D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, total);
+            D3D12_TEXTURE_COPY_LOCATION source{}, destination{};
+            source.pResource = image.Get();
+            source.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            destination.pResource = staging.Get();
+            destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            destination.PlacedFootprint = placed;
+            transition(list, image.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+            transition(list, image.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            queue.finish();
+            const D3D12_RANGE span{0, total}, empty{0, 0};
+            void* mapped = nullptr;
+            check(staging->Map(0, &span, &mapped), "Read native adapter texture");
+            bool matches = true;
+            const std::array<uint8_t, 4> cyan{0, 255, 255, 255}, seed{23, 23, 23, 23};
+            for (size_t y = 0; y < 8; ++y) {
+                for (size_t x = 0; x < 8; ++x) {
+                    const auto& expected = x >= 1 && x < 4 && y >= 2 && y < 6 ? cyan : seed;
+                    const auto* pixel = static_cast<const uint8_t*>(mapped) + placed.Offset +
+                                        y * placed.Footprint.RowPitch + x * 4;
+                    if (std::memcmp(pixel, expected.data(), expected.size()) != 0) matches = false;
+                }
+            }
+            staging->Unmap(0, &empty);
+            if (!matches) return 1;
+        } else {
+            return 1;
+        }
+        if (hardware.debug_layer) validate_debug_messages(device);
+        check(consumer->Signal(ready), "Signal native texture completion");
+        return 0;
+    } catch (const std::exception&) {
+        return 1;
+    }
+}
+
+static bool verify_native_target(HMODULE dll, const wchar_t* worker_path, uint32_t mode) {
+    const auto run = load<decltype(&vuma_adapter_shared_render_target_cycle)>(dll, "vuma_adapter_shared_render_target_cycle");
+    std::array<char, 32769> worker{};
+    const int length = utf8(worker_path, worker);
+    if (!run || length <= 1) return false;
+    const auto key = std::string("Local\\VUMA-C-render-") + std::to_string(GetCurrentProcessId());
+    const std::array<std::string, 3> names{key + "-image", key + "-ready", key + "-done"};
+    NativeTarget target{};
+    for (size_t slot = 0; slot < names.size(); ++slot)
+        target.names[slot].assign(names[slot].begin(), names[slot].end());
+    const auto name = [](const std::string& value) {
+        return vuma_shared_name{reinterpret_cast<const uint8_t*>(value.data()), value.size()};
+    };
+    std::array<uint8_t, 256> seed{};
+    seed.fill(23);
+    vuma_shared_render_target_request request{
+        {reinterpret_cast<const uint8_t*>(worker.data()), static_cast<size_t>(length - 1)},
+        name(names[0]), name(names[1]), name(names[2]), 8, 8, seed.data(), seed.size(), 0
+    };
+    const auto context = reinterpret_cast<uintptr_t>(&target);
+    if (run(mode, &request, use_native_target, context) != VUMA_BUDGET_DENIED || target.count != 0)
+        return false;
+    request.local_cap = 65536;
+    request.initial_length = 255;
+    if (run(mode, &request, use_native_target, context) != VUMA_INVALID_ARGUMENT || target.count != 0)
+        return false;
+    request.initial_length = seed.size();
+    if (run(mode, &request, use_native_target, context) != VUMA_OK || target.count != 3 ||
+        target.receipts != std::array<uint64_t, 3>{1, 0, 2})
+        return false;
+    std::puts("native RGBA8 target | restored_bytes=256 | events=1,0,2 | budget_denied=verified");
+    return true;
+}
+
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 5 || argc > 10) return 1;
+    if (argc < 5 || argc > 11) return 1;
     const auto dll = LoadLibraryW(argv[1]);
     if (!dll) return 2;
     const auto version = load<decltype(&vuma_adapter_abi_version)>(dll, "vuma_adapter_abi_version");
@@ -413,11 +526,12 @@ int wmain(int argc, wchar_t** argv) {
         if (!verify_residency(dll, argv[8], mode)) return 13;
         std::puts("C ABI residency verified four requests and unchanged data on failure");
     }
-    if (argc == 10) {
+    if (argc >= 10) {
         if (!verify_shared_allocation(dll, argv[9], mode)) return 14;
         if (!verify_live_shader_residency(dll, argv[9], argv[3], mode)) return 15;
         std::puts("C ABI allocation verified 4096 bytes, budget denial and missing consumer signal");
     }
+    if (argc == 11 && !verify_native_target(dll, argv[10], mode)) return 16;
     FreeLibrary(dll);
     std::printf("abi=1 bytes_verified=%zu fallback=verified invalid_length=verified debug_required=%d\n",
                 input.size(), mode == VUMA_D3D12_REQUIRE_DEBUG);
