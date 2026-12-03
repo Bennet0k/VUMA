@@ -164,7 +164,8 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Measure and publish host-side timings for fresh and pooled queue workers.
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.
 - [x] Allow the hardware suite to enumerate and select a physical DXGI adapter.
-- [ ] Verify on additional physical GPU vendors and record the driver matrix.
+- [x] Add an explicit vendor guard and local per-check timing export for cross-vendor runs.
+- [ ] Verify on additional physical GPU vendors and record the driver matrix. [Run procedure](DEVELOPMENT_SETUP.md#cross-vendor-hardware-run)
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.
 
 

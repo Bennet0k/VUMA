@@ -31,6 +31,8 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 
 ## Verification
 
+- The hardware suite can require a matching physical DXGI vendor and exports each check duration to CSV. A mocked PowerShell contract exercises wrong, unsupported, missing and duplicate adapters, probe failure, child failure and artifact reporting. No additional physical GPU has been validated by this change.
+
 - A native C++ caller loaded the VUMA DLL and drove the live shader-capable residency API on its calling thread. The adapter test checked four fenced handoffs across two buffers under a 64 KiB cap and verified budget denial and invalid-slot handling. Actual shader execution is covered by the separate persistent-client fixture.
 - One external D3D12 test client kept the same queue and pipeline across the full 68-request shader workload. The queue fence advanced to 68, and VUMA verified every 4 KiB input and output, 557,056 bytes total, while enforcing the 64 KiB shared residency cap. The external client retained its device, queue and pipeline but did not allocate D3D12 buffers. VUMA's verification worker owned the diagnostic readback memory.
 - A live D3D12 workload supplied 68 shader requests after checking each previous result. VUMA kept two allocations open across 67 evictions under a 64 KiB cap and verified 278,528 output bytes against the CPU reference. The live session exits when the source ends and stops its workers after 45 seconds without shared progress.

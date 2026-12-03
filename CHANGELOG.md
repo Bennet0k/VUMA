@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add an optional DXGI vendor check and per-check CSV timings to the hardware suite.
+
 - Export a live shader residency session through the native VUMA adapter API.
 - Move shader client readback buffers to VUMA verification so the external fixture only imports workload buffers.
 - Verify live shader residency with one independent D3D12 client retaining its command queue for the entire workload.

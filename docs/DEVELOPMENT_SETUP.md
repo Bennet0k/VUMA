@@ -84,3 +84,18 @@ This runs the standalone compute probe on the Windows WARP software adapter. The
 ```
 
 Choose the ordinal from the DXGI list. The suite passes it to its child processes and records the selection in the local report. An unavailable ordinal fails the requested hardware test. Individual native workers also read the process-local `VUMA_D3D12_ADAPTER_INDEX` setting. [D3D12 device creation](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-d3d12createdevice)
+
+## Cross-vendor hardware run
+
+On each Windows test machine, start from the same commit with the existing Windows toolchain and D3D12 debug layer. Use `test-gpu.ps1 -ListAdapters` to find the index of the physical GPU to test. Index 0 below is an example, not a default for AMD or Intel.
+
+```powershell
+.\scripts\test-gpu.ps1 -ListAdapters
+.\scripts\test-hardware-suite.ps1 -AdapterIndex 0 -ExpectedVendor AMD -Passes 3 -RequireSparse
+```
+
+Use `-ExpectedVendor Intel` for Intel and `-ExpectedVendor NVIDIA` for the NVIDIA control. The suite stops before running any workloads if the explicit DXGI index is absent, belongs to another vendor, or lacks D3D12 support. If sparse support is unavailable, you can rerun without `-RequireSparse` to test the committed fallback. Record that result as fallback coverage, not as a sparse pass.
+
+Keep `report.json`, `timings.csv`, and the individual logs from the same run in `target/hardware-suite`. The report records the selected DXGI name and PCI IDs, plus the Windows driver inventory; match the PCI IDs before attributing a driver version. If identical cards have different driver entries, note the ambiguity. The CSV measures each entire check, including startup and build work where applicable. It is not GPU execution time. For shader migration, see the shared-check log for the persistent client's byte comparisons, fence progress, and confirmed evictions.
+
+`tests/scripts/hardware-suite-contract.ps1` checks the runner against synthetic tools on Linux or Windows. This checks adapter selection, reporting, and failure handling, not D3D12 hardware.

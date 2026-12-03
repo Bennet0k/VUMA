@@ -31,3 +31,6 @@ jobs:
       - name: Format, check, test, lint, and document
         shell: pwsh
         run: ./scripts/test.ps1
+      - name: Check hardware-suite reporting without a GPU
+        shell: pwsh
+        run: ./tests/scripts/hardware-suite-contract.ps1
