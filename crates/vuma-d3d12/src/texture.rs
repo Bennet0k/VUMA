@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use crate::{invalid_reply, run_worker_with_reply_limit};
-use std::{io, path::Path};
+use crate::{
+    invalid_reply, run_worker_conversation, run_worker_with_reply_limit,
+    shared::{shared_line, validate_write_handoff},
+};
+use std::{
+    io::{self, BufRead, BufReader, Write},
+    path::Path,
+};
 use vuma_core::texture::{Bc1Layout, Rect, Rgba8Layout};
 
 pub struct Completed {
@@ -9,6 +15,87 @@ pub struct Completed {
     pub row_pitch: usize,
     pub verified_bytes: usize,
     pub patched: Vec<u8>,
+}
+
+pub struct SharedTexture {
+    pub debug_layer: bool,
+    pub allocation_bytes: u64,
+    pub ready: u64,
+}
+
+/// Allocate a single-mip RGBA8 texture and publish it on the same adapter.
+/// The client must finish GPU use, return the texture to COMMON, signal the
+/// consumer fence to `ready`, and drop its imports before returning.
+pub fn with_shared_rgba8(
+    worker: &Path,
+    names: [&str; 3],
+    layout: Rgba8Layout,
+    cap: u64,
+    initial: &[u8],
+    use_texture: impl FnOnce(&SharedTexture) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    let [resource, producer, consumer] = names;
+    validate_write_handoff(resource, producer, consumer, 1)?;
+    if layout.width() > 256 || layout.height() > 256 || initial.len() != layout.packed_len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid shared RGBA8 texture",
+        ));
+    }
+    let width = layout.width().to_string();
+    let height = layout.height().to_string();
+    let cap_arg = cap.to_string();
+    run_worker_conversation(
+        worker,
+        [
+            "--allocate-shared",
+            &width,
+            &height,
+            &cap_arg,
+            resource,
+            producer,
+            consumer,
+        ],
+        |mut input, output| {
+            let mut reader = BufReader::new(output);
+            input.write_all(initial)?;
+            input.flush()?;
+            if shared_line(&mut reader)? != b"VUMA-SHARED-TEXTURE/1\n" {
+                return Err(invalid_reply());
+            }
+            let line = shared_line(&mut reader)?;
+            if line == b"denied\n" {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "shared RGBA8 exceeds available budget",
+                ));
+            }
+            let text = std::str::from_utf8(&line).map_err(|_| invalid_reply())?;
+            let fields: Vec<_> = text.split_ascii_whitespace().collect();
+            let [debug @ ("0" | "1"), bytes, "1"] = fields.as_slice() else {
+                return Err(invalid_reply());
+            };
+            let allocation_bytes: u64 = bytes.parse().map_err(|_| invalid_reply())?;
+            if allocation_bytes < initial.len() as u64 || allocation_bytes > cap {
+                return Err(invalid_reply());
+            }
+            let client_result = use_texture(&SharedTexture {
+                debug_layer: *debug == "1",
+                allocation_bytes,
+                ready: 1,
+            });
+            drop(input);
+            let retirement = match &shared_line(&mut reader)?[..] {
+                b"retired\n" if reader.fill_buf()?.is_empty() => Ok(()),
+                b"consumer-incomplete\n" => Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "shared texture consumer fence incomplete",
+                )),
+                _ => Err(invalid_reply()),
+            };
+            client_result.and(retirement)
+        },
+    )
 }
 
 /// Verify a round trip and a subsequent rectangular update to the same texture.
@@ -271,4 +358,49 @@ fn execute_mip_chain(
         verified_bytes: bytes.len(),
         packed: bytes[len..].to_vec(),
     })
+}
+
+#[cfg(test)]
+mod shared_texture_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12 hardware and the native texture worker"]
+    fn shared_rgba8_texture_survives_independent_import_until_retirement() {
+        let worker = std::env::var_os("VUMA_TEXTURE_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::process::id();
+        let names =
+            ["image", "ready", "done"].map(|role| format!("Local\\VUMA-texture-{id}-{role}"));
+        let names = names.each_ref().map(String::as_str);
+        let layout = Rgba8Layout::new(37, 19, 160).unwrap();
+        let image: Vec<_> = (0..layout.packed_len())
+            .map(|i| ((i * 13 + 19) % 251) as u8)
+            .collect();
+        let missing = with_shared_rgba8(worker, names, layout, 65536, &image, |_| Ok(()));
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let denied = with_shared_rgba8(worker, names, layout, 0, &image, |_| {
+            panic!("denied texture published")
+        });
+        assert_eq!(denied.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let [resource, producer, consumer] = names;
+        let command = ["--consume-shared", resource, producer, consumer];
+        with_shared_rgba8(worker, names, layout, 65536, &image, |receipt| {
+            assert_eq!(receipt.ready, 1);
+            let require_debug = std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some();
+            let response =
+                run_worker_with_reply_limit(worker, command, &[], image.len() as u64 + 64)?;
+            let header = if require_debug || receipt.debug_layer {
+                b"VUMA-TEXTURE-CONSUMER/1\n1\n".as_slice()
+            } else {
+                b"VUMA-TEXTURE-CONSUMER/1\n0\n".as_slice()
+            };
+            assert_eq!(response.strip_prefix(header), Some(image.as_slice()));
+            Ok(())
+        })
+        .unwrap();
+        let retired = run_worker_with_reply_limit(worker, command, &[], image.len() as u64 + 64);
+        assert!(retired.is_err());
+        println!("owned shared RGBA8 texture | verified_bytes={} | budget_denied=verified | retirement=verified", image.len());
+    }
 }

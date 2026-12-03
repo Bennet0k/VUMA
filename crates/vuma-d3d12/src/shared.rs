@@ -1154,7 +1154,7 @@ pub fn replace_shared_buffer(
     verify_write_reply(&reply, ready, replacement)
 }
 
-fn validate_write_handoff(
+pub(crate) fn validate_write_handoff(
     resource: &str,
     owner_fence: &str,
     return_fence: &str,
@@ -1429,7 +1429,7 @@ impl SharedPatchSession<'_> {
     }
 }
 
-fn shared_line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
+pub(crate) fn shared_line(reader: &mut impl BufRead) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     reader.take(128).read_until(b'\n', &mut line)?;
     if line.last() != Some(&b'\n') {

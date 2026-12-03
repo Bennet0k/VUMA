@@ -7,6 +7,8 @@ $root = Split-Path $PSScriptRoot -Parent
 $worker = Join-Path $root 'target/gpu-texture/worker.exe'
 Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/texture_worker.cpp') -Output $worker
 
+$previousWorker = $env:VUMA_TEXTURE_WORKER
+$previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
 Push-Location $root
 try {
     $result = cargo run --quiet --locked -p vuma-cli -- gpu-texture $worker
@@ -33,4 +35,12 @@ try {
         throw 'BC1 mip isolation failed verification.'
     }
     $bc1Mips
-} finally { Pop-Location }
+    $env:VUMA_TEXTURE_WORKER = $worker
+    $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
+    cargo test --locked -p vuma-d3d12 --lib texture::shared_texture_tests::shared_rgba8_texture_survives_independent_import_until_retirement -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Shared RGBA8 texture ownership verification failed.' }
+} finally {
+    $env:VUMA_TEXTURE_WORKER = $previousWorker
+    $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+    Pop-Location
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
-#include "compute.hpp"
+#include "direct_batch.hpp"
+#include "budget.hpp"
 #include <fcntl.h>
 #include <io.h>
 #include <string_view>
@@ -181,8 +182,175 @@ static void run(const std::vector<Mip>& mips, UINT selected, const D3D12_BOX* re
         throw std::runtime_error("Cannot report texture copy");
 }
 
+struct TextureHandle {
+    HANDLE value{};
+    ~TextureHandle() { if (value) CloseHandle(value); }
+};
+
+template <typename T>
+static ComPtr<T> open_texture_object(ID3D12Device* device, const wchar_t* name) {
+    TextureHandle handle;
+    check(device->OpenSharedHandleByName(name, GENERIC_ALL, &handle.value), "Open shared texture handle");
+    ComPtr<T> object;
+    check(device->OpenSharedHandle(handle.value, IID_PPV_ARGS(&object)), "Import shared texture object");
+    return object;
+}
+
+static UINT64 texture_cap(std::wstring_view text) {
+    if (text.empty()) throw std::runtime_error("Missing texture allocation cap");
+    UINT64 result = 0;
+    for (const auto digit : text) {
+        if (digit < L'0' || digit > L'9' || result > (UINT64_MAX - UINT64(digit - L'0')) / 10)
+            throw std::runtime_error("Invalid texture allocation cap");
+        result = result * 10 + UINT64(digit - L'0');
+    }
+    return result;
+}
+
+static D3D12_RESOURCE_DESC shared_texture_desc(UINT width, UINT height) {
+    if (!width || !height) throw std::runtime_error("Empty shared texture");
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    return desc;
+}
+
+struct SharedTextureCopy {
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed{};
+    UINT64 size{};
+    UINT height;
+    size_t row_bytes;
+
+    SharedTextureCopy(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc)
+        : height(desc.Height), row_bytes(static_cast<size_t>(desc.Width) * 4) {
+        UINT rows = 0;
+        UINT64 bytes = 0;
+        device->GetCopyableFootprints(&desc, 0, 1, 0, &placed, &rows, &bytes, &size);
+        if (!size || size == UINT64_MAX || rows != height || bytes != row_bytes ||
+            placed.Footprint.RowPitch < row_bytes || placed.Footprint.Depth != 1 ||
+            placed.Offset != 0 || UINT64{height - 1} * placed.Footprint.RowPitch + bytes > size)
+            throw std::runtime_error("Invalid shared texture footprint");
+    }
+
+    void transfer(ID3D12GraphicsCommandList* list, ID3D12Resource* image,
+                  ID3D12Resource* staging, bool upload) const {
+        D3D12_TEXTURE_COPY_LOCATION native{};
+        native.pResource = image;
+        native.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+        D3D12_TEXTURE_COPY_LOCATION linear{};
+        linear.pResource = staging;
+        linear.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+        linear.PlacedFootprint = placed;
+        const auto state = upload ? D3D12_RESOURCE_STATE_COPY_DEST : D3D12_RESOURCE_STATE_COPY_SOURCE;
+        transition(list, image, D3D12_RESOURCE_STATE_COMMON, state);
+        list->CopyTextureRegion(upload ? &native : &linear, 0, 0, 0, upload ? &linear : &native, nullptr);
+        transition(list, image, state, D3D12_RESOURCE_STATE_COMMON);
+    }
+};
+
+static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv) {
+    auto* device = hardware.device.Get();
+    const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]));
+    const auto cap = texture_cap(argv[4]);
+    const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
+    if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
+        throw std::runtime_error("Invalid shared texture allocation size");
+
+    const SharedTextureCopy copy(device, desc);
+    std::vector<unsigned char> packed(copy.row_bytes * copy.height);
+    if (std::fread(packed.data(), 1, packed.size(), stdin) != packed.size() || std::ferror(stdin))
+        throw std::runtime_error("Read shared texture seed");
+    ComPtr<IDXGIAdapter3> adapter;
+    check(hardware.dxgi.As(&adapter), "Query shared texture adapter");
+    if (info.SizeInBytes > cap || !local_has_space(query(adapter.Get()), info.SizeInBytes)) {
+        if (std::puts("VUMA-SHARED-TEXTURE/1\ndenied") == EOF || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report texture denial");
+        return;
+    }
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    ComPtr<ID3D12Resource> image;
+    check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                          nullptr, IID_PPV_ARGS(&image)), "Allocate shared texture");
+    const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                               D3D12_RESOURCE_FLAG_NONE, copy.size);
+    const D3D12_RANGE empty{0, 0}, span{0, copy.size};
+    void* mapped = nullptr;
+    check(upload->Map(0, &empty, &mapped), "Map shared texture upload");
+    for (UINT row = 0; row < copy.height; ++row)
+        std::memcpy(static_cast<unsigned char*>(mapped) + size_t{row} * copy.placed.Footprint.RowPitch,
+                    packed.data() + size_t{row} * copy.row_bytes, copy.row_bytes);
+    upload->Unmap(0, &span);
+    DirectBatch batch(device);
+    copy.transfer(batch.commands(), image.Get(), upload.Get(), true);
+    batch.finish();
+    if (hardware.debug_layer) validate_debug_messages(device);
+
+    ComPtr<ID3D12Fence> producer, consumer;
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&producer)), "Create texture producer fence");
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&consumer)), "Create texture consumer fence");
+    check(producer->Signal(1), "Publish completed texture upload");
+    TextureHandle image_handle, ready_handle, done_handle;
+    check(device->CreateSharedHandle(image.Get(), nullptr, GENERIC_ALL, argv[5], &image_handle.value), "Publish texture");
+    check(device->CreateSharedHandle(producer.Get(), nullptr, GENERIC_ALL, argv[6], &ready_handle.value), "Publish texture producer");
+    check(device->CreateSharedHandle(consumer.Get(), nullptr, GENERIC_ALL, argv[7], &done_handle.value), "Publish texture consumer");
+    if (std::printf("VUMA-SHARED-TEXTURE/1\n%u %llu 1\n", unsigned(hardware.debug_layer), info.SizeInBytes) < 0 ||
+        std::fflush(stdout) != 0 || std::fgetc(stdin) != EOF || std::ferror(stdin))
+        throw std::runtime_error("Invalid texture retirement exchange");
+    if (std::puts(consumer->GetCompletedValue() == 1 ? "retired" : "consumer-incomplete") == EOF ||
+        std::fflush(stdout) != 0) throw std::runtime_error("Report shared texture retirement");
+}
+
+static void consume_shared_texture(const Hardware& hardware, wchar_t** argv) {
+    auto* device = hardware.device.Get();
+    const auto image = open_texture_object<ID3D12Resource>(device, argv[2]);
+    const auto producer = open_texture_object<ID3D12Fence>(device, argv[3]);
+    const auto consumer = open_texture_object<ID3D12Fence>(device, argv[4]);
+    if (producer->GetCompletedValue() != 1 || consumer->GetCompletedValue() != 0)
+        throw std::runtime_error("Unexpected shared texture fence");
+    const auto desc = image->GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+        !desc.Width || !desc.Height || desc.Width > 256 || desc.Height > 256 ||
+        desc.MipLevels != 1 || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1)
+        throw std::runtime_error("Invalid shared texture shape");
+    const SharedTextureCopy copy(device, desc);
+    const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                 D3D12_RESOURCE_FLAG_NONE, copy.size);
+    DirectBatch batch(device);
+    copy.transfer(batch.commands(), image.Get(), readback.Get(), false);
+    batch.finish();
+    if (hardware.debug_layer) validate_debug_messages(device);
+    const D3D12_RANGE empty{0, 0}, span{0, copy.size};
+    void* mapped = nullptr;
+    check(readback->Map(0, &span, &mapped), "Map shared texture readback");
+    bool sent = std::printf("VUMA-TEXTURE-CONSUMER/1\n%u\n", unsigned(hardware.debug_layer)) >= 0;
+    for (UINT row = 0; sent && row < copy.height; ++row) {
+        const auto* start = static_cast<const unsigned char*>(mapped) + size_t{row} * copy.placed.Footprint.RowPitch;
+        sent = std::fwrite(start, 1, copy.row_bytes, stdout) == copy.row_bytes;
+    }
+    readback->Unmap(0, &empty);
+    if (!sent) throw std::runtime_error("Report shared texture bytes");
+    check(consumer->Signal(1), "Complete texture consumer use");
+    if (std::fflush(stdout) != 0) throw std::runtime_error("Flush shared texture reply");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
+        const bool shared_allocate = argc == 8 && std::wstring_view(argv[1]) == L"--allocate-shared";
+        const bool shared_consume = argc == 5 && std::wstring_view(argv[1]) == L"--consume-shared";
+        if (shared_allocate || shared_consume) {
+            if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set shared texture streams binary");
+            const auto hardware = select_hardware();
+            if (shared_allocate) allocate_shared_texture(hardware, argv);
+            else consume_shared_texture(hardware, argv);
+            return 0;
+        }
         const bool bc1_mips = argc == 6 && std::wstring_view(argv[1]) == L"--bc1-mips";
         const bool multi = bc1_mips || (argc == 6 && std::wstring_view(argv[1]) == L"--mips");
         const bool bc1 = bc1_mips || (argc == 8 && std::wstring_view(argv[1]) == L"--bc1");
