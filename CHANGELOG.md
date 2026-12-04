@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify independent compute submissions with persistent buffers opened through the packaged C adapter.
+
 - Validate persistent buffer inputs before copying them and propagate thread startup failures.
 
 - Verify memory remains charged after a persistent Rust handle is dropped without GPU completion.
