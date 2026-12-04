@@ -6,6 +6,15 @@
 
 static constexpr UINT64 tile = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
 
+static UINT64 required_heap_size(ID3D12Device* device, const D3D12_RESOURCE_DESC& desc) {
+    const auto info = device->GetResourceAllocationInfo(0, 1, &desc);
+    if (!info.Alignment || tile % info.Alignment != 0 ||
+        info.SizeInBytes < desc.Width || info.SizeInBytes > UINT64_MAX - tile)
+        throw std::runtime_error("Invalid allocation layout for overlapping buffers");
+    // Both resources have the same description. The second ends one tile later.
+    return tile + info.SizeInBytes;
+}
+
 static unsigned char expected_byte(size_t index) {
     return static_cast<unsigned char>((13 * index + 19) % 251);
 }
@@ -22,6 +31,8 @@ static void verify_overlap(const Hardware& hardware, const wchar_t* name, const 
     check(device->OpenSharedHandle(fence_handle.value, IID_PPV_ARGS(&fence)), "Import overlap fence");
     if (fence->GetCompletedValue() != 1) throw std::runtime_error("Missing producer fence");
     const auto desc = buffer_desc(2 * tile, D3D12_RESOURCE_FLAG_NONE);
+    if (imported->GetDesc().SizeInBytes < required_heap_size(device, desc))
+        throw std::runtime_error("Imported heap is too small for overlapping buffers");
     ComPtr<ID3D12Resource> second;
     check(device->CreatePlacedResource(imported.Get(), tile, &desc, D3D12_RESOURCE_STATE_COMMON,
                                       nullptr, IID_PPV_ARGS(&second)), "Place second buffer");
@@ -57,7 +68,8 @@ int wmain(int argc, wchar_t** argv) {
         auto* device = hardware.device.Get();
         const auto desc = buffer_desc(2 * tile, D3D12_RESOURCE_FLAG_NONE);
         D3D12_HEAP_DESC heap_desc{};
-        heap_desc.SizeInBytes = 3 * tile;
+        const auto heap_bytes = required_heap_size(device, desc);
+        heap_desc.SizeInBytes = heap_bytes;
         heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap_desc.Properties.CreationNodeMask = heap_desc.Properties.VisibleNodeMask = 1;
         heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
@@ -101,7 +113,7 @@ int wmain(int argc, wchar_t** argv) {
             fence->GetCompletedValue() != 2)
             throw std::runtime_error("Overlap consumer process failed");
         std::printf("PASS | placed_overlap | heap_bytes=%llu | shared_bytes=%llu | imported_heap=1 | cross_process=1 | consumer_fence=2 | debug=%u\n",
-                    3 * tile, tile, unsigned(hardware.debug_layer));
+                    heap_bytes, tile, unsigned(hardware.debug_layer));
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

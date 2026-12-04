@@ -228,6 +228,7 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 ## Boundaries and next checkpoint
 
 The cross-process overlap probe verifies a shared producer fence before reading and signals completion after verified readback. The owner checks that signal before releasing the heap handle.
+The producer sizes the heap from D3D12 allocation information, and the importing process checks alignment and heap capacity before placing its buffer.
 
 The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
 

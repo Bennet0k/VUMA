@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Size and validate overlapping D3D12 buffer placement using driver allocation information.
+
 - Require a shared completion fence before the overlap probe retires the D3D12 heap.
 
 - Verify cross-process inheritance of overlapping D3D12 buffer data.
