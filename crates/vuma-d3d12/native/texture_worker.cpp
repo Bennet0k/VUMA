@@ -428,6 +428,18 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
 int wmain(int argc, wchar_t** argv) {
     try {
         const std::wstring_view command = argc > 1 ? argv[1] : L"";
+        if (argc == 4 && (command == L"--sample-allocation-size" || command == L"--float-target-allocation-size")) {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set texture size stream binary");
+            const auto lease = command == L"--sample-allocation-size" ? TextureLease::Shared : TextureLease::FloatRenderCycle;
+            const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]), lease);
+            const auto hardware = select_hardware();
+            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
+            if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
+                std::printf("%llu\n", info.SizeInBytes) < 0 || std::fflush(stdout) != 0)
+                throw std::runtime_error("Report texture allocation size");
+            return 0;
+        }
         if (argc == 8 && (command == L"--allocate-shared" || command == L"--cycle-shared" ||
                           command == L"--cycle-shared-writable" || command == L"--cycle-shared-render-target" || command == L"--cycle-shared-float-target")) {
             if (_setmode(_fileno(stdin), _O_BINARY) < 0 || _setmode(_fileno(stdout), _O_BINARY) < 0)

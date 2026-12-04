@@ -76,6 +76,8 @@ For floating-point render targets, use `cycle_render_target_rgba32f` in Rust or 
 
 Native clients can resolve `vuma_adapter_shared_render_target_cycle` and use the packaged `vuma-d3d12-texture.exe`. Supply tightly packed RGBA8 input. The consumer sees ready values 1, 0, and 2 on the exchange thread. Only resident events grant access. During each resident callback, finish GPU work and signal the corresponding consumer fence before closing the imports.
 
+Use `plan_graphics_allocations` before admitting an RGBA32F render target, an optional RGBA8 input texture, and shader-capable buffers for one draw. Pass the same workers and resource dimensions used for allocation. The planner queries D3D12 for each size and rejects a total above the cap. Give the returned byte allowances to the respective leases and pool. Each worker still checks current DXGI headroom. The plan does not reserve device memory and excludes temporary upload and readback allocations.
+
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.
 
 Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.

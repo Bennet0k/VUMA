@@ -177,6 +177,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Route vertex and shader buffer allocation, target storage, and readback through VUMA for a non-indexed external draw.
 - [x] Verify an indexed external graphics draw with VUMA allocating and retiring the index buffer.
 - [x] Bind a VUMA-owned RGBA8 input texture in an independent pixel shader and verify the resulting frame and retirement.
+- [x] Apply one pre-dispatch resident cap to target, sampled texture, and buffer allocation sizes.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

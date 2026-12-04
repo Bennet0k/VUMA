@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Plan texture and shader buffer allocations for one graphics submission against a common byte cap.
 - Record a VUMA-owned shader-readable texture in an independent graphics draw.
 - Record VUMA ownership of index buffers in an independent graphics draw.
 - Record VUMA ownership of vertex and shader buffers in an independent graphics draw.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{
-    invalid_reply, run_worker_conversation, run_worker_with_reply_limit,
-    shared::{shared_line, validate_write_handoff},
+    invalid_reply, run_worker, run_worker_conversation, run_worker_with_reply_limit,
+    shared::{shader_allocation_bytes, shared_line, validate_write_handoff},
 };
 use std::{
     io::{self, BufRead, BufReader, Write},
@@ -15,6 +15,79 @@ pub struct Completed {
     pub row_pitch: usize,
     pub verified_bytes: usize,
     pub patched: Vec<u8>,
+}
+
+/// Resident allocation sizes for one graphics submission. Upload and
+/// readback staging are accounted for separately by DXGI.
+pub struct GraphicsAllocationBudget {
+    pub target: u64,
+    pub sampled_texture: u64,
+    pub shader_buffers: u64,
+}
+
+/// Plan one RGBA32F render target, an optional RGBA8 input texture, and
+/// shader-capable buffers under one cap before admitting any resource.
+/// Use the same adapter and the same resource shapes for the actual leases.
+pub fn plan_graphics_allocations(
+    texture_worker: &Path,
+    shared_worker: &Path,
+    target: [usize; 2],
+    sampled_texture: Option<[usize; 2]>,
+    buffer_lengths: &[usize],
+    cap: u64,
+) -> io::Result<GraphicsAllocationBudget> {
+    let valid_shape = |shape: [usize; 2]| shape.into_iter().all(|side| (1..=256).contains(&side));
+    if !valid_shape(target)
+        || sampled_texture.is_some_and(|shape| !valid_shape(shape))
+        || !(1..=8).contains(&buffer_lengths.len())
+        || buffer_lengths
+            .iter()
+            .any(|length| !(4096..=1024 * 1024).contains(length))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid graphics allocation shapes",
+        ));
+    }
+    let denied = || {
+        io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "graphics allocations exceed the resident cap",
+        )
+    };
+    let probe_texture = |command: &str, [width, height]: [usize; 2]| {
+        let reply = run_worker(
+            texture_worker,
+            [command, &width.to_string(), &height.to_string()],
+            &[],
+        )?;
+        std::str::from_utf8(&reply)
+            .ok()
+            .and_then(|line| line.strip_suffix('\n'))
+            .and_then(|bytes| bytes.parse::<u64>().ok())
+            .filter(|&bytes| bytes != 0 && bytes != u64::MAX)
+            .ok_or_else(invalid_reply)
+    };
+    let target = probe_texture("--float-target-allocation-size", target)?;
+    let sampled_texture = match sampled_texture {
+        Some(shape) => probe_texture("--sample-allocation-size", shape)?,
+        None => 0,
+    };
+    let mut remaining = cap
+        .checked_sub(target)
+        .and_then(|bytes| bytes.checked_sub(sampled_texture))
+        .ok_or_else(denied)?;
+    let before_buffers = remaining;
+    for &length in buffer_lengths {
+        remaining = remaining
+            .checked_sub(shader_allocation_bytes(shared_worker, length)?)
+            .ok_or_else(denied)?;
+    }
+    Ok(GraphicsAllocationBudget {
+        target,
+        sampled_texture,
+        shader_buffers: before_buffers - remaining,
+    })
 }
 
 pub struct SharedTexture {
