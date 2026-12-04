@@ -200,15 +200,29 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         open(pool, &request, &handle, &ready) != VUMA_OK || ready != 1 ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
         pool_close(pool) != VUMA_BUSY) return false;
+    SharedClient second{base + L"-second-buffer", base + L"-second-ready",
+                        base + L"-second-done", client.expected};
+    const auto second_resource = as_utf8(second.resource);
+    const auto second_producer = as_utf8(second.producer);
+    const auto second_consumer = as_utf8(second.consumer);
+    auto second_request = request;
+    second_request.resource = name(second_resource);
+    second_request.producer = name(second_producer);
+    second_request.consumer = name(second_consumer);
     uint64_t denied_handle = 77, denied_ready = 88;
-    if (open(pool, &request, &denied_handle, &denied_ready) != VUMA_BUDGET_DENIED ||
+    if (open(pool, &second_request, &denied_handle, &denied_ready) != VUMA_BUDGET_DENIED ||
         denied_handle != 77 || denied_ready != 88 ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
         consume_shared(context, ready, bytes) != 0 ||
         reuse(handle, &ready) != VUMA_OK || ready != 2 ||
         consume_shared(context, ready, bytes) != 0 || close(handle) != VUMA_OK ||
         close(handle) != VUMA_INVALID_ARGUMENT ||
-        pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0) return false;
+    if (open(pool, &second_request, &handle, &ready) != VUMA_OK || ready != 1 ||
+        consume_shared(reinterpret_cast<uintptr_t>(&second), ready, 65536) != 0 ||
+        close(handle) != VUMA_OK || pool_used(pool, &bytes) != VUMA_OK ||
+        bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+    std::puts("native persistent buffer | distinct_second_request=admitted_after_retirement");
     if (pool_open(65536, &pool) != VUMA_OK ||
         open(pool, &request, &handle, &ready) != VUMA_OK || ready != 1) return false;
     uint64_t unchanged = 99;

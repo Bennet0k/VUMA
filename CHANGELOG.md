@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify that a distinct native buffer can use pool capacity reclaimed after retirement.
+
 - Clarify persistent buffer close and DLL lifetime rules for native clients.
 
 - Report an incomplete GPU fence explicitly during shared buffer retirement.
