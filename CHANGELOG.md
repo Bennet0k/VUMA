@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify persistent C buffer handles using the extracted Windows x64 package.
+
 - Verify native persistent buffer failure accounting when the consumer fence is missing.
 
 - Expose persistent shared shader buffers through the C adapter and a shared pool.
