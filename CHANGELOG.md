@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Expose current graphics pool reservations for local diagnostics.
+
 - Record independent runtime validation of three distinct frames across repeated VUMA render-target migrations.
 
 - Export repeated RGBA32F render target migration through the native adapter.

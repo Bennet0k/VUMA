@@ -56,6 +56,12 @@ impl GraphicsBudgetPool {
         }
     }
 
+    /// Return the resident and staging bytes currently reserved, including
+    /// charges retained after an unconfirmed retirement.
+    pub fn used_bytes(&self) -> (u64, u64) {
+        *self.used.lock().expect("graphics budget lock")
+    }
+
     /// Reserve both allowances atomically, before publishing any allocation.
     pub fn reserve(
         &self,
@@ -112,6 +118,7 @@ mod graphics_budget_tests {
             shader_buffers: 50,
         };
         let first = pool.reserve(&plan, 200).unwrap();
+        assert_eq!(pool.used_bytes(), (200, 200));
         std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -124,10 +131,12 @@ mod graphics_budget_tests {
                 .unwrap();
         });
         first.release();
+        assert_eq!(pool.used_bytes(), (0, 0));
         {
             let _unconfirmed = pool.reserve(&plan, 300).unwrap();
         }
         assert!(matches!(pool.reserve(&plan, 1), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+        assert_eq!(pool.used_bytes(), (200, 300));
     }
 }
 
