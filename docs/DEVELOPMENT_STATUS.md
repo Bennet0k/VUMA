@@ -221,3 +221,4 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 ## Boundaries and next checkpoint
 
 The Rust sparse path covers the fixed synchronous two-allocation workload. Residency and adaptive admission are verified in bounded workloads. Persistent migration and cross-vendor validation remain open. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
+- An independent compute test reused three persistent VUMA shader buffers across two submissions on GTX 1660. Each submission matched the 8,192-byte reference output and confirmed retirement returned the pool usage to zero. This exercised the Rust lease API in a local test integration.
