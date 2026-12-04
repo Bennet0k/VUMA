@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Preserve worker diagnostics when persistent buffer reuse fails.
+
 - Add a persistent Rust handle for a VUMA-owned shared shader buffer.
 
 - Document existing resident buffer reuse and remaining persistent lease work.

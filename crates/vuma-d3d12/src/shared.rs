@@ -433,21 +433,30 @@ impl PersistentSharedBuffer {
 
     /// Publish the next handoff after the previous consumer fence completed.
     pub fn reuse(&mut self) -> io::Result<u64> {
-        self.commands
-            .send(MigrationAction::ReuseResident)
-            .map_err(|_| invalid_reply())?;
-        self.ready = self.events.recv().map_err(|_| invalid_reply())?;
+        if self.commands.send(MigrationAction::ReuseResident).is_err() {
+            return self.worker_result().and(Err(invalid_reply()));
+        }
+        self.ready = match self.events.recv() {
+            Ok(ready) => ready,
+            Err(_) => return self.worker_result().and(Err(invalid_reply())),
+        };
         Ok(self.ready)
     }
 
     /// Retire the buffer after the consumer fence has completed.
     pub fn retire(mut self) -> io::Result<()> {
-        self.commands
-            .send(MigrationAction::RetireResident)
-            .map_err(|_| invalid_reply())?;
+        let sent = self.commands.send(MigrationAction::RetireResident).is_ok();
+        let result = self.worker_result();
+        if !sent && result.is_ok() {
+            return Err(invalid_reply());
+        }
+        result
+    }
+
+    fn worker_result(&mut self) -> io::Result<()> {
         self.thread
             .take()
-            .expect("persistent buffer thread")
+            .ok_or_else(invalid_reply)?
             .join()
             .map_err(|_| io::Error::other("persistent buffer thread failed"))?
     }
@@ -2699,9 +2708,10 @@ mod tests {
         lease.retire().unwrap();
         assert_eq!(pool.used_bytes(), 0);
 
-        let lease =
+        let mut lease =
             PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();
-        assert!(lease.retire().is_err());
+        let error = lease.reuse().unwrap_err();
+        assert!(error.to_string().contains("completed consumer fence"));
         assert_eq!(pool.used_bytes(), 65536);
         println!("persistent shader buffer | handoffs=2 | writes=preserved | unconfirmed_charge=retained");
     }
