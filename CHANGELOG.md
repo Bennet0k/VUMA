@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify two queued graphics submissions, third-frame fallback, and retirement under shared limits in an independent D3D12 runtime.
+
 - Reserve resident and temporary graphics memory together across submissions sharing a budget pool.
 
 - Estimate the peak GPU upload and readback allocations for one serial graphics submission and release completed uploads early.

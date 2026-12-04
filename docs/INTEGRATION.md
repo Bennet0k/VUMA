@@ -82,6 +82,8 @@ Use `graphics_staging_bytes` with the same workers and dimensions to compare the
 
 Share one `GraphicsBudgetPool` among submission threads on the same adapter. Reserve both the resident plan and the staging peak before publishing any allocation. If either cap would be exceeded, `reserve` returns `WouldBlock` without taking capacity from either cap. Release the reservation after every lease has confirmed retirement or when no lease was published. Keep the charge if retirement cannot be confirmed. The pool holds the full per-submission allowances until release, even between transfers, and each worker still checks live DXGI headroom.
 
+When submissions own separate queues and command allocators, keep a device reference for each submission and release the runtime's device-cache lock before opening VUMA leases or waiting for fences. Give concurrently live submissions distinct resource and fence names. To verify overlap, hold two valid command lists behind separate queue waits, attempt a third draw at the combined cap, then release the waits one at a time and verify the completed frames and the capacity returned after retirement.
+
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.
 
 Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.
