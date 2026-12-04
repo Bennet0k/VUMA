@@ -321,7 +321,14 @@ fn migrate_shared(
                 return Err(invalid_reply());
             }
             drop(input);
-            if shared_line(&mut output)? != format!("retired {last_ready}\n").as_bytes()
+            let receipt = shared_line(&mut output)?;
+            if receipt == b"consumer-incomplete\n" {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "shared buffer consumer fence incomplete",
+                ));
+            }
+            if receipt != format!("retired {last_ready}\n").as_bytes()
                 || !output.fill_buf()?.is_empty()
             {
                 return Err(invalid_reply());
@@ -2707,6 +2714,13 @@ mod tests {
         replace_shared_buffer(worker, names[0], names[1], names[2], 2, &updated, &updated).unwrap();
         lease.retire().unwrap();
         assert_eq!(pool.used_bytes(), 0);
+
+        let retirement_pool = std::sync::Arc::new(SharedAllocationPool::new(65536));
+        let lease =
+            PersistentSharedBuffer::open(retirement_pool.clone(), worker, names, 65536, &original)
+                .unwrap();
+        assert_eq!(lease.retire().unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(retirement_pool.used_bytes(), 65536);
 
         let mut lease =
             PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();

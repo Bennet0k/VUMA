@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Report an incomplete GPU fence explicitly during shared buffer retirement.
+
 - Verify persistent VUMA buffers across two independent runtime compute submissions with the extracted Windows x64 worker.
 
 - Verify native persistent buffer admission when the shared pool is full.
