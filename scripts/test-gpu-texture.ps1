@@ -55,6 +55,8 @@ try {
     $env:VUMA_REQUIRE_DEBUG_LAYER = if ($RequireDebugLayer) { '1' } else { $null }
     cargo test --locked -p vuma-d3d12 --lib texture::shared_texture_tests::shared_rgba8_texture_survives_independent_import_until_retirement -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Shared RGBA8 texture ownership verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib texture::shared_texture_tests::two_drawn_targets_hold_budget_until_retirement -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Overlapping shared render target verification failed.' }
 } finally {
     $env:VUMA_TEXTURE_VERIFY_PRESENT = $previousPresent
     $env:VUMA_TEXTURE_DRAW_CLIENT = $previousDraw

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a public D3D12 regression test for two live RGBA32F render targets and budget recovery after retirement.
+
 - Verify two queued graphics submissions, third-frame fallback, and retirement under shared limits in an independent D3D12 runtime.
 
 - Reserve resident and temporary graphics memory together across submissions sharing a budget pool.

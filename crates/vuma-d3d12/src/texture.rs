@@ -748,6 +748,99 @@ mod shared_texture_tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires D3D12 hardware and the native graphics client"]
+    fn two_drawn_targets_hold_budget_until_retirement() {
+        use std::{ffi::OsStr, sync::mpsc, thread, time::Duration};
+
+        let worker = std::env::var_os("VUMA_TEXTURE_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let client = std::env::var_os("VUMA_TEXTURE_DRAW_CLIENT").unwrap();
+        let vertex = std::env::var_os("VUMA_TEXTURE_DRAW_VS").unwrap();
+        let pixel = std::env::var_os("VUMA_TEXTURE_DRAW_PS").unwrap();
+        let (client, vertex, pixel) = (Path::new(&client), vertex.as_os_str(), pixel.as_os_str());
+        let shape = [37, 19];
+        let target =
+            probe_graphics_texture(worker, "--float-target-allocation-size", shape).unwrap();
+        let staging = probe_graphics_texture(worker, "--float-target-staging-size", shape).unwrap();
+        let plan = GraphicsAllocationBudget {
+            target,
+            sampled_texture: 0,
+            shader_buffers: 0,
+        };
+        let pool = GraphicsBudgetPool::new(2 * target, 2 * staging);
+        let timeout = Duration::from_secs(15);
+        let id = std::process::id();
+        let draw = |slot, seed: f32, drawn: mpsc::Sender<()>, retire: mpsc::Receiver<()>| {
+            let names = ["image", "ready", "done"]
+                .map(|role| format!("Local\\VUMA-overlap-{id}-{slot}-{role}"));
+            let names = names.each_ref().map(String::as_str);
+            let initial = seed.to_le_bytes().repeat(shape[0] * shape[1] * 4);
+            let mut expected = initial.clone();
+            for y in 3..8 {
+                for x in 7..18 {
+                    let color: [f32; 4] = if (x + y) % 2 == 0 {
+                        [1.0, 0.0, 0.0, 1.0]
+                    } else {
+                        [0.0, 1.0, 1.0, 1.0]
+                    };
+                    let start = (y * shape[0] + x) * 16;
+                    let (lanes, _) = expected[start..start + 16].as_chunks_mut::<4>();
+                    for (lane, value) in lanes.iter_mut().zip(color) {
+                        *lane = value.to_le_bytes();
+                    }
+                }
+            }
+            let reservation = pool.reserve(&plan, staging)?;
+            cycle_render_target_rgba32f(worker, names, shape, target, &initial, move |event| {
+                let SharedTextureEvent::Resident(receipt) = event else {
+                    return Ok(());
+                };
+                assert_eq!(receipt.allocation_bytes, target);
+                let debug = u8::from(receipt.debug_layer);
+                if receipt.ready == 1 {
+                    let args = names.map(OsStr::new).into_iter().chain([vertex, pixel]);
+                    let reply = run_worker_with_reply_limit(client, args, &[], 64)?;
+                    assert_eq!(reply, format!("draw=1 debug={debug}").as_bytes());
+                    drawn.send(()).map_err(io::Error::other)?;
+                    retire.recv_timeout(timeout).map_err(io::Error::other)?;
+                } else {
+                    let [resource, producer, consumer] = names;
+                    let args = ["--consume-shared", resource, producer, consumer, "2"];
+                    let reply =
+                        run_worker_with_reply_limit(worker, args, &[], expected.len() as u64 + 64)?;
+                    let header = format!("VUMA-TEXTURE-CONSUMER/1\n{debug}\n");
+                    assert_eq!(
+                        reply.strip_prefix(header.as_bytes()),
+                        Some(expected.as_slice())
+                    );
+                }
+                Ok(())
+            })?;
+            reservation.release();
+            io::Result::Ok(())
+        };
+        thread::scope(|scope| {
+            let (drawn, ready) = mpsc::channel();
+            let (release_a, retire_a) = mpsc::channel();
+            let (release_b, retire_b) = mpsc::channel();
+            let first = drawn.clone();
+            let a = scope.spawn(|| draw(0, 0.125, first, retire_a));
+            let b = scope.spawn(|| draw(1, 0.25, drawn, retire_b));
+            ready.recv_timeout(timeout).unwrap();
+            ready.recv_timeout(timeout).unwrap();
+            assert!(
+                matches!(pool.reserve(&plan, staging), Err(e) if e.kind() == io::ErrorKind::WouldBlock)
+            );
+            release_a.send(()).unwrap();
+            a.join().unwrap().unwrap();
+            pool.reserve(&plan, staging).unwrap().release();
+            release_b.send(()).unwrap();
+            b.join().unwrap().unwrap();
+        });
+        println!("shared RGBA32F draws | concurrent_targets=2 | third_denied=true | retirement_reclaimed=true");
+    }
+
+    #[test]
     #[ignore = "requires D3D12 hardware and the native texture worker"]
     fn shared_rgba8_texture_survives_independent_import_until_retirement() {
         let worker = std::env::var_os("VUMA_TEXTURE_WORKER").unwrap();

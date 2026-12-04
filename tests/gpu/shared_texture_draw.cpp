@@ -130,7 +130,8 @@ int wmain(int argc, wchar_t** argv) {
             throw std::runtime_error("Unexpected graphics client fence");
         const auto shape = texture->GetDesc();
         if (shape.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D ||
-            shape.Format != DXGI_FORMAT_R8G8B8A8_UNORM ||
+            (shape.Format != DXGI_FORMAT_R8G8B8A8_UNORM &&
+             shape.Format != DXGI_FORMAT_R32G32B32A32_FLOAT) ||
             !(shape.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
             shape.Width < 18 || shape.Height < 8)
             throw std::runtime_error("Unsupported graphics client target");
