@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Record an existing independent runtime shader-recompilation graphics test using VUMA-managed resources.
+
 - Expose current graphics pool reservations for local diagnostics.
 
 - Record independent runtime validation of three distinct frames across repeated VUMA render-target migrations.
