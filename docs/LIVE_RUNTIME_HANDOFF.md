@@ -38,6 +38,14 @@ The shared-buffer worker supports a resident reuse handoff with increasing fence
 
 The Rust `PersistentSharedBuffer` and C shared buffer handles retain a shader buffer across calls. Keep the shared pool alive, signal each reported consumer fence after GPU completion, and close imports before reuse or retirement. An unconfirmed retirement retains the pool charge. Resource aliasing support remains open.
 
+### Integrating a persistent shader buffer through the DLL
+
+1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
+2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.
+3. Import the buffer and fences for a submission. Wait for the producer value, record the work, return the buffer to COMMON, and signal the consumer fence to that ready value after GPU completion. Release the imports before calling `vuma_adapter_shared_buffer_reuse`. Store the returned ready value only on success.
+4. After the last completed submission, close the buffer with `vuma_adapter_shared_buffer_close`. A busy status allows retry. Once retirement starts, the handle is consumed even if retirement fails. Query the remaining reserve with `vuma_adapter_shared_pool_used`. An unconfirmed retirement keeps its charge and prevents the pool from closing.
+5. Close the pool after its buffers retire and finish all calls before unloading the DLL. Treat a budget denial before publication as a separate outcome from a failure after GPU submission.
+
 Before routing a normal allocation through VUMA, record its resource description, address range, aliases, initial state, CPU write tracking and last GPU use. Admission and fallback must happen before the resource is exposed to the caller. Keep the original allocation path available for unsupported descriptions and ensure that failure after submission retains the charge until completion is independently confirmed. Verify the same workload with both paths and check aliasing, writes, descriptors and retirement over multiple submissions.
 
 ## Failure and retirement checklist
