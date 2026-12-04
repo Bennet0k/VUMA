@@ -236,6 +236,7 @@ The same suite verifies that a Rust pool can allocate the named heap through the
 The native adapter client also verified the optional C heap export on GTX 1660. It rejected a cap one byte below the plan, opened the heap under the exact cap, placed both overlapping buffers, and confirmed retirement returned pool usage to zero.
 The Rust `PersistentPlacedHeap` now keeps the named heap available after creation returns. The GTX 1660 test imported it in a separate process, verified overlapping buffer contents, and observed pool usage return to zero only after retirement. An unsignaled close retained the charge.
 The native adapter now exposes open and close for persistent heaps. The C++ client on GTX 1660 placed two overlapping buffers after open returned, confirmed the pool stayed busy while the heap was live, retired it, and verified stale-handle rejection.
+The native client also wrote and read back the overlapping 64 KiB in two fence-ordered GPU submissions after opening the persistent heap. It released the writing resource before the read and verified every byte before signaling retirement.
 
 The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
 

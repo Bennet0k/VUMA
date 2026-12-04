@@ -173,6 +173,37 @@ static uint32_t consume_heap(uintptr_t context, uint64_t ready, uint64_t size) {
                                               nullptr, IID_PPV_ARGS(&first)), "Place first native buffer");
             check(device->CreatePlacedResource(heap.Get(), 65536, &desc, D3D12_RESOURCE_STATE_COMMON,
                                               nullptr, IID_PPV_ARGS(&second)), "Place second native buffer");
+            constexpr UINT64 overlap = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+            const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
+                                       D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, overlap);
+            const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK,
+                                         D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, overlap);
+            const D3D12_RANGE empty{0, 0}, span{0, overlap};
+            void* mapped = nullptr;
+            check(upload->Map(0, &empty, &mapped), "Map native heap upload");
+            // Repeat the client's deterministic pattern across the entire shared range.
+            for (size_t i = 0; i < overlap; i += client.expected.size())
+                std::memcpy(static_cast<uint8_t*>(mapped) + i, client.expected.data(), client.expected.size());
+            upload->Unmap(0, &span);
+            DirectBatch queue(device);
+            auto* list = queue.commands();
+            transition(list, first.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(first.Get(), overlap, upload.Get(), 0, overlap);
+            transition(list, first.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+            queue.finish();
+            first.Reset();
+            queue.reopen();
+            transition(list, second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            list->CopyBufferRegion(readback.Get(), 0, second.Get(), 0, overlap);
+            transition(list, second.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+            queue.finish();
+            check(readback->Map(0, &span, &mapped), "Map native heap readback");
+            bool matches = true;
+            for (size_t i = 0; i < overlap && matches; i += client.expected.size())
+                matches = std::memcmp(static_cast<const uint8_t*>(mapped) + i,
+                                      client.expected.data(), client.expected.size()) == 0;
+            readback->Unmap(0, &empty);
+            if (!matches) return 1;
         }
         if (hardware.debug_layer) validate_debug_messages(device);
         check(done->Signal(ready), "Confirm native heap retirement");
@@ -290,7 +321,7 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         pool_close(pool) != VUMA_BUSY || consume_heap(context, 1, bytes) != 0 ||
         heap_close(handle) != VUMA_OK || heap_close(handle) != VUMA_INVALID_ARGUMENT ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
-    std::puts("native persistent heap | placement_after_open | retirement_verified | stale_handle_rejected");
+    std::puts("native persistent heap | placement_after_open | alias_bytes_verified=65536 | retirement_verified | stale_handle_rejected");
     return true;
 }
 

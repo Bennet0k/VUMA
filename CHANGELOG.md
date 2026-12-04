@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify GPU data inheritance in placed buffers opened through the persistent native heap API.
+
 - Open and close persistent placed-buffer heaps from native clients.
 
 - Add a persistent Rust handle for named D3D12 placed-buffer heaps.
