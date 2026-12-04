@@ -2753,10 +2753,17 @@ mod tests {
         let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
         let worker = Path::new(&worker);
         let placements = [(0, 131072), (65536, 131072)];
-        assert_eq!(
-            plan_placed_buffer_heap(worker, &placements, 196608).unwrap(),
-            196608
-        );
+        let heap_bytes = plan_placed_buffer_heap(worker, &placements, 196608).unwrap();
+        assert_eq!(heap_bytes, 196608);
+        if let Some(overlap) = std::env::var_os("VUMA_PLACED_OVERLAP_PROBE") {
+            let result = run_worker(Path::new(&overlap), [&heap_bytes.to_string()], &[]).unwrap();
+            let result = std::str::from_utf8(&result).unwrap();
+            assert!(result.contains(&format!("heap_bytes={heap_bytes} | shared_bytes=65536 | imported_heap=1 | cross_process=1 | consumer_fence=2")));
+            if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                assert!(result.contains("debug=1"));
+            }
+            print!("{result}");
+        }
         assert_eq!(
             plan_placed_buffer_heap(worker, &placements, 196607)
                 .unwrap_err()

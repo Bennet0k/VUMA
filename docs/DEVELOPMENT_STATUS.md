@@ -231,6 +231,7 @@ The cross-process overlap probe verifies a shared producer fence before reading 
 The producer sizes the heap from D3D12 allocation information, and the importing process checks alignment and heap capacity before placing its buffer.
 
 The Rust `plan_placed_buffer_heap` API queries the paired shared worker for each buffer's allocation size and alignment. The GTX 1660 test admitted two overlapping 128 KiB buffers under a 192 KiB cap and rejected a smaller cap and an unaligned offset before allocating a heap. Runtime ownership of the planned heap remains open.
+The sparse suite passes the planned byte count to the overlap producer, which validates it against its own device before allocating the heap. The consumer verifies the shared bytes and signals completion from a separate process.
 
 The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
 

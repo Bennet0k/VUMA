@@ -64,11 +64,13 @@ int wmain(int argc, wchar_t** argv) {
             verify_overlap(hardware, argv[1], argv[2]);
             return 0;
         }
-        if (argc != 1) throw std::runtime_error("Unexpected overlap probe arguments");
+        if (argc != 2) throw std::runtime_error("Expected the planned heap byte count");
         auto* device = hardware.device.Get();
         const auto desc = buffer_desc(2 * tile, D3D12_RESOURCE_FLAG_NONE);
         D3D12_HEAP_DESC heap_desc{};
         const auto heap_bytes = required_heap_size(device, desc);
+        if (std::to_wstring(heap_bytes) != argv[1])
+            throw std::runtime_error("Planned heap size differs from driver requirements");
         heap_desc.SizeInBytes = heap_bytes;
         heap_desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
         heap_desc.Properties.CreationNodeMask = heap_desc.Properties.VisibleNodeMask = 1;

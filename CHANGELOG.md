@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Feed the Rust heap plan into the cross-process D3D12 overlap test.
+
 - Add a Rust API to plan overlapping buffer placements under a single heap cap.
 
 - Size and validate overlapping D3D12 buffer placement using driver allocation information.

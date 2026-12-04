@@ -32,15 +32,21 @@ $report
 
 $overlap = Join-Path $out 'placed-buffer-overlap.exe'
 Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/placed_buffer_overlap.cpp') -Output $overlap
+$sharedWorker = Join-Path $out 'shared-worker.exe'
+Build-VumaGpuProgram -Source (Join-Path $root 'crates/vuma-d3d12/native/shared_read_worker.cpp') -Output $sharedWorker
 $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
+$previousShared = $env:VUMA_SHARED_WORKER
+$previousOverlap = $env:VUMA_PLACED_OVERLAP_PROBE
+Push-Location $root
 try {
     if ($RequireDebugLayer) { $env:VUMA_REQUIRE_DEBUG_LAYER = '1' }
-    $result = & $overlap
-    if ($LASTEXITCODE -ne 0 -or !($result -match 'PASS \| placed_overlap \| heap_bytes=196608 \| shared_bytes=65536 \| imported_heap=1 \| cross_process=1 \| consumer_fence=2') -or
-        ($RequireDebugLayer -and !($result -match 'debug=1'))) {
-        throw 'Overlapping placed buffer verification failed.'
-    }
-    $result
+    $env:VUMA_SHARED_WORKER = $sharedWorker
+    $env:VUMA_PLACED_OVERLAP_PROBE = $overlap
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::placed_heap_plan_counts_overlapping_ranges_once -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Overlapping placed buffer verification failed.' }
 } finally {
     $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+    $env:VUMA_SHARED_WORKER = $previousShared
+    $env:VUMA_PLACED_OVERLAP_PROBE = $previousOverlap
+    Pop-Location
 }
