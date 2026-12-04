@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Open and close persistent placed-buffer heaps from native clients.
+
 - Add a persistent Rust handle for named D3D12 placed-buffer heaps.
 
 - Expose fenced shared placed-buffer heaps through the C adapter.

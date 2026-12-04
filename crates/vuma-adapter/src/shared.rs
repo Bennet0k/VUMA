@@ -16,11 +16,13 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
-use vuma_d3d12::shared::{PersistentSharedBuffer, SharedAllocationPool};
+use vuma_d3d12::shared::{PersistentPlacedHeap, PersistentSharedBuffer, SharedAllocationPool};
 
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 static SHARED_POOLS: Mutex<BTreeMap<u64, Arc<SharedAllocationPool>>> = Mutex::new(BTreeMap::new());
 static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
+static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
+static PERSISTENT_HEAPS: Mutex<BTreeMap<u64, PersistentPlacedHeap>> = Mutex::new(BTreeMap::new());
 static PERSISTENT_BUFFERS: Mutex<BTreeMap<u64, Arc<Mutex<PersistentSharedBuffer>>>> =
     Mutex::new(BTreeMap::new());
 
@@ -465,6 +467,119 @@ pub struct SharedHeapRequest {
     pub local_cap: u64,
 }
 
+struct OwnedHeapRequest {
+    worker: String,
+    heap: String,
+    done: String,
+    placements: Vec<(u64, usize)>,
+    cap: u64,
+}
+
+impl OwnedHeapRequest {
+    /// # Safety
+    /// All input ranges referenced by the request must be readable and immutable.
+    unsafe fn copy(request: &SharedHeapRequest) -> Result<Self, u32> {
+        if request.placements.is_null()
+            || !request.placements.is_aligned()
+            || !(1..=64).contains(&request.count)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        let own_name = |name: SharedName| {
+            if name.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&name.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the caller keeps the bounded name range readable.
+            unsafe { copy_path(name.bytes, name.length) }
+        };
+        // SAFETY: the caller provides initialized aligned entries for the checked count.
+        let placements = unsafe { std::slice::from_raw_parts(request.placements, request.count) };
+        let placements = placements
+            .iter()
+            .map(|placement| {
+                let width = usize::try_from(placement.width).map_err(|_| INVALID_ARGUMENT)?;
+                Ok((placement.offset, width))
+            })
+            .collect::<Result<_, u32>>()?;
+        Ok(Self {
+            worker: own_name(request.worker)?,
+            heap: own_name(request.heap)?,
+            done: own_name(request.consumer)?,
+            placements,
+            cap: request.local_cap,
+        })
+    }
+}
+
+/// Open a named heap that remains available after the call completes.
+///
+/// # Safety
+/// The request and its ranges must be live, initialized and readable.
+/// The outputs must be aligned, writable, and disjoint from all other inputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_heap_open(
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    handle: *mut u64,
+    bytes: *mut u64,
+) -> u32 {
+    if request.is_null()
+        || !request.is_aligned()
+        || handle.is_null()
+        || !handle.is_aligned()
+        || bytes.is_null()
+        || !bytes.is_aligned()
+        || handle == bytes
+    {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let pool = SHARED_POOLS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .get(&pool_handle)
+            .cloned()
+            .ok_or(INVALID_ARGUMENT)?;
+        // SAFETY: the caller guarantees readable initialized input ranges.
+        let request = unsafe { OwnedHeapRequest::copy(&*request) }?;
+        let id = NEXT_HEAP
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| super::MEMORY_ERROR)?;
+        let lease = PersistentPlacedHeap::open(
+            pool,
+            Path::new(&request.worker),
+            [&request.heap, &request.done],
+            &request.placements,
+            request.cap,
+        )
+        .map_err(persistent_error)?;
+        let size = lease.bytes;
+        PERSISTENT_HEAPS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .insert(id, lease);
+        // SAFETY: the caller provides disjoint aligned writable outputs.
+        unsafe {
+            handle.write(id);
+            bytes.write(size);
+        }
+        Ok(())
+    }))
+}
+
+/// Retire the heap. This consumes the handle even if confirmation fails.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_heap_close(handle: u64) -> u32 {
+    status(catch_unwind(|| {
+        let lease = PERSISTENT_HEAPS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .remove(&handle)
+            .ok_or(INVALID_ARGUMENT)?;
+        lease.retire().map_err(persistent_error)
+    }))
+}
+
 /// Lease a VUMA-owned heap and call the native consumer after publication.
 ///
 /// # Safety
@@ -493,38 +608,13 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_allocate(
             .get(&pool_handle)
             .cloned()
             .ok_or(INVALID_ARGUMENT)?;
-        // SAFETY: the C contract guarantees a live aligned request.
-        let request = unsafe { &*request };
-        if request.placements.is_null()
-            || !request.placements.is_aligned()
-            || !(1..=64).contains(&request.count)
-        {
-            return Err(INVALID_ARGUMENT);
-        }
-        let own_name = |name: SharedName| {
-            if name.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&name.length) {
-                return Err(INVALID_ARGUMENT);
-            }
-            // SAFETY: the caller keeps the bounded name range readable.
-            unsafe { copy_path(name.bytes, name.length) }
-        };
-        let worker = own_name(request.worker)?;
-        let heap = own_name(request.heap)?;
-        let done = own_name(request.consumer)?;
-        // SAFETY: the caller provides initialized aligned entries for the checked count.
-        let placements = unsafe { std::slice::from_raw_parts(request.placements, request.count) };
-        let placements: Vec<_> = placements
-            .iter()
-            .map(|placement| {
-                let width = usize::try_from(placement.width).map_err(|_| INVALID_ARGUMENT)?;
-                Ok((placement.offset, width))
-            })
-            .collect::<Result<_, u32>>()?;
+        // SAFETY: the caller guarantees readable initialized input ranges.
+        let request = unsafe { OwnedHeapRequest::copy(&*request) }?;
         pool.with_placed_buffer_heap(
-            Path::new(&worker),
-            [&heap, &done],
-            &placements,
-            request.local_cap,
+            Path::new(&request.worker),
+            [&request.heap, &request.done],
+            &request.placements,
+            request.cap,
             |bytes, debug| {
                 if mode == D3D12_REQUIRE_DEBUG && !debug {
                     return Err(io::Error::other("D3D12 debug layer required"));

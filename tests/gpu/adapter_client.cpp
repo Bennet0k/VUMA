@@ -283,6 +283,14 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         client.calls != calls_before_heap + 1 ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
     std::puts("native shared heap | placement_verified | budget_denied | retirement_verified");
+    const auto heap_open = load<decltype(&vuma_adapter_shared_heap_open)>(dll, "vuma_adapter_shared_heap_open");
+    const auto heap_close = load<decltype(&vuma_adapter_shared_heap_close)>(dll, "vuma_adapter_shared_heap_close");
+    if (!heap_open || !heap_close || pool_open(196608, &pool) != VUMA_OK ||
+        heap_open(pool, &heap_request, &handle, &bytes) != VUMA_OK || bytes != 196608 ||
+        pool_close(pool) != VUMA_BUSY || consume_heap(context, 1, bytes) != 0 ||
+        heap_close(handle) != VUMA_OK || heap_close(handle) != VUMA_INVALID_ARGUMENT ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+    std::puts("native persistent heap | placement_after_open | retirement_verified | stale_handle_rejected");
     return true;
 }
 

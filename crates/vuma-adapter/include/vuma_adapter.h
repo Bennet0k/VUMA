@@ -180,6 +180,13 @@ typedef struct vuma_shared_heap_request {
 uint32_t vuma_adapter_shared_heap_allocate(uint32_t mode, uint64_t pool,
     const vuma_shared_heap_request* request, vuma_shared_consumer consumer, uintptr_t context);
 
+/* Persistent heap. Before close, finish all GPU accesses, release imported
+ * resources and heaps, and signal the consumer fence to 1. Close consumes the
+ * handle even when retirement fails. Close all heaps before unloading the DLL. */
+uint32_t vuma_adapter_shared_heap_open(uint64_t pool,
+    const vuma_shared_heap_request* request, uint64_t* handle, uint64_t* bytes);
+uint32_t vuma_adapter_shared_heap_close(uint64_t handle);
+
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

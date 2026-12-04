@@ -40,7 +40,7 @@ The Rust `PersistentSharedBuffer` and C shared buffer handles retain a shader bu
 
 ### Integrating a persistent shader buffer through the DLL
 
-For scoped placed buffers, resolve `vuma_adapter_shared_heap_allocate`. Supply the offsets and widths, named heap and consumer fence, and pool handle. The callback may import the heap and place resources only for its duration. Keep aliases ordered, finish GPU work, release the imports and signal consumer fence 1. Persistent heap ownership is still required for resources that escape this callback.
+For placed buffers that live across calls, resolve `vuma_adapter_shared_heap_open` and `vuma_adapter_shared_heap_close`. Supply offsets and widths, the named heap and consumer fence, and the pool handle. Keep the returned handle until all work using the heap finishes. Sequence overlapping accesses, release imported heap and resource references, and signal consumer fence 1 before closing. For a scoped heap, use `vuma_adapter_shared_heap_allocate` and apply the same rules within its callback.
 
 1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
 2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.

@@ -235,6 +235,7 @@ The sparse suite passes the planned byte count to the overlap producer, which va
 The same suite verifies that a Rust pool can allocate the named heap through the VUMA worker and transfer it to a separate client for placement and readback. A confirmed fence releases the charge. Closing without that fence retains the charge. This scoped heap lease still needs normal runtime integration.
 The native adapter client also verified the optional C heap export on GTX 1660. It rejected a cap one byte below the plan, opened the heap under the exact cap, placed both overlapping buffers, and confirmed retirement returned pool usage to zero.
 The Rust `PersistentPlacedHeap` now keeps the named heap available after creation returns. The GTX 1660 test imported it in a separate process, verified overlapping buffer contents, and observed pool usage return to zero only after retirement. An unsignaled close retained the charge.
+The native adapter now exposes open and close for persistent heaps. The C++ client on GTX 1660 placed two overlapping buffers after open returned, confirmed the pool stayed busy while the heap was live, retired it, and verified stale-handle rejection.
 
 The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
 
