@@ -151,8 +151,10 @@ uint32_t vuma_adapter_shared_pool_open(uint64_t cap, uint64_t* handle);
 uint32_t vuma_adapter_shared_pool_used(uint64_t handle, uint64_t* bytes);
 uint32_t vuma_adapter_shared_pool_close(uint64_t handle);
 /* Persistent shader buffer. Finish GPU use, return to COMMON, signal the
- * consumer fence at ready and close imports before reuse or close. The buffer
- * handle is consumed by close even when retirement fails. */
+ * consumer fence at ready and close imports before reuse or close.
+ * VUMA_BUSY leaves the handle open for retry. Once retirement starts, close
+ * consumes the handle even if retirement fails. Close all buffer handles
+ * and finish all calls before unloading the adapter DLL. */
 uint32_t vuma_adapter_shared_buffer_open(uint64_t pool, const vuma_shared_request* request,
                                          uint64_t* handle, uint64_t* ready);
 uint32_t vuma_adapter_shared_buffer_reuse(uint64_t handle, uint64_t* ready);

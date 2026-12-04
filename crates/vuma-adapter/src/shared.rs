@@ -21,7 +21,7 @@ use vuma_d3d12::shared::{PersistentSharedBuffer, SharedAllocationPool};
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 static SHARED_POOLS: Mutex<BTreeMap<u64, Arc<SharedAllocationPool>>> = Mutex::new(BTreeMap::new());
 static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
-static PERSISTENT_BUFFERS: Mutex<BTreeMap<u64, Arc<Mutex<Option<PersistentSharedBuffer>>>>> =
+static PERSISTENT_BUFFERS: Mutex<BTreeMap<u64, Arc<Mutex<PersistentSharedBuffer>>>> =
     Mutex::new(BTreeMap::new());
 
 /// Open a process-local shared allocation budget.
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_open(
         PERSISTENT_BUFFERS
             .lock()
             .map_err(|_| super::PANIC)?
-            .insert(id, Arc::new(Mutex::new(Some(buffer))));
+            .insert(id, Arc::new(Mutex::new(buffer)));
         // SAFETY: outputs are distinct and writable as required by the contract.
         unsafe {
             handle.write(id);
@@ -238,19 +238,19 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_reuse(handle: u64, ready: *m
             .get(&handle)
             .cloned()
             .ok_or(INVALID_ARGUMENT)?;
-        let mut buffer = buffer.try_lock().map_err(|_| 6u32)?;
-        let value = buffer
-            .as_mut()
-            .ok_or(INVALID_ARGUMENT)?
-            .reuse()
-            .map_err(persistent_error)?;
+        let mut buffer = buffer.try_lock().map_err(|error| match error {
+            std::sync::TryLockError::WouldBlock => 6,
+            std::sync::TryLockError::Poisoned(_) => super::PANIC,
+        })?;
+        let value = buffer.reuse().map_err(persistent_error)?;
         // SAFETY: the caller supplies exclusive writable output storage.
         unsafe { ready.write(value) };
         Ok(())
     }))
 }
 
-/// Retire an idle persistent buffer. The handle is consumed even on failure.
+/// Retire a persistent buffer. A busy handle remains valid for a retry.
+/// Once retirement begins, the handle is invalid even if retirement fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_buffer_close(handle: u64) -> u32 {
     status(catch_unwind(|| {
@@ -262,10 +262,10 @@ pub extern "C" fn vuma_adapter_shared_buffer_close(handle: u64) -> u32 {
             }
             buffers.remove(&handle).ok_or(INVALID_ARGUMENT)?
         };
-        let mut buffer = entry.lock().map_err(|_| super::PANIC)?;
-        buffer
-            .take()
-            .ok_or(INVALID_ARGUMENT)?
+        Arc::try_unwrap(entry)
+            .map_err(|_| super::PANIC)?
+            .into_inner()
+            .map_err(|_| super::PANIC)?
             .retire()
             .map_err(persistent_error)
     }))
