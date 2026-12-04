@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify native persistent buffer admission when the shared pool is full.
+
 - Verify persistent C buffer handles using the extracted Windows x64 package.
 
 - Verify native persistent buffer failure accounting when the consumer fence is missing.

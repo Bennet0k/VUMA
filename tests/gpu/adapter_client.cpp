@@ -199,7 +199,12 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
     if (pool_open(65536, &pool) != VUMA_OK ||
         open(pool, &request, &handle, &ready) != VUMA_OK || ready != 1 ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
-        pool_close(pool) != VUMA_BUSY || consume_shared(context, ready, bytes) != 0 ||
+        pool_close(pool) != VUMA_BUSY) return false;
+    uint64_t denied_handle = 77, denied_ready = 88;
+    if (open(pool, &request, &denied_handle, &denied_ready) != VUMA_BUDGET_DENIED ||
+        denied_handle != 77 || denied_ready != 88 ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
+        consume_shared(context, ready, bytes) != 0 ||
         reuse(handle, &ready) != VUMA_OK || ready != 2 ||
         consume_shared(context, ready, bytes) != 0 || close(handle) != VUMA_OK ||
         close(handle) != VUMA_INVALID_ARGUMENT ||
