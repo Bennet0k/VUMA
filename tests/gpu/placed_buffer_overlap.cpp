@@ -10,12 +10,17 @@ static unsigned char expected_byte(size_t index) {
     return static_cast<unsigned char>((13 * index + 19) % 251);
 }
 
-static void verify_overlap(const Hardware& hardware, const wchar_t* name) {
+static void verify_overlap(const Hardware& hardware, const wchar_t* name, const wchar_t* fence_name) {
     auto* device = hardware.device.Get();
     Handle exported{nullptr};
     check(device->OpenSharedHandleByName(name, GENERIC_ALL, &exported.value), "Open named overlap heap");
     ComPtr<ID3D12Heap> imported;
     check(device->OpenSharedHandle(exported.value, IID_PPV_ARGS(&imported)), "Import overlap heap");
+    Handle fence_handle{nullptr};
+    check(device->OpenSharedHandleByName(fence_name, GENERIC_ALL, &fence_handle.value), "Open overlap fence");
+    ComPtr<ID3D12Fence> fence;
+    check(device->OpenSharedHandle(fence_handle.value, IID_PPV_ARGS(&fence)), "Import overlap fence");
+    if (fence->GetCompletedValue() != 1) throw std::runtime_error("Missing producer fence");
     const auto desc = buffer_desc(2 * tile, D3D12_RESOURCE_FLAG_NONE);
     ComPtr<ID3D12Resource> second;
     check(device->CreatePlacedResource(imported.Get(), tile, &desc, D3D12_RESOURCE_STATE_COMMON,
@@ -38,13 +43,14 @@ static void verify_overlap(const Hardware& hardware, const wchar_t* name) {
     readback->Unmap(0, &empty);
     if (!same) throw std::runtime_error("Overlapping buffer bytes differ");
     if (hardware.debug_layer) validate_debug_messages(device);
+    check(fence->Signal(2), "Confirm overlap consumer completed");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
         const auto hardware = select_hardware();
-        if (argc == 2) {
-            verify_overlap(hardware, argv[1]);
+        if (argc == 3) {
+            verify_overlap(hardware, argv[1], argv[2]);
             return 0;
         }
         if (argc != 1) throw std::runtime_error("Unexpected overlap probe arguments");
@@ -79,15 +85,22 @@ int wmain(int argc, wchar_t** argv) {
         first.Reset();
         if (hardware.debug_layer) validate_debug_messages(device);
         const auto name = std::wstring(L"Local\\VUMA-overlap-") + std::to_wstring(GetCurrentProcessId());
+        const auto fence_name = name + L"-fence";
         Handle exported{nullptr};
         check(device->CreateSharedHandle(heap.Get(), nullptr, GENERIC_ALL, name.c_str(), &exported.value),
               "Export overlap heap after GPU completion");
         heap.Reset();
-        // The child can open the named heap only after the producer fence completes.
+        ComPtr<ID3D12Fence> fence;
+        check(device->CreateFence(1, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&fence)),
+              "Create completed producer fence");
+        Handle fence_handle{nullptr};
+        check(device->CreateSharedHandle(fence.Get(), nullptr, GENERIC_ALL, fence_name.c_str(),
+                                        &fence_handle.value), "Export overlap fence");
         if (_wspawnl(_P_WAIT, argv[0], L"placed-buffer-overlap", name.c_str(),
-                     static_cast<const wchar_t*>(nullptr)) != 0)
+                     fence_name.c_str(), static_cast<const wchar_t*>(nullptr)) != 0 ||
+            fence->GetCompletedValue() != 2)
             throw std::runtime_error("Overlap consumer process failed");
-        std::printf("PASS | placed_overlap | heap_bytes=%llu | shared_bytes=%llu | imported_heap=1 | cross_process=1 | debug=%u\n",
+        std::printf("PASS | placed_overlap | heap_bytes=%llu | shared_bytes=%llu | imported_heap=1 | cross_process=1 | consumer_fence=2 | debug=%u\n",
                     3 * tile, tile, unsigned(hardware.debug_layer));
         return 0;
     } catch (const std::exception& error) {

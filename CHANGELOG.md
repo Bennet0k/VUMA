@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Require a shared completion fence before the overlap probe retires the D3D12 heap.
+
 - Verify cross-process inheritance of overlapping D3D12 buffer data.
 
 - Verify overlapping D3D12 buffers through an imported shared heap.
