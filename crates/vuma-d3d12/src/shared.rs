@@ -362,6 +362,8 @@ pub struct SharedAllocation {
 
 /// A VUMA-owned shader buffer kept alive between independent client calls.
 /// The shared names remain valid until confirmed retirement or worker failure.
+/// Dropping the handle requests retirement in the background. Use
+/// `retire` to wait for the result.
 pub struct PersistentSharedBuffer {
     commands: std::sync::mpsc::Sender<MigrationAction>,
     events: std::sync::mpsc::Receiver<u64>,
@@ -413,7 +415,7 @@ impl PersistentSharedBuffer {
                                 callback_progress.fetch_add(1, Ordering::Relaxed);
                             }
                             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(io::Error::other("persistent buffer abandoned"));
+                                return Ok(MigrationAction::RetireResident);
                             }
                         }
                     }
@@ -2713,6 +2715,19 @@ mod tests {
         assert_eq!(lease.reuse().unwrap(), 2);
         replace_shared_buffer(worker, names[0], names[1], names[2], 2, &updated, &updated).unwrap();
         lease.retire().unwrap();
+        assert_eq!(pool.used_bytes(), 0);
+
+        let lease =
+            PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();
+        replace_shared_buffer(
+            worker, names[0], names[1], names[2], 1, &original, &original,
+        )
+        .unwrap();
+        drop(lease);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while pool.used_bytes() != 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         assert_eq!(pool.used_bytes(), 0);
 
         let retirement_pool = std::sync::Arc::new(SharedAllocationPool::new(65536));

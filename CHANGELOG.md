@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Check the GPU fence and reclaim confirmed persistent buffer charges when a Rust handle is dropped.
+
 - Verify native buffer closure without a consumer fence signal.
 
 - Verify that a distinct native buffer can use pool capacity reclaimed after retirement.
