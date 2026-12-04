@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use crate::{
-    invalid_reply, run_worker, run_worker_conversation, run_worker_with_reply_limit,
+    invalid_reply, run_worker, run_worker_conversation_with_progress, run_worker_with_reply_limit,
     shared::{
         shader_allocation_bytes, shared_line, staging_allocation_bytes, validate_write_handoff,
     },
@@ -9,7 +9,10 @@ use crate::{
 use std::{
     io::{self, BufRead, BufReader, Write},
     path::Path,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 use vuma_core::texture::{Bc1Layout, Rect, Rgba8Layout};
 
@@ -357,13 +360,35 @@ pub fn cycle_render_target_rgba32f(
     initial: &[u8],
     step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
 ) -> io::Result<()> {
+    cycle_render_target_rgba32f_many(worker, names, dimensions, cap, initial, 1, step)
+}
+
+/// Reuse one RGBA32F render target and its shared handles for 1 to 32
+/// migration cycles. The client can write at every resident handoff.
+/// Return to COMMON, signal the reported value, and release imported
+/// references before VUMA captures the latest pixels and evicts the target.
+pub fn cycle_render_target_rgba32f_many(
+    worker: &Path,
+    names: [&str; 3],
+    dimensions: [usize; 2],
+    cap: u64,
+    initial: &[u8],
+    cycles: u8,
+    step: impl FnMut(SharedTextureEvent<'_>) -> io::Result<()> + Send,
+) -> io::Result<()> {
+    if !(1..=32).contains(&cycles) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected 1 to 32 render target cycles",
+        ));
+    }
     shared_texture(
         worker,
         names,
         dimensions,
         cap,
         initial,
-        TextureMode::FloatRenderTarget,
+        TextureMode::FloatRenderTarget(cycles),
         step,
     )
 }
@@ -374,7 +399,7 @@ enum TextureMode {
     Immutable,
     Writable,
     RenderTarget,
-    FloatRenderTarget,
+    FloatRenderTarget(u8),
 }
 
 fn shared_texture(
@@ -388,10 +413,10 @@ fn shared_texture(
 ) -> io::Result<()> {
     let [resource, producer, consumer] = names;
     validate_write_handoff(resource, producer, consumer, 1)?;
-    let pixel_bytes = if matches!(mode, TextureMode::FloatRenderTarget) {
-        16
-    } else {
-        4
+    let (pixel_bytes, cycles) = match mode {
+        TextureMode::FloatRenderTarget(cycles) => (16, cycles),
+        TextureMode::Lease => (4, 0),
+        _ => (4, 1),
     };
     if !(1..=256).contains(&width)
         || !(1..=256).contains(&height)
@@ -405,7 +430,8 @@ fn shared_texture(
     let width = width.to_string();
     let height = height.to_string();
     let cap_arg = cap.to_string();
-    run_worker_conversation(
+    let progress = AtomicU64::new(0);
+    run_worker_conversation_with_progress(
         worker,
         [
             match mode {
@@ -413,7 +439,7 @@ fn shared_texture(
                 TextureMode::Immutable => "--cycle-shared",
                 TextureMode::Writable => "--cycle-shared-writable",
                 TextureMode::RenderTarget => "--cycle-shared-render-target",
-                TextureMode::FloatRenderTarget => "--cycle-shared-float-target",
+                TextureMode::FloatRenderTarget(_) => "--cycle-shared-float-target",
             },
             &width,
             &height,
@@ -422,6 +448,7 @@ fn shared_texture(
             producer,
             consumer,
         ],
+        (cycles > 1).then_some(&progress),
         |mut input, output| {
             let mut reader = BufReader::new(output);
             input.write_all(initial)?;
@@ -451,22 +478,29 @@ fn shared_texture(
                 ready: 1,
             };
             let mut client_result = step(SharedTextureEvent::Resident(&receipt));
-            if !matches!(mode, TextureMode::Lease) && client_result.is_ok() {
+            for ready in 2..=u64::from(cycles) + 1 {
+                if client_result.is_err() {
+                    break;
+                }
+                progress.fetch_add(1, Ordering::Relaxed);
                 input.write_all(b"E")?;
                 input.flush()?;
                 if shared_line(&mut reader)? != b"evicted\n" {
                     return Err(invalid_reply());
                 }
                 step(SharedTextureEvent::Evicted)?;
+                progress.fetch_add(1, Ordering::Relaxed);
                 input.write_all(b"R")?;
                 input.flush()?;
-                if shared_line(&mut reader)? != format!("restored 2 {}\n", initial.len()).as_bytes()
+                if shared_line(&mut reader)?
+                    != format!("restored {ready} {}\n", initial.len()).as_bytes()
                 {
                     return Err(invalid_reply());
                 }
-                receipt.ready = 2;
+                receipt.ready = ready;
                 client_result = step(SharedTextureEvent::Resident(&receipt));
             }
+            progress.fetch_add(1, Ordering::Relaxed);
             drop(input);
             let retirement = match &shared_line(&mut reader)?[..] {
                 b"retired\n" if reader.fill_buf()?.is_empty() => Ok(()),
@@ -746,6 +780,81 @@ fn execute_mip_chain(
 #[cfg(test)]
 mod shared_texture_tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires D3D12 hardware and the native texture worker"]
+    fn float_target_keeps_successive_frames_across_migrations() {
+        let worker = std::env::var_os("VUMA_TEXTURE_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::process::id();
+        let names =
+            ["image", "ready", "done"].map(|role| format!("Local\\VUMA-frames-{id}-{role}"));
+        let names = names.each_ref().map(String::as_str);
+        let [resource, producer, consumer] = names;
+        let shape = [37, 19];
+        let cap = probe_graphics_texture(worker, "--float-target-allocation-size", shape).unwrap();
+        let initial = 0.125_f32.to_le_bytes().repeat(shape[0] * shape[1] * 4);
+        let mut expected = initial.clone();
+        let mut events = Vec::new();
+        cycle_render_target_rgba32f_many(worker, names, shape, cap, &initial, 3, |event| {
+            let SharedTextureEvent::Resident(receipt) = event else {
+                events.push(0);
+                return Ok(());
+            };
+            assert_eq!(receipt.allocation_bytes, cap);
+            let ready = receipt.ready.to_string();
+            let reply = if receipt.ready < 4 {
+                let x = receipt.ready as usize * 7;
+                let start = (shape[0] + x) * 16;
+                let color = [1.0_f32, 0.0, 1.0, 1.0].map(f32::to_le_bytes).concat();
+                expected[start..start + 16].copy_from_slice(&color);
+                let x = x.to_string();
+                let args = [
+                    "--clear-shared",
+                    resource,
+                    producer,
+                    consumer,
+                    &ready,
+                    &x,
+                    "1",
+                    "1",
+                    "1",
+                ];
+                run_worker_with_reply_limit(worker, args, &[], expected.len() as u64 + 64)?
+            } else {
+                let args = ["--consume-shared", resource, producer, consumer, &ready];
+                run_worker_with_reply_limit(worker, args, &[], expected.len() as u64 + 64)?
+            };
+            let header = format!(
+                "VUMA-TEXTURE-CONSUMER/1\n{}\n",
+                u8::from(receipt.debug_layer)
+            );
+            assert_eq!(
+                reply.strip_prefix(header.as_bytes()),
+                Some(expected.as_slice())
+            );
+            events.push(receipt.ready);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(events, [1, 0, 2, 0, 3, 0, 4]);
+        let unsignaled =
+            cycle_render_target_rgba32f_many(worker, names, shape, cap, &initial, 2, |event| {
+                if matches!(event, SharedTextureEvent::Resident(receipt) if receipt.ready == 1) {
+                    let args = ["--consume-shared", resource, producer, consumer, "1"];
+                    run_worker_with_reply_limit(worker, args, &[], initial.len() as u64 + 64)?;
+                }
+                Ok(())
+            });
+        assert!(unsignaled
+            .unwrap_err()
+            .to_string()
+            .contains("completed consumer fence"));
+        println!(
+            "shared RGBA32F sequence | verified_bytes={} | migrations=3 | stale_fence=rejected",
+            initial.len()
+        );
+    }
 
     #[test]
     #[ignore = "requires D3D12 hardware and the native graphics client"]

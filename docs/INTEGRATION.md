@@ -84,6 +84,8 @@ Share one `GraphicsBudgetPool` among submission threads on the same adapter. Res
 
 When submissions own separate queues and command allocators, keep a device reference for each submission and release the runtime's device-cache lock before opening VUMA leases or waiting for fences. Give concurrently live submissions distinct resource and fence names. To verify overlap, hold two valid command lists behind separate queue waits, attempt a third draw at the combined cap, then release the waits one at a time and verify the completed frames and the capacity returned after retirement.
 
+Use the Rust API `cycle_render_target_rgba32f_many` with the paired texture worker to keep one RGBA32F render target and its named fences across 1 to 32 migrations. At each resident handoff, import the current resource, return it to COMMON after writing or reading, signal the reported consumer value, and release the imports. Each successful restore advances the producer value by one. The final handoff also requires consumer completion before retirement. The C adapter retains its single-cycle behavior.
+
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.
 
 Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.

@@ -327,8 +327,11 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
         throw std::runtime_error("Report shared texture allocation");
     UINT64 ready = 1;
     auto command = std::fgetc(stdin);
-    if (lease != TextureLease::Shared && command == 'E') {
-        if (consumer->GetCompletedValue() != 1)
+    while (lease != TextureLease::Shared && command == 'E') {
+        const auto limit = lease == TextureLease::FloatRenderCycle ? 33u : 2u;
+        if (ready >= limit)
+            throw std::runtime_error("Shared texture migration limit reached");
+        if (consumer->GetCompletedValue() != ready)
             throw std::runtime_error("Shared texture eviction requires the completed consumer fence");
         auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                      D3D12_RESOURCE_FLAG_NONE, copy.size);
@@ -354,7 +357,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
             throw std::runtime_error("Restored shared texture data differs");
         readback.Reset();
         if (hardware.debug_layer) validate_debug_messages(device);
-        ready = 2;
+        ++ready;
         check(producer->Signal(ready), "Publish restored texture");
         if (std::printf("restored %llu %zu\n", ready, packed.size()) < 0 || std::fflush(stdout) != 0)
             throw std::runtime_error("Report restored texture");

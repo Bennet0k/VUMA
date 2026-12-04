@@ -182,6 +182,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Reserve resident and staging allowances together across submissions. Verify concurrent admission without a GPU and verify fallback and readmission in the independent graphics test.
 - [x] Hold two VUMA-owned frames on separate D3D12 queues, verify pre-draw fallback for a third frame, and recover capacity after confirmed retirement.
 - [x] Add an in-repository GPU regression for two live render targets with distinct pixels, denied third admission, and recovered capacity.
+- [x] Preserve successive frame updates across multiple fenced migrations of one shared render target and reject a stale consumer fence.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
