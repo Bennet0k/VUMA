@@ -36,7 +36,7 @@ The verified callbacks are synchronous and scoped. A normal runtime can keep a r
 
 The shared-buffer worker supports a resident reuse handoff with increasing fence values. The live shader scheduler uses that handoff within a synchronous session. A persistent interface must also handle abandoned clients and keep allocation charges when GPU completion is unknown.
 
-The Rust `PersistentSharedBuffer` handle now retains a shader buffer across calls. Keep its shared pool alive, signal each reported consumer fence after GPU completion, and close imports before reuse or retirement. Dropping the handle without confirmed retirement retains the pool charge. A native C handle and resource aliasing support remain open.
+The Rust `PersistentSharedBuffer` and C shared buffer handles retain a shader buffer across calls. Keep the shared pool alive, signal each reported consumer fence after GPU completion, and close imports before reuse or retirement. An unconfirmed retirement retains the pool charge. Resource aliasing support remains open.
 
 Before routing a normal allocation through VUMA, record its resource description, address range, aliases, initial state, CPU write tracking and last GPU use. Admission and fallback must happen before the resource is exposed to the caller. Keep the original allocation path available for unsupported descriptions and ensure that failure after submission retains the charge until completion is independently confirmed. Verify the same workload with both paths and check aliasing, writes, descriptors and retirement over multiple submissions.
 

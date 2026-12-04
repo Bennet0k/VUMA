@@ -187,7 +187,25 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
     client.complete = false;
     if (run(mode, &request, consume_shared, context) != VUMA_HARDWARE_ERROR || client.calls != 1) return false;
     client.complete = true;
-    return run(mode, &request, consume_shared, context) == VUMA_OK && client.calls == 2;
+    if (run(mode, &request, consume_shared, context) != VUMA_OK || client.calls != 2) return false;
+    const auto pool_open = load<decltype(&vuma_adapter_shared_pool_open)>(dll, "vuma_adapter_shared_pool_open");
+    const auto pool_used = load<decltype(&vuma_adapter_shared_pool_used)>(dll, "vuma_adapter_shared_pool_used");
+    const auto pool_close = load<decltype(&vuma_adapter_shared_pool_close)>(dll, "vuma_adapter_shared_pool_close");
+    const auto open = load<decltype(&vuma_adapter_shared_buffer_open)>(dll, "vuma_adapter_shared_buffer_open");
+    const auto reuse = load<decltype(&vuma_adapter_shared_buffer_reuse)>(dll, "vuma_adapter_shared_buffer_reuse");
+    const auto close = load<decltype(&vuma_adapter_shared_buffer_close)>(dll, "vuma_adapter_shared_buffer_close");
+    if (!pool_open || !pool_used || !pool_close || !open || !reuse || !close) return false;
+    uint64_t pool = 0, handle = 0, ready = 0, bytes = 0;
+    if (pool_open(65536, &pool) != VUMA_OK ||
+        open(pool, &request, &handle, &ready) != VUMA_OK || ready != 1 ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
+        pool_close(pool) != VUMA_BUSY || consume_shared(context, ready, bytes) != 0 ||
+        reuse(handle, &ready) != VUMA_OK || ready != 2 ||
+        consume_shared(context, ready, bytes) != 0 || close(handle) != VUMA_OK ||
+        close(handle) != VUMA_INVALID_ARGUMENT ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+    std::puts("native persistent buffer | handoffs=2 | pool_charge=released | stale_handle=rejected");
+    return true;
 }
 
 struct GroupShader {

@@ -16,10 +16,13 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
-use vuma_d3d12::shared::SharedAllocationPool;
+use vuma_d3d12::shared::{PersistentSharedBuffer, SharedAllocationPool};
 
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 static SHARED_POOLS: Mutex<BTreeMap<u64, Arc<SharedAllocationPool>>> = Mutex::new(BTreeMap::new());
+static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
+static PERSISTENT_BUFFERS: Mutex<BTreeMap<u64, Arc<Mutex<Option<PersistentSharedBuffer>>>>> =
+    Mutex::new(BTreeMap::new());
 
 /// Open a process-local shared allocation budget.
 ///
@@ -129,6 +132,143 @@ pub struct SharedRequest {
     pub initial: *const u8,
     pub initial_length: usize,
     pub local_cap: u64,
+}
+
+/// Open a persistent shared shader buffer under an existing pool.
+///
+/// # Safety
+///
+/// The request and its input ranges must be readable for this call. Both
+/// output pointers must be aligned, writable, and mutually disjoint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_open(
+    pool_handle: u64,
+    request: *const SharedRequest,
+    handle: *mut u64,
+    ready: *mut u64,
+) -> u32 {
+    if request.is_null()
+        || !request.is_aligned()
+        || handle.is_null()
+        || !handle.is_aligned()
+        || ready.is_null()
+        || !ready.is_aligned()
+        || handle == ready
+    {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let pool = SHARED_POOLS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .get(&pool_handle)
+            .cloned()
+            .ok_or(INVALID_ARGUMENT)?;
+        // SAFETY: caller provides a live, aligned request.
+        let request = unsafe { &*request };
+        if request.initial.is_null()
+            || !(PAYLOAD_BYTES..=1024 * 1024).contains(&request.initial_length)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        let mut names = Vec::new();
+        for value in [
+            request.worker,
+            request.resource,
+            request.producer,
+            request.consumer,
+        ] {
+            if value.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&value.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the caller keeps each name range readable.
+            names.push(unsafe { copy_path(value.bytes, value.length) }?);
+        }
+        // SAFETY: the caller provides initialized input for the validated length.
+        let initial =
+            unsafe { std::slice::from_raw_parts(request.initial, request.initial_length) };
+        let id = NEXT_BUFFER
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| super::MEMORY_ERROR)?;
+        let buffer = PersistentSharedBuffer::open(
+            pool,
+            Path::new(&names[0]),
+            [&names[1], &names[2], &names[3]],
+            request.local_cap,
+            initial,
+        )
+        .map_err(persistent_error)?;
+        let value = buffer.ready();
+        PERSISTENT_BUFFERS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .insert(id, Arc::new(Mutex::new(Some(buffer))));
+        // SAFETY: outputs are distinct and writable as required by the contract.
+        unsafe {
+            handle.write(id);
+            ready.write(value);
+        }
+        Ok(())
+    }))
+}
+
+fn persistent_error(error: io::Error) -> u32 {
+    match error.kind() {
+        io::ErrorKind::InvalidInput => INVALID_ARGUMENT,
+        io::ErrorKind::WouldBlock => BUDGET_DENIED,
+        io::ErrorKind::InvalidData => VERIFY_ERROR,
+        _ => HARDWARE_ERROR,
+    }
+}
+
+/// Advance a persistent buffer after the previous consumer fence completed.
+///
+/// # Safety
+///
+/// The output pointer is aligned, writable and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_reuse(handle: u64, ready: *mut u64) -> u32 {
+    if ready.is_null() || !ready.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let buffer = PERSISTENT_BUFFERS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .get(&handle)
+            .cloned()
+            .ok_or(INVALID_ARGUMENT)?;
+        let mut buffer = buffer.try_lock().map_err(|_| 6u32)?;
+        let value = buffer
+            .as_mut()
+            .ok_or(INVALID_ARGUMENT)?
+            .reuse()
+            .map_err(persistent_error)?;
+        // SAFETY: the caller supplies exclusive writable output storage.
+        unsafe { ready.write(value) };
+        Ok(())
+    }))
+}
+
+/// Retire an idle persistent buffer. The handle is consumed even on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_buffer_close(handle: u64) -> u32 {
+    status(catch_unwind(|| {
+        let entry = {
+            let mut buffers = PERSISTENT_BUFFERS.lock().map_err(|_| super::PANIC)?;
+            let entry = buffers.get(&handle).ok_or(INVALID_ARGUMENT)?;
+            if Arc::strong_count(entry) != 1 {
+                return Err(6);
+            }
+            buffers.remove(&handle).ok_or(INVALID_ARGUMENT)?
+        };
+        let mut buffer = entry.lock().map_err(|_| super::PANIC)?;
+        buffer
+            .take()
+            .ok_or(INVALID_ARGUMENT)?
+            .retire()
+            .map_err(persistent_error)
+    }))
 }
 
 #[repr(C)]
