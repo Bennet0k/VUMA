@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify native buffer closure without a consumer fence signal.
+
 - Verify that a distinct native buffer can use pool capacity reclaimed after retirement.
 
 - Clarify persistent buffer close and DLL lifetime rules for native clients.

@@ -233,6 +233,13 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
         pool_close(pool) != VUMA_BUSY) return false;
     std::puts("native persistent buffer | missing_fence=rejected | pool_charge=retained");
+    if (pool_open(65536, &pool) != VUMA_OK ||
+        open(pool, &request, &handle, &ready) != VUMA_OK || ready != 1 ||
+        close(handle) != VUMA_HARDWARE_ERROR ||
+        close(handle) != VUMA_INVALID_ARGUMENT ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 65536 ||
+        pool_close(pool) != VUMA_BUSY) return false;
+    std::puts("native persistent buffer | direct_close_without_fence=verified");
     std::puts("native persistent buffer | handoffs=2 | pool_charge=released | stale_handle=rejected");
     return true;
 }
