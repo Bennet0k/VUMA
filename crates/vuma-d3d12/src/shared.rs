@@ -960,6 +960,10 @@ pub(crate) fn shader_allocation_bytes(worker: &Path, size: usize) -> io::Result<
     probe_shared_allocation(worker, size, MigrationAccess::ShaderWrite)
 }
 
+pub(crate) fn staging_allocation_bytes(worker: &Path, size: usize) -> io::Result<u64> {
+    probe_shared_allocation(worker, size, MigrationAccess::ReadOnly)
+}
+
 fn probe_shared_allocation(worker: &Path, size: usize, access: MigrationAccess) -> io::Result<u64> {
     if !(PAYLOAD_BYTES..=1024 * 1024).contains(&size) {
         return Err(io::Error::new(

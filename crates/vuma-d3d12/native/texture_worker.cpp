@@ -305,12 +305,13 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
     ComPtr<ID3D12Resource> image;
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON,
                                           nullptr, IID_PPV_ARGS(&image)), "Allocate shared texture");
-    const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+    auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                D3D12_RESOURCE_FLAG_NONE, copy.size);
     copy.seed(upload.Get(), packed);
     DirectBatch batch(device);
     copy.transfer(batch.commands(), image.Get(), upload.Get(), true);
     batch.finish();
+    upload.Reset();
     if (hardware.debug_layer) validate_debug_messages(device);
 
     ComPtr<ID3D12Fence> producer, consumer;
@@ -329,7 +330,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
     if (lease != TextureLease::Shared && command == 'E') {
         if (consumer->GetCompletedValue() != 1)
             throw std::runtime_error("Shared texture eviction requires the completed consumer fence");
-        const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+        auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                      D3D12_RESOURCE_FLAG_NONE, copy.size);
         if (lease == TextureLease::CopyCycle || lease == TextureLease::RenderCycle || lease == TextureLease::FloatRenderCycle) {
             batch.reopen();
@@ -351,6 +352,7 @@ static void allocate_shared_texture(const Hardware& hardware, wchar_t** argv, Te
         batch.finish();
         if (copy.packed(readback.Get()) != packed)
             throw std::runtime_error("Restored shared texture data differs");
+        readback.Reset();
         if (hardware.debug_layer) validate_debug_messages(device);
         ready = 2;
         check(producer->Signal(ready), "Publish restored texture");
@@ -428,13 +430,17 @@ static void consume_shared_texture(const Hardware& hardware, wchar_t** argv, UIN
 int wmain(int argc, wchar_t** argv) {
     try {
         const std::wstring_view command = argc > 1 ? argv[1] : L"";
-        if (argc == 4 && (command == L"--sample-allocation-size" || command == L"--float-target-allocation-size")) {
+        const bool staging = command == L"--sample-staging-size" || command == L"--float-target-staging-size";
+        if (argc == 4 && (staging || command == L"--sample-allocation-size" || command == L"--float-target-allocation-size")) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set texture size stream binary");
-            const auto lease = command == L"--sample-allocation-size" ? TextureLease::Shared : TextureLease::FloatRenderCycle;
+            const auto lease = (command == L"--sample-allocation-size" || command == L"--sample-staging-size") ? TextureLease::Shared : TextureLease::FloatRenderCycle;
             const auto desc = shared_texture_desc(dimension(argv[2]), dimension(argv[3]), lease);
             const auto hardware = select_hardware();
-            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
+            const auto buffer_layout = staging
+                ? buffer_desc(SharedTextureCopy(hardware.device.Get(), desc).size, D3D12_RESOURCE_FLAG_NONE)
+                : desc;
+            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &buffer_layout);
             if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
                 std::printf("%llu\n", info.SizeInBytes) < 0 || std::fflush(stdout) != 0)
                 throw std::runtime_error("Report texture allocation size");

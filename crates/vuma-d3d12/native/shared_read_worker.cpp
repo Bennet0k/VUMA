@@ -221,7 +221,7 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     ComPtr<ID3D12Resource> resource;
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON,
                                           nullptr, IID_PPV_ARGS(&resource)), "Create VUMA-owned shared buffer");
-    const auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+    auto upload = buffer(device.Get(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
                                D3D12_RESOURCE_FLAG_NONE, size);
     const auto readback = buffer(device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
                                  D3D12_RESOURCE_FLAG_NONE, size);
@@ -238,6 +238,7 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     list->CopyBufferRegion(readback.Get(), 0, resource.Get(), 0, size);
     transition(list, resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     batch.finish();
+    upload.Reset();
     check(readback->Map(0, &span, &ptr), "Map shared allocation verification");
     const bool seeded = std::memcmp(ptr, expected.data(), expected.size()) == 0;
     readback->Unmap(0, &empty);

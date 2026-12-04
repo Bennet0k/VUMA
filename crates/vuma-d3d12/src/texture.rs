@@ -2,7 +2,9 @@
 
 use crate::{
     invalid_reply, run_worker, run_worker_conversation, run_worker_with_reply_limit,
-    shared::{shader_allocation_bytes, shared_line, validate_write_handoff},
+    shared::{
+        shader_allocation_bytes, shared_line, staging_allocation_bytes, validate_write_handoff,
+    },
 };
 use std::{
     io::{self, BufRead, BufReader, Write},
@@ -36,41 +38,16 @@ pub fn plan_graphics_allocations(
     buffer_lengths: &[usize],
     cap: u64,
 ) -> io::Result<GraphicsAllocationBudget> {
-    let valid_shape = |shape: [usize; 2]| shape.into_iter().all(|side| (1..=256).contains(&side));
-    if !valid_shape(target)
-        || sampled_texture.is_some_and(|shape| !valid_shape(shape))
-        || !(1..=8).contains(&buffer_lengths.len())
-        || buffer_lengths
-            .iter()
-            .any(|length| !(4096..=1024 * 1024).contains(length))
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid graphics allocation shapes",
-        ));
-    }
+    validate_graphics_shapes(target, sampled_texture, buffer_lengths)?;
     let denied = || {
         io::Error::new(
             io::ErrorKind::WouldBlock,
             "graphics allocations exceed the resident cap",
         )
     };
-    let probe_texture = |command: &str, [width, height]: [usize; 2]| {
-        let reply = run_worker(
-            texture_worker,
-            [command, &width.to_string(), &height.to_string()],
-            &[],
-        )?;
-        std::str::from_utf8(&reply)
-            .ok()
-            .and_then(|line| line.strip_suffix('\n'))
-            .and_then(|bytes| bytes.parse::<u64>().ok())
-            .filter(|&bytes| bytes != 0 && bytes != u64::MAX)
-            .ok_or_else(invalid_reply)
-    };
-    let target = probe_texture("--float-target-allocation-size", target)?;
+    let target = probe_graphics_texture(texture_worker, "--float-target-allocation-size", target)?;
     let sampled_texture = match sampled_texture {
-        Some(shape) => probe_texture("--sample-allocation-size", shape)?,
+        Some(shape) => probe_graphics_texture(texture_worker, "--sample-allocation-size", shape)?,
         None => 0,
     };
     let mut remaining = cap
@@ -88,6 +65,78 @@ pub fn plan_graphics_allocations(
         sampled_texture,
         shader_buffers: before_buffers - remaining,
     })
+}
+
+/// Calculate the temporary GPU allocation peak for a serial graphics draw.
+/// Seed or read back each texture outside the buffer group's lifetime, and
+/// keep no more than one texture transfer in flight. Buffer workers seed
+/// sequentially, retain one readback buffer each, and release their uploads.
+pub fn graphics_staging_bytes(
+    texture_worker: &Path,
+    shared_worker: &Path,
+    target: [usize; 2],
+    sampled_texture: Option<[usize; 2]>,
+    buffer_lengths: &[usize],
+) -> io::Result<u64> {
+    validate_graphics_shapes(target, sampled_texture, buffer_lengths)?;
+    let target_bytes =
+        probe_graphics_texture(texture_worker, "--float-target-staging-size", target)?;
+    let sampled_bytes = match sampled_texture {
+        Some(shape) => probe_graphics_texture(texture_worker, "--sample-staging-size", shape)?,
+        None => 0,
+    };
+    let mut buffer_readbacks = 0u64;
+    let mut buffer_upload = 0;
+    for &length in buffer_lengths {
+        let bytes = staging_allocation_bytes(shared_worker, length)?;
+        buffer_readbacks = buffer_readbacks
+            .checked_add(bytes)
+            .ok_or_else(invalid_reply)?;
+        buffer_upload = buffer_upload.max(bytes);
+    }
+    let buffers = buffer_readbacks
+        .checked_add(buffer_upload)
+        .ok_or_else(invalid_reply)?;
+    Ok(target_bytes.max(sampled_bytes).max(buffers))
+}
+
+fn validate_graphics_shapes(
+    target: [usize; 2],
+    sampled_texture: Option<[usize; 2]>,
+    buffer_lengths: &[usize],
+) -> io::Result<()> {
+    let valid_shape = |shape: [usize; 2]| shape.into_iter().all(|side| (1..=256).contains(&side));
+    if !valid_shape(target)
+        || sampled_texture.is_some_and(|shape| !valid_shape(shape))
+        || !(1..=8).contains(&buffer_lengths.len())
+        || buffer_lengths
+            .iter()
+            .any(|length| !(4096..=1024 * 1024).contains(length))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid graphics allocation shapes",
+        ));
+    }
+    Ok(())
+}
+
+fn probe_graphics_texture(
+    texture_worker: &Path,
+    command: &str,
+    [width, height]: [usize; 2],
+) -> io::Result<u64> {
+    let reply = run_worker(
+        texture_worker,
+        [command, &width.to_string(), &height.to_string()],
+        &[],
+    )?;
+    std::str::from_utf8(&reply)
+        .ok()
+        .and_then(|line| line.strip_suffix('\n'))
+        .and_then(|bytes| bytes.parse::<u64>().ok())
+        .filter(|&bytes| bytes != 0 && bytes != u64::MAX)
+        .ok_or_else(invalid_reply)
 }
 
 pub struct SharedTexture {

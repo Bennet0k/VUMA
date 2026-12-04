@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Estimate the peak GPU upload and readback allocations for one serial graphics submission and release completed uploads early.
+
 - Plan texture and shader buffer allocations for one graphics submission against a common byte cap.
 - Record a VUMA-owned shader-readable texture in an independent graphics draw.
 - Record VUMA ownership of index buffers in an independent graphics draw.
