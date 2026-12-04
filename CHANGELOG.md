@@ -2,7 +2,7 @@
 
 ## 0.0.1-alpha
 
-- Verify persistent VUMA buffers across two independent runtime compute submissions.
+- Verify persistent VUMA buffers across two independent runtime compute submissions with the extracted Windows x64 worker.
 
 - Verify native persistent buffer admission when the shared pool is full.
 
