@@ -11,6 +11,105 @@ use vuma_d3d12::shared::{
     with_fenced_shared_buffer, SharedBufferRequest,
 };
 
+use std::collections::BTreeMap;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
+use vuma_d3d12::shared::SharedAllocationPool;
+
+static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
+static SHARED_POOLS: Mutex<BTreeMap<u64, Arc<SharedAllocationPool>>> = Mutex::new(BTreeMap::new());
+
+/// Open a process-local shared allocation budget.
+///
+/// # Safety
+///
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_pool_open(cap: u64, output: *mut u64) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let id = NEXT_POOL
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| super::MEMORY_ERROR)?;
+        SHARED_POOLS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .insert(id, Arc::new(SharedAllocationPool::new(cap)));
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { output.write(id) };
+        Ok(())
+    }))
+}
+
+/// Query the bytes reserved in a process-local shared allocation budget.
+///
+/// # Safety
+///
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_pool_used(handle: u64, output: *mut u64) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let pools = SHARED_POOLS.lock().map_err(|_| super::PANIC)?;
+        let pool = pools.get(&handle).ok_or(INVALID_ARGUMENT)?;
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { output.write(pool.used_bytes()) };
+        Ok(())
+    }))
+}
+
+/// Close an unused budget; outstanding or unconfirmed charges keep it open.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_pool_close(handle: u64) -> u32 {
+    status(catch_unwind(|| {
+        let mut pools = SHARED_POOLS.lock().map_err(|_| super::PANIC)?;
+        let pool = pools.get(&handle).ok_or(INVALID_ARGUMENT)?;
+        if Arc::strong_count(pool) != 1 || pool.used_bytes() != 0 {
+            return Err(6);
+        }
+        pools.remove(&handle);
+        Ok(())
+    }))
+}
+
+#[cfg(test)]
+mod persistent_pool_tests {
+    use super::*;
+
+    #[test]
+    fn pool_handles_reject_stale_ids_and_keep_outputs_on_error() {
+        let mut handle = 0;
+        // SAFETY: both output pointers refer to live, aligned local values.
+        assert_eq!(
+            unsafe { vuma_adapter_shared_pool_open(65536, &mut handle) },
+            0
+        );
+        let mut used = 42;
+        assert_eq!(
+            unsafe { vuma_adapter_shared_pool_used(handle, &mut used) },
+            0
+        );
+        assert_eq!(used, 0);
+        let held = SHARED_POOLS.lock().unwrap().get(&handle).unwrap().clone();
+        assert_eq!(vuma_adapter_shared_pool_close(handle), 6);
+        drop(held);
+        assert_eq!(vuma_adapter_shared_pool_close(handle), 0);
+        used = 42;
+        assert_eq!(
+            unsafe { vuma_adapter_shared_pool_used(handle, &mut used) },
+            INVALID_ARGUMENT
+        );
+        assert_eq!(used, 42);
+        assert_eq!(vuma_adapter_shared_pool_close(handle), INVALID_ARGUMENT);
+    }
+}
+
 const BUDGET_DENIED: u32 = 7;
 const CALLBACK_ERROR: u32 = 8;
 

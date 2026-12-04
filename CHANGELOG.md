@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add native shared allocation pool handles for the forthcoming persistent buffer interface.
+
 - Preserve worker diagnostics when persistent buffer reuse fails.
 
 - Add a persistent Rust handle for a VUMA-owned shared shader buffer.

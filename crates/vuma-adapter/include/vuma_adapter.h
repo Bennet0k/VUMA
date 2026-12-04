@@ -145,6 +145,12 @@ uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* reque
                                         vuma_shared_next_slot next_slot,
                                         vuma_shared_shader_use use_buffer, uintptr_t context);
 
+/* Process-local shared allocation budget. Close returns VUMA_BUSY while a
+ * buffer holds the pool or an unconfirmed allocation remains charged. */
+uint32_t vuma_adapter_shared_pool_open(uint64_t cap, uint64_t* handle);
+uint32_t vuma_adapter_shared_pool_used(uint64_t handle, uint64_t* bytes);
+uint32_t vuma_adapter_shared_pool_close(uint64_t handle);
+
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

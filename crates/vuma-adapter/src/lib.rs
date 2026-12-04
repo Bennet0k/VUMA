@@ -10,7 +10,8 @@ pub use queue::{
 };
 pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
 pub use shared::{
-    vuma_adapter_shared_allocate, vuma_adapter_shared_read,
+    vuma_adapter_shared_allocate, vuma_adapter_shared_pool_close, vuma_adapter_shared_pool_open,
+    vuma_adapter_shared_pool_used, vuma_adapter_shared_read,
     vuma_adapter_shared_render_target_cycle, vuma_adapter_shared_render_target_rgba32f_cycle,
     vuma_adapter_shared_render_target_rgba32f_cycles, vuma_adapter_shared_shader_groups,
     vuma_adapter_shared_shader_live, SharedConsumer, SharedName, SharedNextGroup, SharedNextSlot,
