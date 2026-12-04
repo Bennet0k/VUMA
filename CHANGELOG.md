@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify an independent runtime's normal placed-resource entry point on a persistent VUMA heap.
+
 - Verify GPU data inheritance in placed buffers opened through the persistent native heap API.
 
 - Open and close persistent placed-buffer heaps from native clients.
