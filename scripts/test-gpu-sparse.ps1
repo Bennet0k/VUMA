@@ -36,7 +36,7 @@ $previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
 try {
     if ($RequireDebugLayer) { $env:VUMA_REQUIRE_DEBUG_LAYER = '1' }
     $result = & $overlap
-    if ($LASTEXITCODE -ne 0 -or !($result -match 'PASS \| placed_overlap \| heap_bytes=196608 \| shared_bytes=65536') -or
+    if ($LASTEXITCODE -ne 0 -or !($result -match 'PASS \| placed_overlap \| heap_bytes=196608 \| shared_bytes=65536 \| imported_heap=1') -or
         ($RequireDebugLayer -and !($result -match 'debug=1'))) {
         throw 'Overlapping placed buffer verification failed.'
     }

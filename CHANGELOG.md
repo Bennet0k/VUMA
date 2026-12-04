@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify overlapping D3D12 buffers through an imported shared heap.
+
 - Verify data survives an overlapping D3D12 placed buffer after the first resource is released.
 
 - Verify that a reference buffer's shared backing survives until the last alias is removed.
