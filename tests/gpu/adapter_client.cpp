@@ -356,7 +356,7 @@ static bool verify_live_shader_residency(HMODULE dll, const wchar_t* worker_path
 
 struct NativeTarget {
     std::array<std::wstring, 3> names;
-    std::array<uint64_t, 3> receipts{};
+    std::array<uint64_t, 7> receipts{};
     size_t count = 0;
     bool floating = false;
 };
@@ -393,7 +393,7 @@ static uint32_t use_native_target(uintptr_t context, uint64_t ready) {
             list->ClearRenderTargetView(view, clear, 1, &region);
             transition(list, image.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
             queue.finish();
-        } else if (ready == 2) {
+        } else if (ready <= 4) {
             UINT64 total = 0;
             D3D12_PLACED_SUBRESOURCE_FOOTPRINT placed{};
             device->GetCopyableFootprints(&desc, 0, 1, 0, &placed, nullptr, nullptr, &total);
@@ -475,10 +475,23 @@ static bool verify_native_target(HMODULE dll, const wchar_t* worker_path, uint32
         return false;
     request.initial_length = bytes;
     if (run(mode, &request, use_native_target, context) != VUMA_OK || target.count != 3 ||
-        target.receipts != std::array<uint64_t, 3>{1, 0, 2})
+        target.receipts != std::array<uint64_t, 7>{1, 0, 2})
         return false;
     std::printf("native %s target | restored_bytes=%zu | events=1,0,2 | budget_denied=verified\n",
                 floating ? "RGBA32F" : "RGBA8", bytes);
+    if (floating) {
+        const auto run_cycles = load<decltype(&vuma_adapter_shared_render_target_rgba32f_cycles)>(
+            dll, "vuma_adapter_shared_render_target_rgba32f_cycles");
+        if (!run_cycles) return false;
+        target.count = 0;
+        if (run_cycles(mode, &request, 0, use_native_target, context) != VUMA_INVALID_ARGUMENT ||
+            run_cycles(mode, &request, 33, use_native_target, context) != VUMA_INVALID_ARGUMENT ||
+            target.count != 0) return false;
+        if (run_cycles(mode, &request, 3, use_native_target, context) != VUMA_OK ||
+            target.count != target.receipts.size() ||
+            target.receipts != std::array<uint64_t, 7>{1, 0, 2, 0, 3, 0, 4}) return false;
+        std::printf("native RGBA32F sequence | restored_bytes=%zu | migrations=3 | invalid_counts=rejected\n", bytes);
+    }
     return true;
 }
 

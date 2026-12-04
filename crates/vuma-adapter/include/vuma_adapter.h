@@ -173,6 +173,14 @@ uint32_t vuma_adapter_shared_render_target_cycle(uint32_t mode,
 uint32_t vuma_adapter_shared_render_target_rgba32f_cycle(uint32_t mode,
     const vuma_shared_render_target_request* request, vuma_shared_render_step step, uintptr_t context);
 
+/* Optional ABI 1 export. Run 1 to 32 migrations on one RGBA32F target using
+ * the paired texture worker. The callback sees 1, 0, 2, 0, and so on.
+ * Signal each nonzero value before returning, including the last one.
+ * Return nonzero to stop the session. All single-cycle handoff rules apply. */
+uint32_t vuma_adapter_shared_render_target_rgba32f_cycles(uint32_t mode,
+    const vuma_shared_render_target_request* request, uint32_t cycles,
+    vuma_shared_render_step step, uintptr_t context);
+
 typedef struct vuma_shared_read_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

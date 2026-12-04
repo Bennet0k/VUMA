@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Export repeated RGBA32F render target migration through the native adapter.
+
 - Reuse one VUMA-owned RGBA32F render target and its shared handles across a sequence of fenced evictions and restores.
 
 - Add a public D3D12 regression test for two live RGBA32F render targets and budget recovery after retirement.

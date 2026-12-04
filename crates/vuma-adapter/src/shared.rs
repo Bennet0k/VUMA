@@ -65,7 +65,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_render_target_cycle(
     context: usize,
 ) -> u32 {
     // SAFETY: this wrapper forwards the same caller contract unchanged.
-    unsafe { render_target_cycle(mode, request, step, context, false) }
+    unsafe { render_target_cycle(mode, request, step, context, None) }
 }
 
 /// The RGBA32F form of the native render-target cycle. Initial data
@@ -83,7 +83,30 @@ pub unsafe extern "C" fn vuma_adapter_shared_render_target_rgba32f_cycle(
     context: usize,
 ) -> u32 {
     // SAFETY: this wrapper forwards the same caller contract unchanged.
-    unsafe { render_target_cycle(mode, request, step, context, true) }
+    unsafe { render_target_cycle(mode, request, step, context, Some(1)) }
+}
+
+/// Run 1 to 32 RGBA32F migrations under one native render-target lease.
+///
+/// # Safety
+///
+/// All pointer, callback, and GPU handoff requirements of
+/// `vuma_adapter_shared_render_target_cycle` apply. Complete each resident
+/// handoff using the current callback value, including the final one.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_render_target_rgba32f_cycles(
+    mode: u32,
+    request: *const SharedRenderTargetRequest,
+    cycles: u32,
+    step: Option<SharedRenderStep>,
+    context: usize,
+) -> u32 {
+    let cycles = match cycles {
+        1..=32 => cycles as u8,
+        _ => return INVALID_ARGUMENT,
+    };
+    // SAFETY: this wrapper forwards the same caller contract unchanged.
+    unsafe { render_target_cycle(mode, request, step, context, Some(cycles)) }
 }
 
 /// # Safety
@@ -93,11 +116,11 @@ unsafe fn render_target_cycle(
     request: *const SharedRenderTargetRequest,
     step: Option<SharedRenderStep>,
     context: usize,
-    floating: bool,
+    float_cycles: Option<u8>,
 ) -> u32 {
     use vuma_core::texture::Rgba8Layout;
     use vuma_d3d12::texture::{
-        cycle_render_target_rgba32f, cycle_render_target_rgba8, SharedTextureEvent,
+        cycle_render_target_rgba32f_many, cycle_render_target_rgba8, SharedTextureEvent,
     };
 
     let Some(step) = step else {
@@ -113,7 +136,7 @@ unsafe fn render_target_cycle(
             return Err(INVALID_ARGUMENT);
         }
         let dimensions = [request.width as usize, request.height as usize];
-        let pixel_bytes = if floating { 16 } else { 4 };
+        let pixel_bytes = if float_cycles.is_some() { 16 } else { 4 };
         if request.initial.is_null()
             || request.initial_length != dimensions[0] * dimensions[1] * pixel_bytes
         {
@@ -159,13 +182,14 @@ unsafe fn render_target_cycle(
         };
         let names = names.each_ref().map(String::as_str);
         let worker = Path::new(&worker);
-        let result = if floating {
-            cycle_render_target_rgba32f(
+        let result = if let Some(cycles) = float_cycles {
+            cycle_render_target_rgba32f_many(
                 worker,
                 names,
                 dimensions,
                 request.local_cap,
                 initial,
+                cycles,
                 dispatch,
             )
         } else {
