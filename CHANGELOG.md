@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify cross-process inheritance of overlapping D3D12 buffer data.
+
 - Verify overlapping D3D12 buffers through an imported shared heap.
 
 - Verify data survives an overlapping D3D12 placed buffer after the first resource is released.
