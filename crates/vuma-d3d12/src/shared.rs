@@ -2737,6 +2737,18 @@ mod tests {
         assert_eq!(lease.retire().unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert_eq!(retirement_pool.used_bytes(), 65536);
 
+        let abandoned_pool = std::sync::Arc::new(SharedAllocationPool::new(65536));
+        let mut lease =
+            PersistentSharedBuffer::open(abandoned_pool.clone(), worker, names, 65536, &original)
+                .unwrap();
+        let worker_thread = lease.thread.take().unwrap();
+        drop(lease);
+        assert_eq!(
+            worker_thread.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(abandoned_pool.used_bytes(), 65536);
+
         let mut lease =
             PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();
         let error = lease.reuse().unwrap_err();
