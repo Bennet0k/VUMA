@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reserve resident and temporary graphics memory together across submissions sharing a budget pool.
+
 - Estimate the peak GPU upload and readback allocations for one serial graphics submission and release completed uploads early.
 
 - Plan texture and shader buffer allocations for one graphics submission against a common byte cap.

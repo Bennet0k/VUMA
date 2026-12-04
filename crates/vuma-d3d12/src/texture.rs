@@ -9,6 +9,7 @@ use crate::{
 use std::{
     io::{self, BufRead, BufReader, Write},
     path::Path,
+    sync::Mutex,
 };
 use vuma_core::texture::{Bc1Layout, Rect, Rgba8Layout};
 
@@ -25,6 +26,106 @@ pub struct GraphicsAllocationBudget {
     pub target: u64,
     pub sampled_texture: u64,
     pub shader_buffers: u64,
+}
+
+/// Shared resident and staging limits for overlapping graphics submissions.
+/// Each submission must follow the transfer ordering of `graphics_staging_bytes`.
+pub struct GraphicsBudgetPool {
+    resident_cap: u64,
+    staging_cap: u64,
+    used: Mutex<(u64, u64)>,
+}
+
+/// A pending or active submission's memory charge.
+#[must_use = "retain the charge until retirement is confirmed or publication is ruled out"]
+pub struct GraphicsReservation<'a> {
+    pool: &'a GraphicsBudgetPool,
+    resident: u64,
+    staging: u64,
+}
+
+impl GraphicsBudgetPool {
+    pub fn new(resident_cap: u64, staging_cap: u64) -> Self {
+        Self {
+            resident_cap,
+            staging_cap,
+            used: Mutex::new((0, 0)),
+        }
+    }
+
+    /// Reserve both allowances atomically, before publishing any allocation.
+    pub fn reserve(
+        &self,
+        plan: &GraphicsAllocationBudget,
+        staging: u64,
+    ) -> io::Result<GraphicsReservation<'_>> {
+        let denied = || io::Error::new(io::ErrorKind::WouldBlock, "graphics budget unavailable");
+        let resident = plan
+            .target
+            .checked_add(plan.sampled_texture)
+            .and_then(|bytes| bytes.checked_add(plan.shader_buffers))
+            .ok_or_else(denied)?;
+        let mut used = self.used.lock().expect("graphics budget lock");
+        let next_resident = used
+            .0
+            .checked_add(resident)
+            .filter(|&bytes| bytes <= self.resident_cap)
+            .ok_or_else(denied)?;
+        let next_staging = used
+            .1
+            .checked_add(staging)
+            .filter(|&bytes| bytes <= self.staging_cap)
+            .ok_or_else(denied)?;
+        *used = (next_resident, next_staging);
+        Ok(GraphicsReservation {
+            pool: self,
+            resident,
+            staging,
+        })
+    }
+}
+
+impl GraphicsReservation<'_> {
+    /// Consume the charge after all lease retirements are confirmed, or
+    /// when no lease was published. Abandoning a charge without this call
+    /// keeps both allowances reserved for the lifetime of the pool.
+    pub fn release(self) {
+        let mut used = self.pool.used.lock().expect("graphics budget lock");
+        used.0 -= self.resident;
+        used.1 -= self.staging;
+    }
+}
+
+#[cfg(test)]
+mod graphics_budget_tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_frames_reserve_both_limits_until_retirement() {
+        let pool = GraphicsBudgetPool::new(500, 300);
+        let plan = GraphicsAllocationBudget {
+            target: 100,
+            sampled_texture: 50,
+            shader_buffers: 50,
+        };
+        let first = pool.reserve(&plan, 200).unwrap();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    assert!(matches!(pool.reserve(&plan, 101), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+                    let second = pool.reserve(&plan, 100).unwrap();
+                    assert!(matches!(pool.reserve(&plan, 0), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+                    second.release();
+                })
+                .join()
+                .unwrap();
+        });
+        first.release();
+        {
+            let _unconfirmed = pool.reserve(&plan, 300).unwrap();
+        }
+        assert!(matches!(pool.reserve(&plan, 1), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    }
 }
 
 /// Plan one RGBA32F render target, an optional RGBA8 input texture, and

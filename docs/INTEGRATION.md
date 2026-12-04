@@ -80,6 +80,8 @@ Use `plan_graphics_allocations` before admitting an RGBA32F render target, an op
 
 Use `graphics_staging_bytes` with the same workers and dimensions to compare the temporary GPU allocation peak against a separate staging cap before submitting a serial draw. Finish each texture transfer outside the lifetime of the shader buffer group, and seed buffers one at a time. The calculation uses D3D12 copy footprints and allocation sizes. Its scope is the workers' GPU upload and readback allocations for one submission.
 
+Share one `GraphicsBudgetPool` among submission threads on the same adapter. Reserve both the resident plan and the staging peak before publishing any allocation. If either cap would be exceeded, `reserve` returns `WouldBlock` without taking capacity from either cap. Release the reservation after every lease has confirmed retirement or when no lease was published. Keep the charge if retirement cannot be confirmed. The pool holds the full per-submission allowances until release, even between transfers, and each worker still checks live DXGI headroom.
+
 Use `cycle_render_target_rgba8` when the external client needs a color render target. VUMA allocates the texture with the render-target flag. The consumer creates an RTV, finishes its graphics work, returns the texture to COMMON, and signals the consumer fence before closing imports.
 
 Use `cycle_writable_rgba8` when a client updates the texture through D3D12 copies. VUMA reads the latest completed pixels before eviction and compares them after restoration. The client must return the texture to COMMON and signal its consumer fence after the copy completes.

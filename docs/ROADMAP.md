@@ -179,6 +179,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Bind a VUMA-owned RGBA8 input texture in an independent pixel shader and verify the resulting frame and retirement.
 - [x] Apply one pre-dispatch resident cap to target, sampled texture, and buffer allocation sizes.
 - [x] Calculate a separate temporary GPU memory peak for one serial draw and verify pre-draw fallback at a lower staging cap.
+- [x] Reserve resident and staging allowances together across submissions. Verify concurrent admission without a GPU and verify fallback and readmission in the independent graphics test.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
