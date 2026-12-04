@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Document existing resident buffer reuse and remaining persistent lease work.
+
 - Document persistent resource and aliasing requirements for normal runtime integration.
 
 - Record independent runtime triangle-edge shader validation using VUMA-managed draw resources.
