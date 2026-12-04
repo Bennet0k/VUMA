@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Record independent runtime triangle-edge shader validation using VUMA-managed draw resources.
+
 - Record independent runtime pixel-survival test results with VUMA-managed draw resources.
 
 - Record an existing independent runtime shader-recompilation graphics test using VUMA-managed resources.
