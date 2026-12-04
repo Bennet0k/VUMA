@@ -156,6 +156,32 @@ static uint32_t consume_shared(uintptr_t context, uint64_t ready, uint64_t size)
     }
 }
 
+static uint32_t consume_heap(uintptr_t context, uint64_t ready, uint64_t size) {
+    auto& client = *reinterpret_cast<SharedClient*>(context);
+    ++client.calls;
+    try {
+        if (ready != 1 || size != 196608) return 1;
+        const auto hardware = select_hardware();
+        auto* device = hardware.device.Get();
+        const auto done = open_client_object<ID3D12Fence>(device, client.consumer);
+        {
+            const auto heap = open_client_object<ID3D12Heap>(device, client.resource);
+            if (heap->GetDesc().SizeInBytes != size) return 1;
+            const auto desc = buffer_desc(131072, D3D12_RESOURCE_FLAG_NONE);
+            ComPtr<ID3D12Resource> first, second;
+            check(device->CreatePlacedResource(heap.Get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                              nullptr, IID_PPV_ARGS(&first)), "Place first native buffer");
+            check(device->CreatePlacedResource(heap.Get(), 65536, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                              nullptr, IID_PPV_ARGS(&second)), "Place second native buffer");
+        }
+        if (hardware.debug_layer) validate_debug_messages(device);
+        check(done->Signal(ready), "Confirm native heap retirement");
+        return 0;
+    } catch (const std::exception&) {
+        return 1;
+    }
+}
+
 static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, uint32_t mode) {
     const auto run = load<decltype(&vuma_adapter_shared_allocate)>(dll, "vuma_adapter_shared_allocate");
     std::array<char, 32769> worker{};
@@ -241,6 +267,22 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         pool_close(pool) != VUMA_BUSY) return false;
     std::puts("native persistent buffer | direct_close_without_fence=verified");
     std::puts("native persistent buffer | handoffs=2 | pool_charge=released | stale_handle=rejected");
+    const auto allocate_heap = load<decltype(&vuma_adapter_shared_heap_allocate)>(
+        dll, "vuma_adapter_shared_heap_allocate");
+    if (!allocate_heap || pool_open(196608, &pool) != VUMA_OK) return false;
+    const std::array<vuma_placed_buffer, 2> placements{{{0, 131072}, {65536, 131072}}};
+    vuma_shared_heap_request heap_request{
+        request.worker, request.resource, request.consumer, placements.data(), placements.size(), 196607
+    };
+    const auto calls_before_heap = client.calls;
+    if (allocate_heap(mode, pool, &heap_request, consume_heap, context) != VUMA_BUDGET_DENIED ||
+        client.calls != calls_before_heap ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0) return false;
+    heap_request.local_cap = 196608;
+    if (allocate_heap(mode, pool, &heap_request, consume_heap, context) != VUMA_OK ||
+        client.calls != calls_before_heap + 1 ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+    std::puts("native shared heap | placement_verified | budget_denied | retirement_verified");
     return true;
 }
 

@@ -12,14 +12,14 @@ pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequ
 pub use shared::{
     vuma_adapter_shared_allocate, vuma_adapter_shared_buffer_close,
     vuma_adapter_shared_buffer_open, vuma_adapter_shared_buffer_reuse,
-    vuma_adapter_shared_pool_close, vuma_adapter_shared_pool_open, vuma_adapter_shared_pool_used,
-    vuma_adapter_shared_read, vuma_adapter_shared_render_target_cycle,
-    vuma_adapter_shared_render_target_rgba32f_cycle,
+    vuma_adapter_shared_heap_allocate, vuma_adapter_shared_pool_close,
+    vuma_adapter_shared_pool_open, vuma_adapter_shared_pool_used, vuma_adapter_shared_read,
+    vuma_adapter_shared_render_target_cycle, vuma_adapter_shared_render_target_rgba32f_cycle,
     vuma_adapter_shared_render_target_rgba32f_cycles, vuma_adapter_shared_shader_groups,
-    vuma_adapter_shared_shader_live, SharedConsumer, SharedName, SharedNextGroup, SharedNextSlot,
-    SharedReadRequest, SharedRenderStep, SharedRenderTargetRequest, SharedRequest,
-    SharedShaderBuffer, SharedShaderGroupUse, SharedShaderMember, SharedShaderSession,
-    SharedShaderUse,
+    vuma_adapter_shared_shader_live, PlacedBuffer, SharedConsumer, SharedHeapRequest, SharedName,
+    SharedNextGroup, SharedNextSlot, SharedReadRequest, SharedRenderStep,
+    SharedRenderTargetRequest, SharedRequest, SharedShaderBuffer, SharedShaderGroupUse,
+    SharedShaderMember, SharedShaderSession, SharedShaderUse,
 };
 
 use std::{io, panic::catch_unwind, path::Path};

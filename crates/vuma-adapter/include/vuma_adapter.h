@@ -160,6 +160,26 @@ uint32_t vuma_adapter_shared_buffer_open(uint64_t pool, const vuma_shared_reques
 uint32_t vuma_adapter_shared_buffer_reuse(uint64_t handle, uint64_t* ready);
 uint32_t vuma_adapter_shared_buffer_close(uint64_t handle);
 
+typedef struct vuma_placed_buffer {
+    uint64_t offset;
+    uint64_t width;
+} vuma_placed_buffer;
+
+typedef struct vuma_shared_heap_request {
+    vuma_shared_name worker;
+    vuma_shared_name heap;
+    vuma_shared_name consumer;
+    const vuma_placed_buffer* placements;
+    size_t count;
+    uint64_t local_cap;
+} vuma_shared_heap_request;
+
+/* Optional ABI 1 export. The callback receives fence value 1 and the heap size.
+ * Sequence overlapping accesses, finish GPU work, release imports, and signal
+ * the consumer fence to 1 before returning. Keep inputs and context live. */
+uint32_t vuma_adapter_shared_heap_allocate(uint32_t mode, uint64_t pool,
+    const vuma_shared_heap_request* request, vuma_shared_consumer consumer, uintptr_t context);
+
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

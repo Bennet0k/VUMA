@@ -449,6 +449,107 @@ unsafe fn render_target_cycle(
 pub type SharedConsumer =
     unsafe extern "C" fn(context: usize, ready: u64, allocation_bytes: u64) -> u32;
 
+#[repr(C)]
+pub struct PlacedBuffer {
+    pub offset: u64,
+    pub width: u64,
+}
+
+#[repr(C)]
+pub struct SharedHeapRequest {
+    pub worker: SharedName,
+    pub heap: SharedName,
+    pub consumer: SharedName,
+    pub placements: *const PlacedBuffer,
+    pub count: usize,
+    pub local_cap: u64,
+}
+
+/// Lease a VUMA-owned heap and call the native consumer after publication.
+///
+/// # Safety
+///
+/// All inputs must be initialized, readable, and immutable for the call.
+/// The request and placement array must be aligned. The callback and context
+/// must be valid on the exchange thread. The callback must not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_heap_allocate(
+    mode: u32,
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    consumer: Option<SharedConsumer>,
+    context: usize,
+) -> u32 {
+    let Some(consumer) = consumer else {
+        return INVALID_ARGUMENT;
+    };
+    if request.is_null() || !request.is_aligned() || !matches!(mode, D3D12 | D3D12_REQUIRE_DEBUG) {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let pool = SHARED_POOLS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .get(&pool_handle)
+            .cloned()
+            .ok_or(INVALID_ARGUMENT)?;
+        // SAFETY: the C contract guarantees a live aligned request.
+        let request = unsafe { &*request };
+        if request.placements.is_null()
+            || !request.placements.is_aligned()
+            || !(1..=64).contains(&request.count)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        let own_name = |name: SharedName| {
+            if name.bytes.is_null() || !(1..=MAX_PATH_BYTES).contains(&name.length) {
+                return Err(INVALID_ARGUMENT);
+            }
+            // SAFETY: the caller keeps the bounded name range readable.
+            unsafe { copy_path(name.bytes, name.length) }
+        };
+        let worker = own_name(request.worker)?;
+        let heap = own_name(request.heap)?;
+        let done = own_name(request.consumer)?;
+        // SAFETY: the caller provides initialized aligned entries for the checked count.
+        let placements = unsafe { std::slice::from_raw_parts(request.placements, request.count) };
+        let placements: Vec<_> = placements
+            .iter()
+            .map(|placement| {
+                let width = usize::try_from(placement.width).map_err(|_| INVALID_ARGUMENT)?;
+                Ok((placement.offset, width))
+            })
+            .collect::<Result<_, u32>>()?;
+        pool.with_placed_buffer_heap(
+            Path::new(&worker),
+            [&heap, &done],
+            &placements,
+            request.local_cap,
+            |bytes, debug| {
+                if mode == D3D12_REQUIRE_DEBUG && !debug {
+                    return Err(io::Error::other("D3D12 debug layer required"));
+                }
+                // SAFETY: the caller keeps the callback valid on this exchange thread.
+                if unsafe { consumer(context, 1, bytes) } == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "native heap consumer rejected the handoff",
+                    ))
+                }
+            },
+        )
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::Interrupted {
+                CALLBACK_ERROR
+            } else {
+                persistent_error(error)
+            }
+        })
+    }))
+}
+
 /// Share a VUMA-owned buffer for the duration of a native consumer callback.
 ///
 /// # Safety

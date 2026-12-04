@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Expose fenced shared placed-buffer heaps through the C adapter.
+
 - Allocate named D3D12 buffer heaps under VUMA's pool and retire them after consumer completion.
 
 - Feed the Rust heap plan into the cross-process D3D12 overlap test.
