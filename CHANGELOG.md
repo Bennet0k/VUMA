@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a Rust API to plan overlapping buffer placements under a single heap cap.
+
 - Size and validate overlapping D3D12 buffer placement using driver allocation information.
 
 - Require a shared completion fence before the overlap probe retires the D3D12 heap.

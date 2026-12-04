@@ -328,7 +328,8 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
 int wmain(int argc, wchar_t** argv) {
     try {
         const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";
-        if (uav_size || (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size")) {
+        const bool placement = argc == 3 && std::wstring_view(argv[1]) == L"--placement-info";
+        if (placement || uav_size || (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size")) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set allocation size output binary");
             const auto size = fence_value(std::wstring_view(argv[2]));
@@ -338,7 +339,10 @@ int wmain(int argc, wchar_t** argv) {
             const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
             if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX)
                 throw std::runtime_error("Invalid shared allocation size");
-            if (std::printf("%llu\n", info.SizeInBytes) < 0 || std::fflush(stdout) != 0)
+            const auto written = placement
+                ? std::printf("%llu %llu\n", info.SizeInBytes, info.Alignment)
+                : std::printf("%llu\n", info.SizeInBytes);
+            if (written < 0 || std::fflush(stdout) != 0)
                 throw std::runtime_error("Report shared allocation size");
             return 0;
         }

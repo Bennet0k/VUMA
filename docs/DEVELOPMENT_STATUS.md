@@ -230,6 +230,8 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 The cross-process overlap probe verifies a shared producer fence before reading and signals completion after verified readback. The owner checks that signal before releasing the heap handle.
 The producer sizes the heap from D3D12 allocation information, and the importing process checks alignment and heap capacity before placing its buffer.
 
+The Rust `plan_placed_buffer_heap` API queries the paired shared worker for each buffer's allocation size and alignment. The GTX 1660 test admitted two overlapping 128 KiB buffers under a 192 KiB cap and rejected a smaller cap and an unaligned offset before allocating a heap. Runtime ownership of the planned heap remains open.
+
 The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
 
 The D3D12 sparse probe suite checks two partially overlapping placed buffers in a 192 KiB shared heap on GTX 1660 with the debug layer. The producer writes 64 KiB, waits for GPU completion, releases the first buffer, and exports the named heap. A separate process imports that heap, places a buffer at the overlapping offset, and verifies all shared bytes on its own queue. The test uses the [D3D12 advanced aliasing model](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12device-createplacedresource#advanced-model). Integrating heap lifetime and placement into normal runtime allocation remains open.

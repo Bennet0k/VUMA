@@ -1090,6 +1090,50 @@ pub(crate) fn staging_allocation_bytes(worker: &Path, size: usize) -> io::Result
     probe_shared_allocation(worker, size, MigrationAccess::ReadOnly)
 }
 
+/// Plan a buffer-only D3D12 heap with caller-selected offsets and 4 KiB to
+/// 1 MiB buffer widths. Overlapping ranges count once toward heap capacity.
+/// The caller must sequence GPU access to aliases and confirm retirement.
+pub fn plan_placed_buffer_heap(
+    worker: &Path,
+    placements: &[(u64, usize)],
+    cap: u64,
+) -> io::Result<u64> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid placed buffer layout");
+    if placements.is_empty()
+        || placements
+            .iter()
+            .any(|&(_, width)| !(PAYLOAD_BYTES..=1024 * 1024).contains(&width))
+    {
+        return Err(invalid());
+    }
+    let mut heap_size = 0;
+    for &(offset, width) in placements {
+        let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
+        let text = std::str::from_utf8(&reply).map_err(|_| invalid_reply())?;
+        let (bytes, alignment) = text
+            .strip_suffix('\n')
+            .and_then(|line| line.split_once(' '))
+            .ok_or_else(invalid_reply)?;
+        let bytes = bytes.parse::<u64>().map_err(|_| invalid_reply())?;
+        let alignment = alignment.parse::<u64>().map_err(|_| invalid_reply())?;
+        if !alignment.is_power_of_two() || bytes < width as u64 || !bytes.is_multiple_of(alignment)
+        {
+            return Err(invalid_reply());
+        }
+        if !offset.is_multiple_of(alignment) {
+            return Err(invalid());
+        }
+        heap_size = heap_size.max(offset.checked_add(bytes).ok_or_else(invalid)?);
+    }
+    if heap_size > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "placed buffer heap exceeds cap",
+        ));
+    }
+    Ok(heap_size)
+}
+
 fn probe_shared_allocation(worker: &Path, size: usize, access: MigrationAccess) -> io::Result<u64> {
     if !(PAYLOAD_BYTES..=1024 * 1024).contains(&size) {
         return Err(io::Error::new(
@@ -2701,6 +2745,30 @@ mod tests {
             .to_string()
             .contains("completed consumer fence"));
         println!("owned shared migration | evictions=2 | restored_bytes=8192 | independent_bytes=8192 | unconfirmed_eviction=rejected");
+    }
+
+    #[test]
+    #[ignore = "requires a native D3D12 worker and hardware adapter"]
+    fn placed_heap_plan_counts_overlapping_ranges_once() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let placements = [(0, 131072), (65536, 131072)];
+        assert_eq!(
+            plan_placed_buffer_heap(worker, &placements, 196608).unwrap(),
+            196608
+        );
+        assert_eq!(
+            plan_placed_buffer_heap(worker, &placements, 196607)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            plan_placed_buffer_heap(worker, &[(1, 131072)], u64::MAX)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 
     #[test]

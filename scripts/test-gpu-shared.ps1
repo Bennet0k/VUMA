@@ -48,6 +48,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Owned shared buffer migration verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::persistent_buffer_reuses_and_retires_after_fenced_writes -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Persistent shared buffer verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::placed_heap_plan_counts_overlapping_ranges_once -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Placed heap planning verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::two_owned_buffers_keep_distinct_data_through_nested_migration -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Two-buffer migration verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::shader_writes_survive_shared_buffer_eviction -- --ignored --exact --nocapture
