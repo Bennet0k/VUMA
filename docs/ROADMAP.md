@@ -173,6 +173,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Expose single-target RGBA8 migration through the native adapter and verify the extracted Windows package.
 - [x] Support and verify shared RGBA32F render targets through native fenced migration.
 - [x] Verify an independent runtime draw with a VUMA-owned RGBA32F target, restored pixels, and pre-draw budget fallback.
+- [x] Read back the independent runtime frame through VUMA-owned storage both before eviction and after restoration.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 
