@@ -184,6 +184,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Add an in-repository GPU regression for two live render targets with distinct pixels, denied third admission, and recovered capacity.
 - [x] Preserve successive frame updates across multiple fenced migrations of one shared render target and reject a stale consumer fence.
 - [x] Verify repeated RGBA32F render target migration through the Windows DLL from a native client.
+- [x] Verify three distinct independent runtime frames through repeated migration of one VUMA render target, including pre-draw fallback at zero resident cap.
 - [ ] Integrate the verified handoff with an external runtime's normal workloads and transfer allocation, placement, and retirement decisions to VUMA.
 
 

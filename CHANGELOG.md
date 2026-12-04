@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Record independent runtime validation of three distinct frames across repeated VUMA render-target migrations.
+
 - Export repeated RGBA32F render target migration through the native adapter.
 
 - Reuse one VUMA-owned RGBA32F render target and its shared handles across a sequence of fenced evictions and restores.
