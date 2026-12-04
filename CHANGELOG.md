@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record independent graphics validation using a VUMA-owned RGBA32F render target.
 - Support RGBA32F render target migration in Rust and the native adapter.
 - Export fenced RGBA8 render-target migration from the native adapter and include the texture worker in the Windows package.
 - Verify frame pixels copied from a VUMA-owned texture into a DXGI composition back buffer.
