@@ -325,8 +325,50 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     }
 }
 
+static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 cap,
+                                 const wchar_t* name, const wchar_t* done_name) {
+    if (!bytes || bytes % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
+        throw std::runtime_error("Invalid shared heap size");
+    ComPtr<IDXGIAdapter3> adapter;
+    check(hardware.dxgi.As(&adapter), "Query shared heap adapter");
+    if (bytes > cap || !local_has_space(query(adapter.Get()), bytes)) {
+        no_data("VUMA-SHARED-HEAP/1", "denied");
+        return;
+    }
+    D3D12_HEAP_DESC desc{};
+    desc.SizeInBytes = bytes;
+    desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+    desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
+    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
+    const auto& device = hardware.device;
+    ComPtr<ID3D12Heap> heap;
+    ComPtr<ID3D12Fence> done;
+    SharedHandle heap_handle, done_handle;
+    check(device->CreateHeap(&desc, IID_PPV_ARGS(&heap)), "Create VUMA shared heap");
+    check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&done)), "Create heap consumer fence");
+    check(device->CreateSharedHandle(done.Get(), nullptr, GENERIC_ALL, done_name, &done_handle.value),
+          "Publish heap consumer fence");
+    check(device->CreateSharedHandle(heap.Get(), nullptr, GENERIC_ALL, name, &heap_handle.value),
+          "Publish VUMA shared heap");
+    if (hardware.debug_layer) validate_debug_messages(device.Get());
+    if (std::printf("VUMA-SHARED-HEAP/1\n%llu %u\n", bytes, unsigned(hardware.debug_layer)) < 0 ||
+        std::fflush(stdout) != 0) throw std::runtime_error("Report VUMA shared heap");
+    if (std::fgetc(stdin) != EOF || std::ferror(stdin))
+        throw std::runtime_error("Unexpected shared heap input");
+    if (std::puts(done->GetCompletedValue() == 1 ? "retired 1" : "consumer-incomplete") == EOF ||
+        std::fflush(stdout) != 0) throw std::runtime_error("Report shared heap retirement");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 6 && std::wstring_view(argv[1]) == L"--allocate-heap") {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set shared heap output binary");
+            allocate_shared_heap(select_hardware(), fence_value(std::wstring_view(argv[2])),
+                                 fence_value(std::wstring_view(argv[3]), true),
+                                 argv[4], argv[5]);
+            return 0;
+        }
         const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";
         const bool placement = argc == 3 && std::wstring_view(argv[1]) == L"--placement-info";
         if (placement || uav_size || (argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size")) {

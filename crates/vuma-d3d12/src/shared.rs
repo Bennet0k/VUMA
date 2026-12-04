@@ -564,6 +564,66 @@ pub struct SharedAllocationPool {
 }
 
 impl SharedAllocationPool {
+    /// Allocate a named buffer-only heap for a checked placement plan.
+    /// The client must sequence overlapping accesses, finish GPU work,
+    /// release all imports, and signal the consumer fence to 1.
+    pub fn with_placed_buffer_heap<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 2],
+        placements: &[(u64, usize)],
+        cap: u64,
+        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
+        let [heap, consumer] = names;
+        validate_handoff(heap, consumer, 1)?;
+        let bytes = plan_placed_buffer_heap(worker, placements, cap)?;
+        self.reserve(bytes)?;
+        let mut published = false;
+        let result = run_worker_conversation(
+            worker,
+            [
+                "--allocate-heap",
+                &bytes.to_string(),
+                &cap.to_string(),
+                heap,
+                consumer,
+            ],
+            |input, output| {
+                let mut reader = BufReader::new(output);
+                if shared_line(&mut reader)? != b"VUMA-SHARED-HEAP/1\n" {
+                    return Err(invalid_reply());
+                }
+                let receipt = shared_line(&mut reader)?;
+                if receipt == b"denied\n" {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WouldBlock,
+                        "shared heap exceeds the GPU budget",
+                    ));
+                }
+                let debug = if receipt == format!("{bytes} 1\n").as_bytes() {
+                    true
+                } else if receipt == format!("{bytes} 0\n").as_bytes() {
+                    false
+                } else {
+                    return Err(invalid_reply());
+                };
+                published = true;
+                let callback = use_heap(bytes, debug);
+                drop(input);
+                verify_retirement(&shared_line(&mut reader)?)?;
+                if !reader.fill_buf()?.is_empty() {
+                    return Err(invalid_reply());
+                }
+                Ok(callback)
+            },
+        );
+        if result.is_ok() || !published {
+            self.release(bytes);
+        }
+        result?
+    }
+
     pub fn new(local_cap: u64) -> Self {
         Self {
             cap: local_cap,
@@ -2763,6 +2823,37 @@ mod tests {
                 assert!(result.contains("debug=1"));
             }
             print!("{result}");
+            let pool = SharedAllocationPool::new(heap_bytes);
+            let id = std::process::id();
+            let names = ["heap", "done"].map(|role| format!("Local\\VUMA-heap-{id}-{role}"));
+            let [heap, done] = names.each_ref().map(String::as_str);
+            pool.with_placed_buffer_heap(
+                worker,
+                [heap, done],
+                &placements,
+                heap_bytes,
+                |bytes, debug| {
+                    assert_eq!(bytes, heap_bytes);
+                    assert_eq!(pool.used_bytes(), heap_bytes);
+                    if std::env::var_os("VUMA_REQUIRE_DEBUG_LAYER").is_some() {
+                        assert!(debug);
+                    }
+                    run_worker(Path::new(&overlap), ["--lease", heap, done], &[])?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(pool.used_bytes(), 0);
+            let incomplete = pool.with_placed_buffer_heap(
+                worker,
+                [heap, done],
+                &placements,
+                heap_bytes,
+                |_, _| Ok(()),
+            );
+            assert_eq!(incomplete.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(pool.used_bytes(), heap_bytes);
+            println!("VUMA-owned placed heap | overlap_verified | retirement_verified | unconfirmed_charge_retained");
         }
         assert_eq!(
             plan_placed_buffer_heap(worker, &placements, 196607)

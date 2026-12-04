@@ -19,7 +19,8 @@ static unsigned char expected_byte(size_t index) {
     return static_cast<unsigned char>((13 * index + 19) % 251);
 }
 
-static void verify_overlap(const Hardware& hardware, const wchar_t* name, const wchar_t* fence_name) {
+static void verify_overlap(const Hardware& hardware, const wchar_t* name, const wchar_t* fence_name,
+                           bool seed = false) {
     auto* device = hardware.device.Get();
     Handle exported{nullptr};
     check(device->OpenSharedHandleByName(name, GENERIC_ALL, &exported.value), "Open named overlap heap");
@@ -29,7 +30,8 @@ static void verify_overlap(const Hardware& hardware, const wchar_t* name, const 
     check(device->OpenSharedHandleByName(fence_name, GENERIC_ALL, &fence_handle.value), "Open overlap fence");
     ComPtr<ID3D12Fence> fence;
     check(device->OpenSharedHandle(fence_handle.value, IID_PPV_ARGS(&fence)), "Import overlap fence");
-    if (fence->GetCompletedValue() != 1) throw std::runtime_error("Missing producer fence");
+    if (fence->GetCompletedValue() != (seed ? 0u : 1u))
+        throw std::runtime_error("Unexpected overlap fence");
     const auto desc = buffer_desc(2 * tile, D3D12_RESOURCE_FLAG_NONE);
     if (imported->GetDesc().SizeInBytes < required_heap_size(device, desc))
         throw std::runtime_error("Imported heap is too small for overlapping buffers");
@@ -40,12 +42,28 @@ static void verify_overlap(const Hardware& hardware, const wchar_t* name, const 
                                  D3D12_RESOURCE_FLAG_NONE, tile);
     DirectBatch queue(device);
     auto* list = queue.commands();
+    const D3D12_RANGE empty{0, 0}, span{0, tile};
+    void* mapped = nullptr;
+    if (seed) {
+        ComPtr<ID3D12Resource> first;
+        check(device->CreatePlacedResource(imported.Get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON,
+                                          nullptr, IID_PPV_ARGS(&first)), "Place lease writer");
+        const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                   D3D12_RESOURCE_FLAG_NONE, tile);
+        check(upload->Map(0, &empty, &mapped), "Map lease input");
+        auto* bytes = static_cast<unsigned char*>(mapped);
+        for (size_t i = 0; i < tile; ++i) bytes[i] = expected_byte(i);
+        upload->Unmap(0, &span);
+        transition(list, first.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(first.Get(), tile, upload.Get(), 0, tile);
+        transition(list, first.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+        queue.finish();
+        queue.reopen();
+    }
     transition(list, second.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
     list->CopyBufferRegion(readback.Get(), 0, second.Get(), 0, tile);
     transition(list, second.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     queue.finish();
-    const D3D12_RANGE empty{0, 0}, span{0, tile};
-    void* mapped = nullptr;
     check(readback->Map(0, &span, &mapped), "Map overlap output");
     bool same = true;
     const auto* bytes = static_cast<const unsigned char*>(mapped);
@@ -54,12 +72,16 @@ static void verify_overlap(const Hardware& hardware, const wchar_t* name, const 
     readback->Unmap(0, &empty);
     if (!same) throw std::runtime_error("Overlapping buffer bytes differ");
     if (hardware.debug_layer) validate_debug_messages(device);
-    check(fence->Signal(2), "Confirm overlap consumer completed");
+    check(fence->Signal(seed ? 1 : 2), "Confirm overlap consumer completed");
 }
 
 int wmain(int argc, wchar_t** argv) {
     try {
         const auto hardware = select_hardware();
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--lease") {
+            verify_overlap(hardware, argv[2], argv[3], true);
+            return 0;
+        }
         if (argc == 3) {
             verify_overlap(hardware, argv[1], argv[2]);
             return 0;
