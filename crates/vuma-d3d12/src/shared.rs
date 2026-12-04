@@ -563,6 +563,75 @@ pub struct SharedAllocationPool {
     used: AtomicU64,
 }
 
+/// Keeps one named placed-buffer heap alive between runtime calls.
+/// Clients must finish GPU access, signal the consumer fence to 1, and
+/// release their placed resources and heap imports before closing.
+pub struct PersistentPlacedHeap {
+    lifetime: std::sync::mpsc::Sender<()>,
+    thread: std::thread::JoinHandle<io::Result<()>>,
+    pub bytes: u64,
+    pub debug_layer: bool,
+}
+
+impl PersistentPlacedHeap {
+    pub fn open(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        placements: &[(u64, usize)],
+        cap: u64,
+    ) -> io::Result<Self> {
+        let worker = worker.to_owned();
+        let names = names.map(str::to_owned);
+        let placements = placements.to_vec();
+        let (lifetime, wait_for_close) = std::sync::mpsc::channel();
+        let (published, receipt) = std::sync::mpsc::channel();
+        let thread = std::thread::Builder::new().spawn(move || {
+            let progress = AtomicU64::new(0);
+            let callback_progress = &progress;
+            pool.with_placed_buffer_heap_progress(
+                &worker,
+                names.each_ref().map(String::as_str),
+                &placements,
+                cap,
+                Some(&progress),
+                move |bytes, debug| {
+                    published
+                        .send((bytes, debug))
+                        .map_err(|_| invalid_reply())?;
+                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                        wait_for_close.recv_timeout(std::time::Duration::from_secs(5))
+                    {
+                        callback_progress.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Ok(())
+                },
+            )
+        })?;
+        match receipt.recv() {
+            Ok((bytes, debug_layer)) => Ok(Self {
+                lifetime,
+                thread,
+                bytes,
+                debug_layer,
+            }),
+            Err(_) => match thread.join() {
+                Ok(Err(error)) => Err(error),
+                _ => Err(invalid_reply()),
+            },
+        }
+    }
+
+    /// Request retirement and wait for confirmation. A missing GPU signal
+    /// retains the allocation charge. Dropping the handle checks in the background.
+    pub fn retire(self) -> io::Result<()> {
+        drop(self.lifetime);
+        self.thread
+            .join()
+            .map_err(|_| io::Error::other("placed heap thread failed"))?
+    }
+}
+
 impl SharedAllocationPool {
     /// Allocate a named buffer-only heap for a checked placement plan.
     /// The client must sequence overlapping accesses, finish GPU work,
@@ -575,12 +644,24 @@ impl SharedAllocationPool {
         cap: u64,
         use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
     ) -> io::Result<T> {
+        self.with_placed_buffer_heap_progress(worker, names, placements, cap, None, use_heap)
+    }
+
+    fn with_placed_buffer_heap_progress<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 2],
+        placements: &[(u64, usize)],
+        cap: u64,
+        progress: Option<&AtomicU64>,
+        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
         let [heap, consumer] = names;
         validate_handoff(heap, consumer, 1)?;
         let bytes = plan_placed_buffer_heap(worker, placements, cap)?;
         self.reserve(bytes)?;
         let mut published = false;
-        let result = run_worker_conversation(
+        let result = run_worker_conversation_with_progress(
             worker,
             [
                 "--allocate-heap",
@@ -589,6 +670,7 @@ impl SharedAllocationPool {
                 heap,
                 consumer,
             ],
+            progress,
             |input, output| {
                 let mut reader = BufReader::new(output);
                 if shared_line(&mut reader)? != b"VUMA-SHARED-HEAP/1\n" {
@@ -2844,6 +2926,32 @@ mod tests {
             )
             .unwrap();
             assert_eq!(pool.used_bytes(), 0);
+            let persistent_pool = std::sync::Arc::new(SharedAllocationPool::new(heap_bytes));
+            let lease = PersistentPlacedHeap::open(
+                persistent_pool.clone(),
+                worker,
+                [heap, done],
+                &placements,
+                heap_bytes,
+            )
+            .unwrap();
+            assert_eq!(lease.bytes, heap_bytes);
+            assert_eq!(persistent_pool.used_bytes(), heap_bytes);
+            run_worker(Path::new(&overlap), ["--lease", heap, done], &[]).unwrap();
+            assert_eq!(persistent_pool.used_bytes(), heap_bytes);
+            lease.retire().unwrap();
+            assert_eq!(persistent_pool.used_bytes(), 0);
+            let lease = PersistentPlacedHeap::open(
+                persistent_pool.clone(),
+                worker,
+                [heap, done],
+                &placements,
+                heap_bytes,
+            )
+            .unwrap();
+            assert_eq!(lease.retire().unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(persistent_pool.used_bytes(), heap_bytes);
+            println!("VUMA persistent placed heap | imported_after_open | retirement_verified | unconfirmed_charge_retained");
             let incomplete = pool.with_placed_buffer_heap(
                 worker,
                 [heap, done],

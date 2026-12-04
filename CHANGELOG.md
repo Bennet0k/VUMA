@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a persistent Rust handle for named D3D12 placed-buffer heaps.
+
 - Expose fenced shared placed-buffer heaps through the C adapter.
 
 - Allocate named D3D12 buffer heaps under VUMA's pool and retire them after consumer completion.
