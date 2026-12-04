@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a persistent Rust handle for a VUMA-owned shared shader buffer.
+
 - Document existing resident buffer reuse and remaining persistent lease work.
 
 - Document persistent resource and aliasing requirements for normal runtime integration.

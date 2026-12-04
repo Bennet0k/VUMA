@@ -353,6 +353,106 @@ pub struct SharedAllocation {
     pub ready: u64,
 }
 
+/// A VUMA-owned shader buffer kept alive between independent client calls.
+/// The shared names remain valid until confirmed retirement or worker failure.
+pub struct PersistentSharedBuffer {
+    commands: std::sync::mpsc::Sender<MigrationAction>,
+    events: std::sync::mpsc::Receiver<u64>,
+    thread: Option<std::thread::JoinHandle<io::Result<()>>>,
+    ready: u64,
+}
+
+impl PersistentSharedBuffer {
+    /// Open a buffer under the pool cap. The consumer must return it to COMMON,
+    /// signal the consumer fence to the reported value, and release imports
+    /// before requesting another handoff or retiring it.
+    pub fn open(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 3],
+        local_cap: u64,
+        initial: &[u8],
+    ) -> io::Result<Self> {
+        let worker = worker.to_owned();
+        let names = names.map(str::to_owned);
+        let initial = initial.to_vec();
+        let (commands, receive_commands) = std::sync::mpsc::channel();
+        let (send_events, events) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let progress = AtomicU64::new(0);
+            let callback_progress = &progress;
+            migrate_shared(
+                &worker,
+                names.each_ref().map(String::as_str),
+                local_cap,
+                &initial,
+                0,
+                Some(MigrationPool {
+                    pool: &pool,
+                    access: MigrationAccess::ShaderWrite,
+                    progress: Some(&progress),
+                }),
+                move |event| {
+                    let ready = match event {
+                        SharedMigration::Ready(allocation) => allocation.ready,
+                        SharedMigration::Restored { ready } => ready,
+                        SharedMigration::Evicted { .. } => return Err(invalid_reply()),
+                    };
+                    send_events.send(ready).map_err(|_| invalid_reply())?;
+                    loop {
+                        match receive_commands.recv_timeout(std::time::Duration::from_secs(5)) {
+                            Ok(action) => return Ok(action),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                callback_progress.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                return Err(io::Error::other("persistent buffer abandoned"));
+                            }
+                        }
+                    }
+                },
+            )
+        });
+        match events.recv() {
+            Ok(ready) => Ok(Self {
+                commands,
+                events,
+                thread: Some(thread),
+                ready,
+            }),
+            Err(_) => match thread.join() {
+                Ok(Err(error)) => Err(error),
+                _ => Err(invalid_reply()),
+            },
+        }
+    }
+
+    pub fn ready(&self) -> u64 {
+        self.ready
+    }
+
+    /// Publish the next handoff after the previous consumer fence completed.
+    pub fn reuse(&mut self) -> io::Result<u64> {
+        self.commands
+            .send(MigrationAction::ReuseResident)
+            .map_err(|_| invalid_reply())?;
+        self.ready = self.events.recv().map_err(|_| invalid_reply())?;
+        Ok(self.ready)
+    }
+
+    /// Retire the buffer after the consumer fence has completed.
+    pub fn retire(mut self) -> io::Result<()> {
+        self.commands
+            .send(MigrationAction::RetireResident)
+            .map_err(|_| invalid_reply())?;
+        self.thread
+            .take()
+            .expect("persistent buffer thread")
+            .join()
+            .map_err(|_| io::Error::other("persistent buffer thread failed"))?
+    }
+}
+
 /// Allocate, seed, and share a VUMA-owned 4 KiB D3D12 buffer. Access lasts
 /// for the callback. The client must finish GPU use and release all imported
 /// references before returning. A local cap or DXGI budget denial returns
@@ -2575,6 +2675,35 @@ mod tests {
             .to_string()
             .contains("completed consumer fence"));
         println!("owned shared migration | evictions=2 | restored_bytes=8192 | independent_bytes=8192 | unconfirmed_eviction=rejected");
+    }
+
+    #[test]
+    #[ignore = "requires a native D3D12 worker and hardware adapter"]
+    fn persistent_buffer_reuses_and_retires_after_fenced_writes() {
+        let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
+        let worker = Path::new(&worker);
+        let id = std::process::id();
+        let names =
+            ["buffer", "ready", "done"].map(|role| format!("Local\\VUMA-persistent-{id}-{role}"));
+        let names = names.each_ref().map(String::as_str);
+        let pool = std::sync::Arc::new(SharedAllocationPool::new(65536));
+        let original = [0x31; PAYLOAD_BYTES];
+        let updated = [0x72; PAYLOAD_BYTES];
+        let mut lease =
+            PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();
+        assert_eq!(lease.ready(), 1);
+        replace_shared_buffer(worker, names[0], names[1], names[2], 1, &original, &updated)
+            .unwrap();
+        assert_eq!(lease.reuse().unwrap(), 2);
+        replace_shared_buffer(worker, names[0], names[1], names[2], 2, &updated, &updated).unwrap();
+        lease.retire().unwrap();
+        assert_eq!(pool.used_bytes(), 0);
+
+        let lease =
+            PersistentSharedBuffer::open(pool.clone(), worker, names, 65536, &original).unwrap();
+        assert!(lease.retire().is_err());
+        assert_eq!(pool.used_bytes(), 65536);
+        println!("persistent shader buffer | handoffs=2 | writes=preserved | unconfirmed_charge=retained");
     }
 
     #[test]

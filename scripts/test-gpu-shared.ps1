@@ -46,6 +46,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Shared allocation pool verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::owned_buffer_migrates_while_another_process_uses_memory -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Owned shared buffer migration verification failed.' }
+    cargo test --locked -p vuma-d3d12 --lib shared::tests::persistent_buffer_reuses_and_retires_after_fenced_writes -- --ignored --exact --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'Persistent shared buffer verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::two_owned_buffers_keep_distinct_data_through_nested_migration -- --ignored --exact --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Two-buffer migration verification failed.' }
     cargo test --locked -p vuma-d3d12 --lib shared::tests::shader_writes_survive_shared_buffer_eviction -- --ignored --exact --nocapture
