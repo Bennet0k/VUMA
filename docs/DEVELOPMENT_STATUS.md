@@ -227,6 +227,8 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The CPU reference test maps one physical page into two buffer handles at different offsets. It verifies that destroying one handle preserves the data and access permissions of the other, and that the page can be freed after the last mapping is removed. D3D12 alias lifetime integration remains open.
+
 The Rust sparse path covers the fixed synchronous two-allocation workload. Residency and adaptive admission are verified in bounded workloads. Persistent migration and cross-vendor validation remain open. See the [benchmark report](BENCHMARKING.md) and [known limitations](KNOWN_LIMITATIONS.md).
 - An independent compute test reused three persistent VUMA shader buffers across two submissions on GTX 1660. Each submission matched the 8,192-byte reference output, and confirmed retirement returned pool usage to zero. The test passed with the shared worker extracted from the Windows x64 archive and the D3D12 debug layer required. The local integration used the Rust lease API.
 - A follow-up local test opened, reused and closed the same three buffers through the C interface of the extracted Windows x64 DLL. Both submissions matched the 8,192-byte reference output and pool usage returned to zero after all handles closed. The test used the paired worker with the D3D12 debug layer required on GTX 1660.

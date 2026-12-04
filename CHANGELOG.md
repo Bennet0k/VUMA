@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify that a reference buffer's shared backing survives until the last alias is removed.
+
 - Verify independent compute submissions with persistent buffers opened through the packaged C adapter.
 
 - Validate persistent buffer inputs before copying them and propagate thread startup failures.

@@ -3,6 +3,38 @@
 use vuma_core::{Access, Backend, Error, Runtime, Side, PAGE_SIZE};
 
 #[test]
+fn destroying_one_buffer_preserves_the_shared_tail_in_another_buffer() {
+    let mut runtime = Runtime::new(Backend::Reference);
+    let page_bytes = PAGE_SIZE as u64;
+    let first = runtime.create_buffer(page_bytes + 8).unwrap();
+    let second = runtime.create_buffer(8).unwrap();
+    let shared = runtime.create_page().unwrap();
+    runtime
+        .map_buffer_page(first, page_bytes, shared, Access::ReadWrite)
+        .unwrap();
+    runtime
+        .map_buffer_page(second, 0, shared, Access::ReadOnly)
+        .unwrap();
+    let written = [7, 11, 13];
+    runtime
+        .write_buffer(Side::Gpu, first, page_bytes + 2, &written)
+        .unwrap();
+    runtime.destroy_buffer(first).unwrap();
+    assert_eq!(runtime.destroy_page(shared), Err(Error::PageInUse));
+    let mut observed = [0; 3];
+    runtime
+        .read_buffer(Side::Cpu, second, 2, &mut observed)
+        .unwrap();
+    assert_eq!(observed, written);
+    assert_eq!(
+        runtime.write_buffer(Side::Cpu, second, 2, &[1]),
+        Err(Error::ReadOnly)
+    );
+    runtime.destroy_buffer(second).unwrap();
+    runtime.destroy_page(shared).unwrap();
+}
+
+#[test]
 fn recycled_resource_slot_never_revives_old_handle() {
     let mut runtime = Runtime::new(Backend::Lazy);
     let stale = runtime.create_buffer(32).unwrap();
