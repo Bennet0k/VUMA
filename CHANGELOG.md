@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record VUMA ownership of vertex and shader buffers in an independent graphics draw.
 - Record independent graphics verification using VUMA-owned readback before and after render-target migration.
 - Record independent graphics validation using a VUMA-owned RGBA32F render target.
 - Support RGBA32F render target migration in Rust and the native adapter.
