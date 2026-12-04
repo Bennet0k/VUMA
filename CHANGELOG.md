@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify data survives an overlapping D3D12 placed buffer after the first resource is released.
+
 - Verify that a reference buffer's shared backing survives until the last alias is removed.
 
 - Verify independent compute submissions with persistent buffers opened through the packaged C adapter.

@@ -29,3 +29,18 @@ if ($report -match 'PASS \| reserved \| bytes_verified=8192 \| last_fence=2') {
     throw 'Expected a validated sparse mapping or an explicit unsupported-capability fallback.'
 }
 $report
+
+$overlap = Join-Path $out 'placed-buffer-overlap.exe'
+Build-VumaGpuProgram -Source (Join-Path $root 'tests/gpu/placed_buffer_overlap.cpp') -Output $overlap
+$previousDebug = $env:VUMA_REQUIRE_DEBUG_LAYER
+try {
+    if ($RequireDebugLayer) { $env:VUMA_REQUIRE_DEBUG_LAYER = '1' }
+    $result = & $overlap
+    if ($LASTEXITCODE -ne 0 -or !($result -match 'PASS \| placed_overlap \| heap_bytes=196608 \| shared_bytes=65536') -or
+        ($RequireDebugLayer -and !($result -match 'debug=1'))) {
+        throw 'Overlapping placed buffer verification failed.'
+    }
+    $result
+} finally {
+    $env:VUMA_REQUIRE_DEBUG_LAYER = $previousDebug
+}
