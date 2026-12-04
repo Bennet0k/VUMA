@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify native persistent buffer failure accounting when the consumer fence is missing.
+
 - Expose persistent shared shader buffers through the C adapter and a shared pool.
 
 - Add native shared allocation pool handles for the forthcoming persistent buffer interface.
