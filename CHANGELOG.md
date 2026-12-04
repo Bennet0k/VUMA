@@ -2,6 +2,7 @@
 
 ## 0.0.1-alpha
 
+- Record a VUMA-owned shader-readable texture in an independent graphics draw.
 - Record VUMA ownership of index buffers in an independent graphics draw.
 - Record VUMA ownership of vertex and shader buffers in an independent graphics draw.
 - Record independent graphics verification using VUMA-owned readback before and after render-target migration.
