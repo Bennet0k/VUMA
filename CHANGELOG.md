@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Document persistent resource and aliasing requirements for normal runtime integration.
+
 - Record independent runtime triangle-edge shader validation using VUMA-managed draw resources.
 
 - Record independent runtime pixel-survival test results with VUMA-managed draw resources.

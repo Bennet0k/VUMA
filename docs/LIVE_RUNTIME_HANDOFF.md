@@ -30,6 +30,12 @@ handoff. The runtime keeps its own device, queue and pipeline across slots.
 
 For dispatches that need multiple buffers, resolve both `vuma_adapter_shared_shader_groups` and `vuma_adapter_shared_read` after checking ABI 1 and selecting the paired worker. Keep the module loaded through the synchronous session and any readback callbacks. Submit only after the group callback supplies every member. Read completed outputs through VUMA using that member's consumer fence and keep the resource exclusively available until readback returns.
 
+## Normal resource lifetime
+
+The verified callbacks are synchronous and scoped. A normal runtime can keep a resource alive across multiple command submissions, retain descriptors to it, and create overlapping resources that alias the same address range. Replacing such allocations requires a persistent VUMA lease that survives the creation call and remains available until the final GPU fence and the runtime's resource references are retired. Placement must preserve the runtime's address-range aliasing and its synchronization of CPU writes to sampled textures. The current callback interface does not establish those properties.
+
+Before routing a normal allocation through VUMA, record its resource description, address range, aliases, initial state, CPU write tracking and last GPU use. Admission and fallback must happen before the resource is exposed to the caller. Keep the original allocation path available for unsupported descriptions and ensure that failure after submission retains the charge until completion is independently confirmed. Verify the same workload with both paths and check aliasing, writes, descriptors and retirement over multiple submissions.
+
 ## Failure and retirement checklist
 
 | Case | Expected runtime behavior |
