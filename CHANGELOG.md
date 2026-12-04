@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Validate persistent buffer inputs before copying them and propagate thread startup failures.
+
 - Verify memory remains charged after a persistent Rust handle is dropped without GPU completion.
 
 - Check the GPU fence and reclaim confirmed persistent buffer charges when a Rust handle is dropped.

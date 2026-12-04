@@ -58,6 +58,7 @@ The owner selected [MPL-2.0](../LICENSE). The license is recorded in source noti
 - The Rust migration path reports an incomplete consumer fence during retirement as a timeout and retains the pool charge.
 - Dropping the persistent Rust handle now requests retirement in the background. The GTX 1660 test verified the charge returns to zero after the consumer has signaled. Explicit retirement still reports the outcome to the caller.
 - The same hardware test confirmed that dropping the handle without a consumer signal ends the background worker and retains the charge.
+- Persistent buffer creation validates resource names and payload size before copying inputs or starting the background thread. Thread startup failures return an I/O error.
 - The native header documents that a busy buffer handle can be closed again and that clients must close their buffers and finish adapter calls before unloading the DLL.
 - The native D3D12 client verified that closing an active buffer without the consumer signal returns a hardware error, invalidates the handle and keeps its pool charge.
 - The native client checked admission with a full 64 KiB pool on GTX 1660. A second persistent buffer request was denied with both output values unchanged, and the first buffer remained usable and retired normally.

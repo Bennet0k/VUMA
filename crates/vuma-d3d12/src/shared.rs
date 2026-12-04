@@ -382,12 +382,20 @@ impl PersistentSharedBuffer {
         local_cap: u64,
         initial: &[u8],
     ) -> io::Result<Self> {
+        let [resource, producer, consumer] = names;
+        validate_write_handoff(resource, producer, consumer, 1)?;
+        if !(PAYLOAD_BYTES..=1024 * 1024).contains(&initial.len()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "persistent buffer requires a 4 KiB to 1 MiB initial payload",
+            ));
+        }
         let worker = worker.to_owned();
         let names = names.map(str::to_owned);
         let initial = initial.to_vec();
         let (commands, receive_commands) = std::sync::mpsc::channel();
         let (send_events, events) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
+        let thread = std::thread::Builder::new().spawn(move || {
             let progress = AtomicU64::new(0);
             let callback_progress = &progress;
             migrate_shared(
@@ -421,7 +429,7 @@ impl PersistentSharedBuffer {
                     }
                 },
             )
-        });
+        })?;
         match events.recv() {
             Ok(ready) => Ok(Self {
                 commands,
