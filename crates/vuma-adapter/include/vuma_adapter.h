@@ -220,7 +220,8 @@ uint32_t vuma_adapter_shared_heap_open(uint64_t pool,
  * VUMA_UNSUPPORTED and VUMA_BUDGET_DENIED are pre-publication outcomes. */
 uint32_t vuma_adapter_shared_mixed_heap_open(uint64_t pool,
     const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes);
-/* VUMA assigns non-overlapping offsets. Buffer widths range from 1 byte to
+/* VUMA assigns non-overlapping offsets. A texture-only request can set
+ * heap.count to zero and heap.placements to NULL. Buffer widths range from 1 byte to
  * 64 MiB. Initialize input offset fields to zero.
  * The output array needs heap.count + texture_count entries. On success
  * the first entries correspond to buffers and the rest to textures, both in

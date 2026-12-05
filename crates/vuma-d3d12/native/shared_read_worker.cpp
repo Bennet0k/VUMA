@@ -425,7 +425,7 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if (argc >= 4 && std::wstring_view(argv[1]) == L"--mixed-placement-info") {
-            const auto buffers = fence_value(std::wstring_view(argv[2]));
+            const auto buffers = fence_value(std::wstring_view(argv[2]), true);
             const auto textures = fence_value(std::wstring_view(argv[3]));
             if (buffers > 64 || textures > 64 || static_cast<UINT64>(argc) != 4 + buffers + 2 * textures)
                 throw std::runtime_error("Invalid mixed placement count");

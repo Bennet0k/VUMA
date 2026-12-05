@@ -227,6 +227,9 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The automatic placement API accepts texture-only groups on Tier 2
+adapters. Hardware verification remains open.
+
 The standalone mixed-heap example now includes a pixel-by-pixel
 readback check for both VUMA and direct allocation. The Windows build
 passes. The GPU run is deferred.

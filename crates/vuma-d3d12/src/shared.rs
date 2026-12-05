@@ -1507,10 +1507,9 @@ pub fn plan_packed_mixed_heap(
     textures: &[[u32; 2]],
     cap: u64,
 ) -> io::Result<MixedHeapLayout> {
-    if buffers.is_empty()
-        || buffers
-            .iter()
-            .any(|width| !(1..=64 * 1024 * 1024).contains(width))
+    if buffers
+        .iter()
+        .any(|width| !(1..=64 * 1024 * 1024).contains(width))
         || textures.is_empty()
         || textures
             .iter()

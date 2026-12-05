@@ -571,10 +571,11 @@ struct OwnedHeapRequest {
 impl OwnedHeapRequest {
     /// # Safety
     /// All input ranges referenced by the request must be readable and immutable.
-    unsafe fn copy(request: &SharedHeapRequest) -> Result<Self, u32> {
-        if request.placements.is_null()
-            || !request.placements.is_aligned()
-            || !(1..=64).contains(&request.count)
+    unsafe fn copy(request: &SharedHeapRequest, allow_empty: bool) -> Result<Self, u32> {
+        if request.count > 64
+            || (request.count == 0 && !allow_empty)
+            || (request.count != 0
+                && (request.placements.is_null() || !request.placements.is_aligned()))
         {
             return Err(INVALID_ARGUMENT);
         }
@@ -585,8 +586,12 @@ impl OwnedHeapRequest {
             // SAFETY: the caller keeps the bounded name range readable.
             unsafe { copy_path(name.bytes, name.length) }
         };
-        // SAFETY: the caller provides initialized aligned entries for the checked count.
-        let placements = unsafe { std::slice::from_raw_parts(request.placements, request.count) };
+        let placements = if request.count == 0 {
+            &[]
+        } else {
+            // SAFETY: the caller provides initialized aligned entries for the checked count.
+            unsafe { std::slice::from_raw_parts(request.placements, request.count) }
+        };
         let placements = placements
             .iter()
             .map(|placement| {
@@ -671,9 +676,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_packed_mixed_heap_open(
         Ok(textures) => textures,
         Err(error) => return error,
     };
-    if !(1..=64).contains(&request.heap.count)
-        || offset_capacity < request.heap.count + textures.len()
-    {
+    if request.heap.count > 64 || offset_capacity < request.heap.count + textures.len() {
         return INVALID_ARGUMENT;
     }
     // SAFETY: the caller provides valid inputs and disjoint writable outputs;
@@ -716,7 +719,7 @@ unsafe fn open_heap(
             .cloned()
             .ok_or(INVALID_ARGUMENT)?;
         // SAFETY: the caller guarantees readable initialized input ranges.
-        let request = unsafe { OwnedHeapRequest::copy(&*request) }?;
+        let request = unsafe { OwnedHeapRequest::copy(&*request, offsets.is_some()) }?;
         let id = NEXT_HEAP
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| super::MEMORY_ERROR)?;
@@ -888,7 +891,7 @@ unsafe fn allocate_heap(
             .cloned()
             .ok_or(INVALID_ARGUMENT)?;
         // SAFETY: the caller guarantees readable initialized input ranges.
-        let request = unsafe { OwnedHeapRequest::copy(&*request) }?;
+        let request = unsafe { OwnedHeapRequest::copy(&*request, false) }?;
         let worker = Path::new(&request.worker);
         let names = [request.heap.as_str(), request.done.as_str()];
         let use_heap = |bytes, debug: bool| {
