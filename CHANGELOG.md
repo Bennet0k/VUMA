@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Verify allocation, tail aliasing, and retirement of a persistent 64 MiB D3D12 heap through the C adapter.
+
 - Plan placed-buffer widths up to 64 MiB using the D3D12 driver.
 
 - Verify an independent runtime's normal placed-resource entry point on a persistent VUMA heap.

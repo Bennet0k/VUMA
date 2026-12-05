@@ -160,20 +160,24 @@ static uint32_t consume_heap(uintptr_t context, uint64_t ready, uint64_t size) {
     auto& client = *reinterpret_cast<SharedClient*>(context);
     ++client.calls;
     try {
-        if (ready != 1 || size != 196608) return 1;
+        constexpr UINT64 overlap = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+        constexpr UINT64 large_heap = 64 * 1024 * 1024;
+        if (ready != 1 || (size != 3 * overlap && size != large_heap)) return 1;
+        const auto second_width = size == large_heap ? overlap : 2 * overlap;
+        const auto shared_offset = size - second_width;
         const auto hardware = select_hardware();
         auto* device = hardware.device.Get();
         const auto done = open_client_object<ID3D12Fence>(device, client.consumer);
         {
             const auto heap = open_client_object<ID3D12Heap>(device, client.resource);
             if (heap->GetDesc().SizeInBytes != size) return 1;
-            const auto desc = buffer_desc(131072, D3D12_RESOURCE_FLAG_NONE);
+            const auto first_desc = buffer_desc(shared_offset + overlap, D3D12_RESOURCE_FLAG_NONE);
+            const auto second_desc = buffer_desc(second_width, D3D12_RESOURCE_FLAG_NONE);
             ComPtr<ID3D12Resource> first, second;
-            check(device->CreatePlacedResource(heap.Get(), 0, &desc, D3D12_RESOURCE_STATE_COMMON,
+            check(device->CreatePlacedResource(heap.Get(), 0, &first_desc, D3D12_RESOURCE_STATE_COMMON,
                                               nullptr, IID_PPV_ARGS(&first)), "Place first native buffer");
-            check(device->CreatePlacedResource(heap.Get(), 65536, &desc, D3D12_RESOURCE_STATE_COMMON,
+            check(device->CreatePlacedResource(heap.Get(), shared_offset, &second_desc, D3D12_RESOURCE_STATE_COMMON,
                                               nullptr, IID_PPV_ARGS(&second)), "Place second native buffer");
-            constexpr UINT64 overlap = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
             const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
                                        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, overlap);
             const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK,
@@ -188,7 +192,7 @@ static uint32_t consume_heap(uintptr_t context, uint64_t ready, uint64_t size) {
             DirectBatch queue(device);
             auto* list = queue.commands();
             transition(list, first.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyBufferRegion(first.Get(), overlap, upload.Get(), 0, overlap);
+            list->CopyBufferRegion(first.Get(), shared_offset, upload.Get(), 0, overlap);
             transition(list, first.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
             queue.finish();
             first.Reset();
@@ -322,6 +326,17 @@ static bool verify_shared_allocation(HMODULE dll, const wchar_t* worker_path, ui
         heap_close(handle) != VUMA_OK || heap_close(handle) != VUMA_INVALID_ARGUMENT ||
         pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
     std::puts("native persistent heap | placement_after_open | alias_bytes_verified=65536 | retirement_verified | stale_handle_rejected");
+    constexpr uint64_t large = 64 * 1024 * 1024;
+    constexpr uint64_t page = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    const std::array<vuma_placed_buffer, 2> large_placements{{{0, large}, {large - page, page}}};
+    heap_request.placements = large_placements.data();
+    heap_request.local_cap = large;
+    if (pool_open(large, &pool) != VUMA_OK ||
+        heap_open(pool, &heap_request, &handle, &bytes) != VUMA_OK || bytes != large ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != large ||
+        consume_heap(context, 1, bytes) != 0 || heap_close(handle) != VUMA_OK ||
+        pool_used(pool, &bytes) != VUMA_OK || bytes != 0 || pool_close(pool) != VUMA_OK) return false;
+    std::puts("native persistent heap | heap_bytes=67108864 | aliased_tail_verified=65536 | retirement_verified");
     return true;
 }
 
