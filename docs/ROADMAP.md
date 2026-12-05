@@ -1,5 +1,7 @@
 # Roadmap
 
+The current priority is to develop VUMA's memory manager and make it responsible for allocation, placement, migration, and retirement. The immediate work is in phases 5 and 8. Routine checks still accompany code changes. The broader [validation campaign](#deferred-validation-campaign) comes after memory management and runtime integration are in place.
+
 | Phase | Intended result | Current checkpoint |
 | --- | --- | --- |
 | 0 · 0.0.1-alpha | Research and foundation | Foundation verified. MPL-2.0 selected and recorded. |
@@ -100,6 +102,7 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Admit and restore all shared buffers required by one shader dispatch as a group under the common cap.
 - [x] Return fenced GPU output bytes through VUMA-owned readback storage for external dispatches.
 - [ ] Integrate ongoing migration with independent runtime workloads outside the bounded worker.
+- [ ] Use the mixed-heap plan to allocate buffers and RGBA8 textures in a shared heap. Keep their allocations live until the GPU fences confirm they can be reused.
 
 ## Phase 6 · Asynchronous execution
 
@@ -169,7 +172,6 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Preserve a shared render target across eviction and restore after a fenced graphics clear.
 - [x] Preserve offscreen vertex and pixel shader output in an evicted and restored VUMA-owned render target.
 - [x] Copy a restored VUMA frame into a DXGI back buffer and verify the resulting pixels.
-- [ ] Verify swap-chain presentation on a supported desktop session.
 - [x] Expose single-target RGBA8 migration through the native adapter and verify the extracted Windows package.
 - [x] Support and verify shared RGBA32F render targets through native fenced migration.
 - [x] Verify an independent runtime draw with a VUMA-owned RGBA32F target, restored pixels, and pre-draw budget fallback.
@@ -197,7 +199,6 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 - [x] Verify the standalone D3D12 compute workload on the Windows WARP software adapter.
 - [x] Allow the hardware suite to enumerate and select a physical DXGI adapter.
 - [x] Add an explicit vendor guard and local per-check timing export for cross-vendor runs.
-- [ ] Verify on additional physical GPU vendors and record the driver matrix. [Run procedure](DEVELOPMENT_SETUP.md#cross-vendor-hardware-run)
 - [x] Package a local Windows x64 build and verify CPU, D3D12, and C ABI checks after extraction.
 
 
@@ -205,4 +206,12 @@ A live worker accepts each stage after the previous readback. Rust preserves phy
 
 - [x] Document the current alpha API entry points, verified platforms, and reproducible checks. [Compatibility](COMPATIBILITY.md)
 - [x] Define the Windows x64 C interface proposed for the first stable release and document its compatibility policy.
-- [ ] Collect the remaining platform and runtime integration evidence before a stable release.
+## Deferred validation campaign
+
+Start this block after VUMA owns the memory lifecycle for ordinary workloads in the external runtime. Use the results to establish the supported configurations for release.
+
+- [ ] Run the live shader bridge C contract scenarios and add them to CI.
+- [ ] Verify swap-chain presentation on a supported desktop session.
+- [ ] Run end-to-end workloads with the external runtime and verify that VUMA owns allocation, placement, migration, and retirement.
+- [ ] Verify on additional physical GPU vendors, starting with AMD and Intel, and record the driver matrix. [Run procedure](DEVELOPMENT_SETUP.md#cross-vendor-hardware-run)
+- [ ] Run broader profiling and collect the remaining platform and runtime integration results before a stable release.
