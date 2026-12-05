@@ -571,6 +571,14 @@ struct PoolBudget {
     used: u64,
 }
 
+/// A consistent snapshot of the pool's admission limit and outstanding charges.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharedPoolBudget {
+    pub cap: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
 /// Keeps one named placed-resource heap alive between runtime calls.
 /// Clients must finish GPU access, signal the consumer fence to 1, and
 /// release their placed resources and heap imports before closing.
@@ -894,10 +902,20 @@ impl SharedAllocationPool {
     /// Bytes reserved for pending admissions, active allocations or
     /// allocations whose retirement could not be confirmed.
     pub fn used_bytes(&self) -> u64 {
-        self.budget
+        self.budget_snapshot().used
+    }
+
+    /// Available bytes are advisory. Each allocation still checks admission.
+    pub fn budget_snapshot(&self) -> SharedPoolBudget {
+        let budget = self
+            .budget
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .used
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        SharedPoolBudget {
+            cap: budget.cap,
+            used: budget.used,
+            available: budget.cap.saturating_sub(budget.used),
+        }
     }
 
     /// Reserve up to `allocation_cap` bytes before starting a worker. Charge
@@ -2282,6 +2300,14 @@ mod tests {
         pool.set_cap(32);
         assert_eq!(pool.used_bytes(), 48);
         assert_eq!(
+            pool.budget_snapshot(),
+            SharedPoolBudget {
+                cap: 32,
+                used: 48,
+                available: 0
+            }
+        );
+        assert_eq!(
             pool.reserve(1).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
@@ -2289,6 +2315,7 @@ mod tests {
         pool.reserve(8).unwrap();
         assert_eq!(pool.used_bytes(), 32);
         pool.set_cap(64);
+        assert_eq!(pool.budget_snapshot().available, 32);
         pool.reserve(32).unwrap();
         assert_eq!(pool.used_bytes(), 64);
     }

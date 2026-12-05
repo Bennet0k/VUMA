@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The shared pool exposes a single snapshot of cap, outstanding charges and
+available bytes. Availability is zero when charges exceed the cap, and
+the native example reports the snapshot after retirement.
+
 The worker that owns a persistent heap now checks its consumer fence in
 response to the adapter's retryable close probe. The probe does not launch a
 second worker. Hardware verification remains open.

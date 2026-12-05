@@ -15,16 +15,16 @@ pub use shared::{
     vuma_adapter_shared_heap_allocate, vuma_adapter_shared_heap_close,
     vuma_adapter_shared_heap_open, vuma_adapter_shared_heap_try_close,
     vuma_adapter_shared_mixed_heap_allocate, vuma_adapter_shared_mixed_heap_open,
-    vuma_adapter_shared_packed_mixed_heap_open, vuma_adapter_shared_pool_close,
-    vuma_adapter_shared_pool_open, vuma_adapter_shared_pool_set_cap, vuma_adapter_shared_pool_used,
-    vuma_adapter_shared_read, vuma_adapter_shared_render_target_cycle,
-    vuma_adapter_shared_render_target_rgba32f_cycle,
+    vuma_adapter_shared_packed_mixed_heap_open, vuma_adapter_shared_pool_budget,
+    vuma_adapter_shared_pool_close, vuma_adapter_shared_pool_open,
+    vuma_adapter_shared_pool_set_cap, vuma_adapter_shared_pool_used, vuma_adapter_shared_read,
+    vuma_adapter_shared_render_target_cycle, vuma_adapter_shared_render_target_rgba32f_cycle,
     vuma_adapter_shared_render_target_rgba32f_cycles, vuma_adapter_shared_shader_groups,
     vuma_adapter_shared_shader_live, PlacedBuffer, PlacedRgba8Texture, SharedConsumer,
     SharedHeapRequest, SharedMixedHeapRequest, SharedName, SharedNextGroup, SharedNextSlot,
-    SharedReadRequest, SharedRenderStep, SharedRenderTargetRequest, SharedRequest,
-    SharedShaderBuffer, SharedShaderGroupUse, SharedShaderMember, SharedShaderSession,
-    SharedShaderUse,
+    SharedPoolBudgetReceipt, SharedReadRequest, SharedRenderStep, SharedRenderTargetRequest,
+    SharedRequest, SharedShaderBuffer, SharedShaderGroupUse, SharedShaderMember,
+    SharedShaderSession, SharedShaderUse,
 };
 
 use std::{io, panic::catch_unwind, path::Path};

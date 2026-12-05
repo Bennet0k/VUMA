@@ -69,6 +69,43 @@ pub unsafe extern "C" fn vuma_adapter_shared_pool_used(handle: u64, output: *mut
     }))
 }
 
+#[repr(C)]
+pub struct SharedPoolBudgetReceipt {
+    pub cap: u64,
+    pub used: u64,
+    pub available: u64,
+}
+
+/// Read cap, charges and available bytes from one pool state.
+///
+/// # Safety
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_pool_budget(
+    handle: u64,
+    output: *mut SharedPoolBudgetReceipt,
+) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let pools = SHARED_POOLS.lock().map_err(|_| super::PANIC)?;
+        let budget = pools
+            .get(&handle)
+            .ok_or(INVALID_ARGUMENT)?
+            .budget_snapshot();
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe {
+            output.write(SharedPoolBudgetReceipt {
+                cap: budget.cap,
+                used: budget.used,
+                available: budget.available,
+            });
+        }
+        Ok(())
+    }))
+}
+
 /// Change the cap for future reservations without releasing existing charges.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_pool_set_cap(handle: u64, cap: u64) -> u32 {

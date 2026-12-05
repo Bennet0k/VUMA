@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Expose a consistent shared-pool budget snapshot to native runtimes.
+
 - Check a pending retirement fence in the worker that owns the heap.
 
 - Allow runtimes to change the shared memory pool cap while allocations remain live.

@@ -90,6 +90,10 @@ An independent runtime can resolve `vuma_adapter_shared_pool_set_cap` to
 adjust the pool's admission limit as its workloads change. A lower cap can
 block new reservations while the existing resources finish. Their charges
 are released through the normal retirement path.
+Use `vuma_adapter_shared_pool_budget` to read the current cap, outstanding
+charges and available bytes in one call. Available bytes are advisory
+because concurrent reservations or an updated cap can change the next
+admission result.
 
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA

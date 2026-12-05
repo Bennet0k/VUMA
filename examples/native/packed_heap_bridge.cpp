@@ -142,6 +142,7 @@ int wmain(int argc, wchar_t** argv) {
         if (abi() != 1) throw std::runtime_error("Expected VUMA adapter ABI 1");
         const auto pool_open = adapter.load<decltype(&vuma_adapter_shared_pool_open)>("vuma_adapter_shared_pool_open");
         const auto pool_close = adapter.load<decltype(&vuma_adapter_shared_pool_close)>("vuma_adapter_shared_pool_close");
+        const auto pool_budget = adapter.load<decltype(&vuma_adapter_shared_pool_budget)>("vuma_adapter_shared_pool_budget");
         const auto open = adapter.load<decltype(&vuma_adapter_shared_packed_mixed_heap_open)>(
             "vuma_adapter_shared_packed_mixed_heap_open");
         const auto close = adapter.load<decltype(&vuma_adapter_shared_heap_close)>("vuma_adapter_shared_heap_close");
@@ -182,8 +183,12 @@ int wmain(int argc, wchar_t** argv) {
             throw;
         }
         require_status(close(handle), "Retire packed heap");
+        vuma_shared_pool_budget_receipt budget{};
+        require_status(pool_budget(pool, &budget), "Read VUMA pool budget");
         require_status(pool_close(pool), "Close VUMA pool");
         std::printf("Placed one buffer and one RGBA8 texture in %llu bytes\n", bytes);
+        std::printf("VUMA budget after retirement: %llu of %llu bytes available\n",
+                    budget.available, budget.cap);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

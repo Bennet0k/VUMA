@@ -153,6 +153,13 @@ uint32_t vuma_adapter_shared_pool_open(uint64_t cap, uint64_t* handle);
  * stay live. Admission resumes when enough capacity becomes available. */
 uint32_t vuma_adapter_shared_pool_set_cap(uint64_t handle, uint64_t cap);
 uint32_t vuma_adapter_shared_pool_used(uint64_t handle, uint64_t* bytes);
+typedef struct vuma_shared_pool_budget_receipt {
+    uint64_t cap;
+    uint64_t used;
+    uint64_t available;
+} vuma_shared_pool_budget_receipt;
+/* Read an advisory budget snapshot. The receipt is written on success. */
+uint32_t vuma_adapter_shared_pool_budget(uint64_t handle, vuma_shared_pool_budget_receipt* receipt);
 uint32_t vuma_adapter_shared_pool_close(uint64_t handle);
 /* Persistent shader buffer. Finish GPU use, return to COMMON, signal the
  * consumer fence at ready and close imports before reuse or close.
