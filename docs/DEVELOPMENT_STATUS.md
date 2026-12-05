@@ -227,6 +227,9 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The automatic placement API accepts buffer-only groups and uses a
+buffer-only heap for them. Hardware execution remains to be verified.
+
 The automatic placement API accepts texture-only groups on Tier 2
 adapters. Hardware verification remains open.
 

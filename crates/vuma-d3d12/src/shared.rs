@@ -656,14 +656,12 @@ impl PersistentPlacedHeap {
     ) -> io::Result<(Self, MixedHeapLayout)> {
         validate_handoff(names[0], names[1], 1)?;
         let layout = plan_packed_mixed_heap(worker, buffers, textures, cap)?;
-        let lease = Self::start(
-            pool,
-            worker,
-            names,
-            "--allocate-mixed-heap",
-            layout.bytes,
-            cap,
-        )?;
+        let command = if textures.is_empty() {
+            "--allocate-heap"
+        } else {
+            "--allocate-mixed-heap"
+        };
+        let lease = Self::start(pool, worker, names, command, layout.bytes, cap)?;
         Ok((lease, layout))
     }
 
@@ -1510,7 +1508,7 @@ pub fn plan_packed_mixed_heap(
     if buffers
         .iter()
         .any(|width| !(1..=64 * 1024 * 1024).contains(width))
-        || textures.is_empty()
+        || (buffers.is_empty() && textures.is_empty())
         || textures
             .iter()
             .flatten()

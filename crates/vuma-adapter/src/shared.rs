@@ -541,7 +541,10 @@ pub struct SharedMixedHeapRequest {
 impl SharedMixedHeapRequest {
     /// # Safety
     /// The caller must keep the texture array readable and initialized.
-    unsafe fn textures(&self) -> Result<&[PlacedRgba8Texture], u32> {
+    unsafe fn textures(&self, allow_empty: bool) -> Result<&[PlacedRgba8Texture], u32> {
+        if self.texture_count == 0 && allow_empty {
+            return Ok(&[]);
+        }
         if self.textures.is_null()
             || !self.textures.is_aligned()
             || !(1..=64).contains(&self.texture_count)
@@ -643,7 +646,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_open(
     // SAFETY: the caller guarantees a readable request and texture array.
     let request = unsafe { &*request };
     // SAFETY: the caller keeps the checked texture array live for this call.
-    let textures = match unsafe { request.textures() } {
+    let textures = match unsafe { request.textures(false) } {
         Ok(textures) => textures,
         Err(error) => return error,
     };
@@ -672,11 +675,14 @@ pub unsafe extern "C" fn vuma_adapter_shared_packed_mixed_heap_open(
     // SAFETY: the caller guarantees a readable initialized request.
     let request = unsafe { &*request };
     // SAFETY: the caller keeps the checked texture array live for this call.
-    let textures = match unsafe { request.textures() } {
+    let textures = match unsafe { request.textures(true) } {
         Ok(textures) => textures,
         Err(error) => return error,
     };
-    if request.heap.count > 64 || offset_capacity < request.heap.count + textures.len() {
+    if request.heap.count > 64
+        || (request.heap.count == 0 && textures.is_empty())
+        || offset_capacity < request.heap.count + textures.len()
+    {
         return INVALID_ARGUMENT;
     }
     // SAFETY: the caller provides valid inputs and disjoint writable outputs;
@@ -852,7 +858,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_allocate(
     // SAFETY: the caller provides a readable, initialized request.
     let request = unsafe { &*request };
     // SAFETY: the caller keeps the checked texture array live for this call.
-    let textures = match unsafe { request.textures() } {
+    let textures = match unsafe { request.textures(false) } {
         Ok(textures) => textures,
         Err(error) => return error,
     };

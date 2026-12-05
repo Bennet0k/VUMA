@@ -400,11 +400,11 @@ static D3D12_RESOURCE_DESC rgba8_placement_desc(UINT64 width, UINT64 height) {
     return desc;
 }
 
-static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descriptions) {
+static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descriptions, bool needs_tier2) {
     if (_setmode(_fileno(stdout), _O_BINARY) < 0)
         throw std::runtime_error("Set mixed placement output binary");
     const auto hardware = select_hardware();
-    if (!supports_mixed_heap(hardware.device.Get())) {
+    if (needs_tier2 && !supports_mixed_heap(hardware.device.Get())) {
         if (std::puts("unsupported") == EOF || std::fflush(stdout) != 0)
             throw std::runtime_error("Report unsupported mixed heap");
         return;
@@ -421,13 +421,15 @@ static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descr
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 4 && std::wstring_view(argv[1]) == L"--rgba8-placement-info") {
-            report_mixed_placement({rgba8_placement_desc(fence_value(std::wstring_view(argv[2])), fence_value(std::wstring_view(argv[3])))});
+            report_mixed_placement({rgba8_placement_desc(fence_value(std::wstring_view(argv[2])),
+                                                        fence_value(std::wstring_view(argv[3])))}, true);
             return 0;
         }
         if (argc >= 4 && std::wstring_view(argv[1]) == L"--mixed-placement-info") {
             const auto buffers = fence_value(std::wstring_view(argv[2]), true);
-            const auto textures = fence_value(std::wstring_view(argv[3]));
-            if (buffers > 64 || textures > 64 || static_cast<UINT64>(argc) != 4 + buffers + 2 * textures)
+            const auto textures = fence_value(std::wstring_view(argv[3]), true);
+            if ((!buffers && !textures) || buffers > 64 || textures > 64 ||
+                static_cast<UINT64>(argc) != 4 + buffers + 2 * textures)
                 throw std::runtime_error("Invalid mixed placement count");
             std::vector<D3D12_RESOURCE_DESC> descriptions;
             descriptions.reserve(static_cast<size_t>(buffers + textures));
@@ -443,7 +445,7 @@ int wmain(int argc, wchar_t** argv) {
                 const auto height = fence_value(std::wstring_view(argv[arg++]));
                 descriptions.push_back(rgba8_placement_desc(width, height));
             }
-            report_mixed_placement(descriptions);
+            report_mixed_placement(descriptions, textures != 0);
             return 0;
         }
         const bool mixed = argc == 6 && std::wstring_view(argv[1]) == L"--allocate-mixed-heap";
