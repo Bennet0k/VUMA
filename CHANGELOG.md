@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reject impossible packed requests before launching a worker and treat memory exhaustion during heap creation as a pre-publication budget denial.
+
 - Keep native example resources under VUMA by using dedicated heaps when a mixed heap is unsupported.
 
 - Pack texture-only native requests in a dedicated heap without requiring D3D12 Resource Heap Tier 2.

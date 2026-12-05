@@ -655,7 +655,8 @@ impl PersistentPlacedHeap {
         cap: u64,
     ) -> io::Result<(Self, MixedHeapLayout)> {
         validate_handoff(names[0], names[1], 1)?;
-        let layout = plan_packed_mixed_heap(worker, buffers, textures, cap)?;
+        let admission_cap = cap.min(pool.budget_snapshot().available);
+        let layout = plan_packed_mixed_heap(worker, buffers, textures, admission_cap)?;
         let command = if textures.is_empty() {
             "--allocate-heap"
         } else if buffers.is_empty() {
@@ -1521,6 +1522,18 @@ pub fn plan_packed_mixed_heap(
             "invalid packed mixed heap layout",
         ));
     }
+    // Non-overlapping resources need at least their logical byte widths.
+    // A denied lower bound avoids launching a placement worker.
+    let minimum = buffers
+        .iter()
+        .map(|&width| width as u64)
+        .chain(
+            textures
+                .iter()
+                .map(|&[width, height]| u64::from(width) * u64::from(height) * 4),
+        )
+        .fold(0u64, u64::saturating_add);
+    check_heap_cap(minimum, cap)?;
     let (buffer_info, texture_info) = if buffers.len() <= 64 && textures.len() <= 64 {
         batch_mixed_placement_info(worker, buffers, textures)?
     } else if buffers.is_empty() {
@@ -2297,6 +2310,15 @@ fn parse_shared_read(reply: &[u8], ready: u64) -> io::Result<(bool, u64, &[u8])>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_heap_denies_insufficient_logical_capacity_before_starting_a_worker() {
+        let error =
+            plan_packed_mixed_heap(Path::new("unused-worker.exe"), &[1024], &[[16, 16]], 2047)
+                .err()
+                .expect("logical allocation exceeds available bytes");
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
 
     #[test]
     fn reducing_pool_cap_preserves_charges_and_blocks_admission() {

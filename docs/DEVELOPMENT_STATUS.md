@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Packed admission checks a logical size lower bound against the request cap
+and current pool headroom before starting the placement worker. The final
+reservation still checks the live cap. A D3D12 out-of-memory result during
+heap creation returns a budget denial before publication.
+
 The native example retries an unsupported mixed request with separate VUMA
 heaps for its buffer and texture. It uses one pool for both and retires a
 partially admitted group before considering the direct allocation fallback.

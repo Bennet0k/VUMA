@@ -361,7 +361,12 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     ComPtr<ID3D12Heap> heap;
     ComPtr<ID3D12Fence> done;
     SharedHandle heap_handle, done_handle;
-    check(device->CreateHeap(&desc, IID_PPV_ARGS(&heap)), "Create VUMA shared heap");
+    const auto created = device->CreateHeap(&desc, IID_PPV_ARGS(&heap));
+    if (created == E_OUTOFMEMORY) {
+        no_data("VUMA-SHARED-HEAP/1", "denied");
+        return;
+    }
+    check(created, "Create VUMA shared heap");
     check(device->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&done)), "Create heap consumer fence");
     check(device->CreateSharedHandle(done.Get(), nullptr, GENERIC_ALL, done_name, &done_handle.value),
           "Publish heap consumer fence");
