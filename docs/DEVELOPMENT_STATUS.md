@@ -231,7 +231,8 @@ The Rust mixed-heap API can now assign offsets using the driver's size and
 alignment for each resource. This packing path places buffers first and
 textures second, preserves order within each group, and charges the aligned
 heap size. The C adapter can return these offsets when it opens a persistent
-heap. The runtime still needs to adopt the export and exercise it on hardware.
+heap. The standalone native example uses both offsets across two GPU
+submissions. Full runtime adoption and hardware verification remain open.
 
 The C adapter offers a persistent mixed-heap lease for a runtime that keeps
 buffers and single-mip RGBA8 textures alive across submissions. Its close

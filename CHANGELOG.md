@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a native integration example that submits work using a buffer and texture placed in one VUMA heap.
+
 - Return VUMA-assigned buffer and texture offsets when a native runtime opens a packed mixed heap.
 
 - Assign non-overlapping buffer and texture offsets in Rust when opening a persistent mixed D3D12 heap.
