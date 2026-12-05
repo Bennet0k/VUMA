@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The mixed-heap adapter distinguishes unsupported configurations from
+budget denials and other failures. Both admission statuses precede
+publication. The native worker reports an unsupported Tier 2 request
+before creating any named objects.
+
 The mixed-heap worker now waits briefly for the last queued GPU signal
 when closing a lease. An exact signal releases the budget. A timeout or
 unexpected fence value keeps the charge. Hardware verification remains open.

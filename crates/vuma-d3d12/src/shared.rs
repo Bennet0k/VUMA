@@ -794,6 +794,9 @@ impl SharedAllocationPool {
                     return Err(invalid_reply());
                 }
                 let receipt = shared_line(&mut reader)?;
+                if receipt == b"unsupported\n" {
+                    return Err(mixed_heap_unsupported());
+                }
                 if receipt == b"denied\n" {
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
@@ -1484,12 +1487,16 @@ fn rgba8_placement_info(worker: &Path, [width, height]: [u32; 2]) -> io::Result<
         &[],
     )?;
     if reply == b"unsupported\n" {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "mixed heaps require D3D12 Resource Heap Tier 2",
-        ));
+        return Err(mixed_heap_unsupported());
     }
     parse_placement_info(&reply, u64::from(width) * u64::from(height) * 4)
+}
+
+fn mixed_heap_unsupported() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "mixed heaps require D3D12 Resource Heap Tier 2",
+    )
 }
 
 struct PlacementInfo {

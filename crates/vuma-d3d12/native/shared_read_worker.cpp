@@ -341,6 +341,11 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
                                  const wchar_t* name, const wchar_t* done_name, bool mixed) {
     if (!bytes || bytes % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
         throw std::runtime_error("Invalid shared heap size");
+    const auto& device = hardware.device;
+    if (mixed && !supports_mixed_heap(device.Get())) {
+        no_data("VUMA-SHARED-HEAP/1", "unsupported");
+        return;
+    }
     ComPtr<IDXGIAdapter3> adapter;
     check(hardware.dxgi.As(&adapter), "Query shared heap adapter");
     if (bytes > cap || !local_has_space(query(adapter.Get()), bytes)) {
@@ -351,9 +356,6 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     desc.SizeInBytes = bytes;
     desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
-    const auto& device = hardware.device;
-    if (mixed && !supports_mixed_heap(device.Get()))
-        throw std::runtime_error("Mixed heaps require D3D12 Resource Heap Tier 2");
     desc.Flags = mixed ? D3D12_HEAP_FLAG_SHARED
                        : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
     ComPtr<ID3D12Heap> heap;

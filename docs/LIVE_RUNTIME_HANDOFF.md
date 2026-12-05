@@ -69,6 +69,12 @@ success use the returned offsets to create placed resources, in buffer order
 followed by texture order. Retire the heap through the same shared fence and
 close call. Use explicit offsets for layouts that require aliasing.
 
+A mixed-heap open can return `VUMA_UNSUPPORTED` when the required feature is
+unavailable, or `VUMA_BUDGET_DENIED` when the allocation exceeds the budget.
+Both happen before the heap is published. A runtime with a fallback can
+choose it at that point. Treat a close failure as a retirement failure and
+keep it separate from admission decisions.
+
 The mixed-heap worker gives a pending final consumer fence signal up to
 250 ms to arrive after close begins. It releases the budget only for fence
 value 1. Keep the existing runtime completion wait on critical paths where a

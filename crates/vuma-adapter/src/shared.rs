@@ -117,6 +117,7 @@ mod persistent_pool_tests {
 
 const BUDGET_DENIED: u32 = 7;
 const CALLBACK_ERROR: u32 = 8;
+const UNSUPPORTED: u32 = 9;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -220,6 +221,13 @@ fn persistent_error(error: io::Error) -> u32 {
         io::ErrorKind::WouldBlock => BUDGET_DENIED,
         io::ErrorKind::InvalidData => VERIFY_ERROR,
         _ => HARDWARE_ERROR,
+    }
+}
+
+fn mixed_heap_error(error: io::Error) -> u32 {
+    match error.kind() {
+        io::ErrorKind::Unsupported => UNSUPPORTED,
+        _ => persistent_error(error),
     }
 }
 
@@ -679,7 +687,7 @@ unsafe fn open_heap(
                 &dimensions,
                 request.cap,
             )
-            .map_err(persistent_error)?;
+            .map_err(mixed_heap_error)?;
             (lease, Some(layout))
         } else if textures.is_empty() {
             PersistentPlacedHeap::open(pool, worker, names, &request.placements, request.cap)
@@ -695,7 +703,7 @@ unsafe fn open_heap(
                 request.cap,
             )
             .map(|lease| (lease, None))
-            .map_err(persistent_error)?
+            .map_err(mixed_heap_error)?
         };
         let size = lease.bytes;
         PERSISTENT_HEAPS
@@ -844,6 +852,8 @@ unsafe fn allocate_heap(
         result.map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
                 CALLBACK_ERROR
+            } else if !textures.is_empty() {
+                mixed_heap_error(error)
             } else {
                 persistent_error(error)
             }

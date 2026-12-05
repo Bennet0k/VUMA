@@ -20,6 +20,7 @@ enum {
     VUMA_BUSY = 6,
     VUMA_BUDGET_DENIED = 7,
     VUMA_CALLBACK_ERROR = 8,
+    VUMA_UNSUPPORTED = 9,
     VUMA_REFERENCE = 0,
     VUMA_D3D12 = 1,
     VUMA_D3D12_REQUIRE_DEBUG = 2,
@@ -194,7 +195,8 @@ typedef struct vuma_shared_mixed_heap_request {
 
 /* Optional ABI 1 export for D3D12 Resource Heap Tier 2. Supply 1..64 buffers
  * and 1..64 single-mip, non-render-target RGBA8 textures. Use the same
- * callback and fence contract as vuma_adapter_shared_heap_allocate. */
+ * callback and fence contract as vuma_adapter_shared_heap_allocate.
+ * VUMA_UNSUPPORTED means the mixed heap was unavailable before publication. */
 uint32_t vuma_adapter_shared_mixed_heap_allocate(uint32_t mode, uint64_t pool,
     const vuma_shared_mixed_heap_request* request, vuma_shared_consumer consumer, uintptr_t context);
 
@@ -204,14 +206,16 @@ uint32_t vuma_adapter_shared_mixed_heap_allocate(uint32_t mode, uint64_t pool,
 uint32_t vuma_adapter_shared_heap_open(uint64_t pool,
     const vuma_shared_heap_request* request, uint64_t* handle, uint64_t* bytes);
 /* Persistent Tier 2 mixed heap. Use vuma_adapter_shared_heap_close for retirement.
- * The worker briefly waits for a pending final signal before reporting failure. */
+ * The worker briefly waits for a pending final signal before reporting failure.
+ * VUMA_UNSUPPORTED and VUMA_BUDGET_DENIED are pre-publication outcomes. */
 uint32_t vuma_adapter_shared_mixed_heap_open(uint64_t pool,
     const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes);
 /* VUMA assigns non-overlapping offsets. Initialize input offset fields to zero.
  * The output array needs heap.count + texture_count entries. On success
  * the first entries correspond to buffers and the rest to textures, both in
  * input order. All output ranges must be disjoint from each other and inputs.
- * On failure outputs are unchanged. Retire with vuma_adapter_shared_heap_close. */
+ * On failure outputs are unchanged. VUMA_UNSUPPORTED and VUMA_BUDGET_DENIED
+ * are pre-publication outcomes. Retire with vuma_adapter_shared_heap_close. */
 uint32_t vuma_adapter_shared_packed_mixed_heap_open(uint64_t pool,
     const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes,
     uint64_t* offsets, size_t offset_capacity);
