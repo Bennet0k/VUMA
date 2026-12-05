@@ -10,7 +10,8 @@ pub use queue::{
 };
 pub use residency::{vuma_adapter_residency_pair, ResidencyReceipt, ResidencyRequest};
 pub use shared::{
-    vuma_adapter_shared_allocate, vuma_adapter_shared_buffer_arena_open,
+    vuma_adapter_shared_allocate, vuma_adapter_shared_buffer_arena_collect,
+    vuma_adapter_shared_buffer_arena_defer_release, vuma_adapter_shared_buffer_arena_open,
     vuma_adapter_shared_buffer_arena_open_reusable, vuma_adapter_shared_buffer_arena_place,
     vuma_adapter_shared_buffer_arena_place_tracked, vuma_adapter_shared_buffer_arena_release,
     vuma_adapter_shared_buffer_arena_reserve_fence, vuma_adapter_shared_buffer_close,

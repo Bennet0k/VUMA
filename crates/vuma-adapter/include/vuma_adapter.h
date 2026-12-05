@@ -271,6 +271,11 @@ uint32_t vuma_adapter_shared_buffer_arena_release(uint64_t handle,
  * Queue assigned signals in increasing order and use the exact value to release. */
 uint32_t vuma_adapter_shared_buffer_arena_reserve_fence(uint64_t handle,
     vuma_arena_buffer buffer, uint64_t* value);
+/* Mark a token after releasing its resource references and queueing its
+ * VUMA-assigned signal. Collect checks the fence once and reports how
+ * many queued ranges were returned. Pending ranges are left reserved. */
+uint32_t vuma_adapter_shared_buffer_arena_defer_release(uint64_t handle, vuma_arena_buffer buffer);
+uint32_t vuma_adapter_shared_buffer_arena_collect(uint64_t handle, uint64_t* collected);
 
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;

@@ -124,7 +124,11 @@ reusable heap through the existing close functions.
 Use `vuma_adapter_shared_buffer_arena_reserve_fence` to let VUMA assign the
 completion value for a tracked buffer. Enqueue assigned signals in
 increasing order after their buffers' last GPU use, then pass the
-assigned value back on release. The native reuse example uses this path.
+assigned value back on release. For batches, call
+`vuma_adapter_shared_buffer_arena_defer_release` after dropping all resource
+references and queueing the signal. Call `vuma_adapter_shared_buffer_arena_collect`
+to check the fence once and return the completed ranges. The native reuse
+example uses this path.
 
 Run the standalone example with `--reuse-buffer` to exercise this route
 in the deferred hardware campaign. It places two successive buffers in a

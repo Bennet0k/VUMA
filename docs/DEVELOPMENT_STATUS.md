@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The reusable buffer arena collects queued ranges in one fence query.
+A CPU test checks that unqueued and pending ranges stay live even when
+other ranges return to the allocator. GPU verification remains deferred.
+
 VUMA can assign and bind a monotonic completion fence value to each tracked
 buffer. The runtime still queues the signal after the buffer's GPU work.
 The native example requests both values from the adapter. GPU verification

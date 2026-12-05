@@ -180,6 +180,10 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
         "vuma_adapter_shared_buffer_arena_release");
     const auto reserve = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_reserve_fence)>(
         "vuma_adapter_shared_buffer_arena_reserve_fence");
+    const auto defer_release = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_defer_release)>(
+        "vuma_adapter_shared_buffer_arena_defer_release");
+    const auto collect = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_collect)>(
+        "vuma_adapter_shared_buffer_arena_collect");
     const auto close = adapter.load<decltype(&vuma_adapter_shared_heap_close)>("vuma_adapter_shared_heap_close");
     constexpr uint64_t capacity = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     constexpr SIZE_T width = 4096;
@@ -241,7 +245,10 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
                 matches = (std::memcmp(mapped, expected.data(), width) == 0) && matches;
                 readback->Unmap(0, &empty);
                 check(done->Signal(fence), "Signal completed VUMA buffer use");
-                require_status(release(arena, range, fence), "Return tracked VUMA range");
+                require_status(defer_release(arena, range), "Queue tracked VUMA range for return");
+                uint64_t collected = 0;
+                require_status(collect(arena, &collected), "Collect completed VUMA ranges");
+                if (collected != 1) throw std::runtime_error("VUMA did not return the completed range");
                 previous = range;
                 previous_fence = fence;
             }

@@ -646,6 +646,7 @@ struct ArenaRange {
     id: u64,
     fence_at_placement: u64,
     retirement_fence: Option<u64>,
+    queued_for_release: bool,
 }
 
 impl PlacedBufferArena {
@@ -765,6 +766,7 @@ impl PlacedBufferArena {
                 id,
                 fence_at_placement,
                 retirement_fence: None,
+                queued_for_release: false,
             },
         );
         self.reserved += info.bytes;
@@ -792,6 +794,35 @@ impl PlacedBufferArena {
         self.last_reserved_fence = next;
         range.retirement_fence = Some(next);
         Ok(next)
+    }
+
+    /// Mark a buffer for collection after its references have been released
+    /// and its VUMA-assigned signal has been queued.
+    pub fn defer_buffer_release(&mut self, buffer: ArenaBuffer) -> io::Result<()> {
+        let range = self
+            .ranges
+            .get_mut(&buffer.offset)
+            .filter(|range| range.id == buffer.id && range.retirement_fence.is_some())
+            .ok_or_else(invalid_placement_offset)?;
+        range.queued_for_release = true;
+        Ok(())
+    }
+
+    /// Return all deferred ranges covered by one observed consumer fence value.
+    pub fn collect_completed_buffers(&mut self) -> io::Result<u64> {
+        if !self.ranges.values().any(|range| range.queued_for_release) {
+            return Ok(0);
+        }
+        let observed = self.lease.fence_value()?;
+        if observed >= BUFFER_ARENA_FINAL_FENCE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "arena already signaled final retirement",
+            ));
+        }
+        let (count, bytes) = collect_arena_ranges(&mut self.ranges, observed);
+        self.reserved -= bytes;
+        Ok(count)
     }
 
     /// Return a tracked range after releasing all references and ordering all
@@ -848,6 +879,25 @@ impl PlacedBufferArena {
     pub fn retire(self) -> io::Result<()> {
         self.lease.retire()
     }
+}
+
+fn collect_arena_ranges(ranges: &mut BTreeMap<u64, ArenaRange>, observed: u64) -> (u64, u64) {
+    let mut count = 0;
+    let mut bytes = 0;
+    ranges.retain(|_, range| {
+        if range.queued_for_release
+            && range
+                .retirement_fence
+                .is_some_and(|target| target <= observed)
+        {
+            count += 1;
+            bytes += range.bytes;
+            false
+        } else {
+            true
+        }
+    });
+    (count, bytes)
 }
 
 fn available_arena_offset(
@@ -2599,6 +2649,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn collection_only_returns_queued_ranges_with_completed_signals() {
+        let mut ranges: BTreeMap<_, _> = [1, 2, 3]
+            .into_iter()
+            .map(|value| {
+                (
+                    (value - 1) * 64,
+                    ArenaRange {
+                        bytes: 64,
+                        id: value,
+                        fence_at_placement: 0,
+                        retirement_fence: Some(value),
+                        queued_for_release: value != 2,
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(collect_arena_ranges(&mut ranges, 2), (1, 64));
+        assert!(ranges.contains_key(&64));
+        assert!(ranges.contains_key(&128));
+        assert_eq!(collect_arena_ranges(&mut ranges, 3), (1, 64));
+        assert_eq!(collect_arena_ranges(&mut ranges, 3), (0, 0));
+    }
+
+    #[test]
     fn reusable_arena_skips_live_ranges_and_fills_an_aligned_gap() {
         let tile = 64 * 1024;
         let mut ranges = BTreeMap::new();
@@ -2610,6 +2684,7 @@ mod tests {
                     id: index + 1,
                     fence_at_placement: 0,
                     retirement_fence: None,
+                    queued_for_release: false,
                 },
             );
         }

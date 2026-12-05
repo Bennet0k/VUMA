@@ -1016,6 +1016,47 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_reserve_fence(
     }))
 }
 
+/// Queue a range for collection after its reserved signal has been submitted.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_buffer_arena_defer_release(
+    handle: u64,
+    buffer: ArenaBuffer,
+) -> u32 {
+    status(catch_unwind(|| {
+        let arena = buffer_arena(handle)?;
+        let result = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .defer_buffer_release(buffer);
+        result.map_err(persistent_error)
+    }))
+}
+
+/// Reclaim queued ranges and report how many were returned to the arena.
+///
+/// # Safety
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_collect(
+    handle: u64,
+    output: *mut u64,
+) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let arena = buffer_arena(handle)?;
+        let count = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .collect_completed_buffers()
+            .map_err(persistent_error)?;
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { output.write(count) };
+        Ok(())
+    }))
+}
+
 /// Retire the range identified by a tracked buffer token.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_buffer_arena_release(

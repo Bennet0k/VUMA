@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Collect multiple retired buffer ranges with one consumer fence query.
+
 - Assign per-buffer retirement signal values and validate them on release.
 
 - Add a native example mode that reuses a VUMA buffer range between GPU submissions.
