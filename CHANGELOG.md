@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Keep native example resources under VUMA by using dedicated heaps when a mixed heap is unsupported.
+
 - Pack texture-only native requests in a dedicated heap without requiring D3D12 Resource Heap Tier 2.
 
 - Pack buffer-only native requests in a dedicated heap without requiring D3D12 Resource Heap Tier 2.

@@ -113,8 +113,11 @@ Build-VumaGpuProgram -Source (Join-Path $PWD 'examples/native/packed_heap_bridge
     -Output (Join-Path $PWD 'target/native-examples/packed-heap-bridge.exe')
 ```
 
-The executable takes the adapter DLL and paired shared worker paths. Running
-it requires a Tier 2 adapter and belongs to the deferred hardware campaign.
+The executable takes the adapter DLL and paired shared worker paths. If the
+mixed heap is unsupported, the example tries a dedicated heap for each
+resource under the same VUMA pool. It retires any unused buffer heap if
+the texture request fails. Running the example belongs to the deferred
+hardware campaign.
 With `--allow-fallback`, it accepts a pre-publication unsupported or budget
 denial and runs the same GPU work with resources allocated directly by the
 runtime. The default requires VUMA admission.

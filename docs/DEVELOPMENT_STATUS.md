@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The native example retries an unsupported mixed request with separate VUMA
+heaps for its buffer and texture. It uses one pool for both and retires a
+partially admitted group before considering the direct allocation fallback.
+Hardware execution remains to be verified.
+
 The automatic placement API accepts buffer-only groups and uses a
 buffer-only heap for them. Hardware execution remains to be verified.
 

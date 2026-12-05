@@ -124,24 +124,26 @@ static bool round_trip_texture(const Hardware& hardware, ID3D12Resource* copy_bu
     return matches;
 }
 
-static bool use_placed_resources(const Hardware& hardware, const wchar_t* heap_name,
-                                 const wchar_t* done_name, const std::array<uint64_t, 2>& offsets) {
-    auto* device = hardware.device.Get();
-    const auto done = import_object<ID3D12Fence>(device, done_name);
-    bool matches;
-    {
-        const auto heap = import_object<ID3D12Heap>(device, heap_name);
-        const auto buffer_shape = buffer_desc(upload_bytes, D3D12_RESOURCE_FLAG_NONE);
-        const auto texture_shape = texture_description();
-        ComPtr<ID3D12Resource> placed_buffer, placed_texture;
-        check(device->CreatePlacedResource(heap.Get(), offsets[0], &buffer_shape,
-              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_buffer)), "Place buffer");
-        check(device->CreatePlacedResource(heap.Get(), offsets[1], &texture_shape,
-              D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_texture)), "Place texture");
-        matches = round_trip_texture(hardware, placed_buffer.Get(), placed_texture.Get());
-    }
+static void signal_retirement(const Hardware& hardware, const std::wstring& name) {
+    const auto done = import_object<ID3D12Fence>(hardware.device.Get(), name.c_str());
     check(done->Signal(1), "Confirm VUMA heap retirement");
-    return matches;
+}
+
+static bool use_placed_resources(const Hardware& hardware, const std::wstring& buffer_heap_name,
+                                 const std::wstring& texture_heap_name,
+                                 const std::array<uint64_t, 2>& offsets) {
+    auto* device = hardware.device.Get();
+    const auto buffer_heap = import_object<ID3D12Heap>(device, buffer_heap_name.c_str());
+    const auto texture_heap = texture_heap_name == buffer_heap_name ? buffer_heap :
+        import_object<ID3D12Heap>(device, texture_heap_name.c_str());
+    const auto buffer_shape = buffer_desc(upload_bytes, D3D12_RESOURCE_FLAG_NONE);
+    const auto texture_shape = texture_description();
+    ComPtr<ID3D12Resource> placed_buffer, placed_texture;
+    check(device->CreatePlacedResource(buffer_heap.Get(), offsets[0], &buffer_shape,
+          D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_buffer)), "Place buffer");
+    check(device->CreatePlacedResource(texture_heap.Get(), offsets[1], &texture_shape,
+          D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_texture)), "Place texture");
+    return round_trip_texture(hardware, placed_buffer.Get(), placed_texture.Get());
 }
 
 static bool use_runtime_allocations(const Hardware& hardware) {
@@ -190,8 +192,12 @@ int wmain(int argc, wchar_t** argv) {
         const auto suffix = std::to_string(GetCurrentProcessId());
         const auto heap_name = "VumaPackedHeap-" + suffix;
         const auto done_name = "VumaPackedDone-" + suffix;
+        const auto texture_heap_name = heap_name + "-Texture";
+        const auto texture_done_name = done_name + "-Texture";
         const std::wstring heap_wide(heap_name.begin(), heap_name.end());
         const std::wstring done_wide(done_name.begin(), done_name.end());
+        const std::wstring texture_heap_wide(texture_heap_name.begin(), texture_heap_name.end());
+        const std::wstring texture_done_wide(texture_done_name.begin(), texture_done_name.end());
         constexpr uint64_t cap = 1024 * 1024;
         const vuma_placed_buffer buffer_request{0, upload_bytes};
         const vuma_placed_rgba8_texture texture_request{0, texture_side, texture_side};
@@ -199,31 +205,58 @@ int wmain(int argc, wchar_t** argv) {
             {name_view(worker), name_view(heap_name), name_view(done_name), &buffer_request, 1, cap},
             &texture_request, 1
         };
-        uint64_t pool = 0, handle = 0, bytes = 0;
+        uint64_t pool = 0, handle = 0, bytes = 0, texture_handle = 0, texture_bytes = 0;
         std::array<uint64_t, 2> offsets{};
         require_status(pool_open(cap, &pool), "Open VUMA pool");
-        const auto admission = open(pool, &request, &handle, &bytes, offsets.data(), offsets.size());
-        if (allow_fallback && (admission == VUMA_UNSUPPORTED || admission == VUMA_BUDGET_DENIED)) {
-            require_status(pool_close(pool), "Close unused VUMA pool");
-            if (!use_runtime_allocations(hardware)) throw std::runtime_error("Fallback texture readback mismatch");
-            std::printf("Verified texture using runtime allocations after VUMA admission status %u\n", admission);
-            return 0;
-        }
         bool matches;
         try {
+            auto admission = open(pool, &request, &handle, &bytes, offsets.data(), offsets.size());
+            if (admission == VUMA_UNSUPPORTED) {
+                auto buffer_only = request;
+                buffer_only.textures = nullptr;
+                buffer_only.texture_count = 0;
+                admission = open(pool, &buffer_only, &handle, &bytes, &offsets[0], 1);
+                if (admission == VUMA_OK) {
+                    const vuma_shared_mixed_heap_request texture_only{
+                        {name_view(worker), name_view(texture_heap_name), name_view(texture_done_name),
+                         nullptr, 0, cap}, &texture_request, 1
+                    };
+                    admission = open(pool, &texture_only, &texture_handle, &texture_bytes, &offsets[1], 1);
+                    if (admission != VUMA_OK) {
+                        signal_retirement(hardware, done_wide);
+                        const auto retired = close(handle);
+                        handle = 0;
+                        require_status(retired, "Retire unused VUMA buffer heap");
+                    }
+                }
+            }
+            if (allow_fallback && (admission == VUMA_UNSUPPORTED || admission == VUMA_BUDGET_DENIED)) {
+                require_status(pool_close(pool), "Close unused VUMA pool");
+                pool = 0;
+                if (!use_runtime_allocations(hardware)) throw std::runtime_error("Fallback texture readback mismatch");
+                std::printf("Verified texture using runtime allocations after VUMA admission status %u\n", admission);
+                return 0;
+            }
             require_status(admission, "Open packed heap");
-            matches = use_placed_resources(hardware, heap_wide.c_str(), done_wide.c_str(), offsets);
+            matches = use_placed_resources(hardware, heap_wide, texture_handle ? texture_heap_wide : heap_wide, offsets);
+            signal_retirement(hardware, done_wide);
+            if (texture_handle) signal_retirement(hardware, texture_done_wide);
         } catch (...) {
             if (handle) close(handle);
-            pool_close(pool);
+            if (texture_handle) close(texture_handle);
+            if (pool) pool_close(pool);
             throw;
         }
-        require_status(close(handle), "Retire packed heap");
+        const auto retired = close(handle);
+        const auto retired_texture = texture_handle ? close(texture_handle) : VUMA_OK;
+        require_status(retired, "Retire packed heap");
+        require_status(retired_texture, "Retire texture heap");
         vuma_shared_pool_budget_receipt budget{};
         require_status(pool_budget(pool, &budget), "Read VUMA pool budget");
         require_status(pool_close(pool), "Close VUMA pool");
         if (!matches) throw std::runtime_error("VUMA texture readback mismatch");
-        std::printf("Verified RGBA8 texture using a %llu-byte VUMA heap\n", bytes);
+        std::printf("Verified RGBA8 texture using %u VUMA heap(s) totaling %llu bytes\n",
+                    texture_handle ? 2u : 1u, bytes + texture_bytes);
         std::printf("VUMA budget after retirement: %llu of %llu bytes available\n",
                     budget.available, budget.cap);
         return 0;
