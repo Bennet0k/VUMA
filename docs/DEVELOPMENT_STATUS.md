@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The shared allocation pool accepts live changes to its cap via Rust and C.
+Cap changes and reservations are serialized. Existing charges stay valid,
+including when they exceed the new cap. The CPU test checks that admission
+resumes after retirement frees enough capacity.
+
 The standalone mixed-heap example can select ordinary D3D12 allocations
 after a pre-publication unsupported or budget denial. Both paths use the
 same transfer code. Hardware acceptance and adoption by the external

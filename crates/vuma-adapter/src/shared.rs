@@ -69,6 +69,17 @@ pub unsafe extern "C" fn vuma_adapter_shared_pool_used(handle: u64, output: *mut
     }))
 }
 
+/// Change the cap for future reservations without releasing existing charges.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_pool_set_cap(handle: u64, cap: u64) -> u32 {
+    status(catch_unwind(|| {
+        let pools = SHARED_POOLS.lock().map_err(|_| super::PANIC)?;
+        let pool = pools.get(&handle).ok_or(INVALID_ARGUMENT)?;
+        pool.set_cap(cap);
+        Ok(())
+    }))
+}
+
 /// Close an unused budget; outstanding or unconfirmed charges keep it open.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_pool_close(handle: u64) -> u32 {

@@ -86,6 +86,11 @@ and its budget charge live. Retry once the runtime has evidence the final
 signal completed. After the probe confirms the signal, the ordinary
 consuming close runs.
 
+An independent runtime can resolve `vuma_adapter_shared_pool_set_cap` to
+adjust the pool's admission limit as its workloads change. A lower cap can
+block new reservations while the existing resources finish. Their charges
+are released through the normal retirement path.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue

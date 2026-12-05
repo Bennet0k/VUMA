@@ -149,6 +149,9 @@ uint32_t vuma_adapter_shared_shader_live(const vuma_shared_shader_session* reque
 /* Process-local shared allocation budget. Close returns VUMA_BUSY while a
  * buffer holds the pool or an unconfirmed allocation remains charged. */
 uint32_t vuma_adapter_shared_pool_open(uint64_t cap, uint64_t* handle);
+/* Update the cap for new reservations. Existing allocations and charges
+ * stay live. Admission resumes when enough capacity becomes available. */
+uint32_t vuma_adapter_shared_pool_set_cap(uint64_t handle, uint64_t cap);
 uint32_t vuma_adapter_shared_pool_used(uint64_t handle, uint64_t* bytes);
 uint32_t vuma_adapter_shared_pool_close(uint64_t handle);
 /* Persistent shader buffer. Finish GPU use, return to COMMON, signal the

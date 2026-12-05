@@ -9,7 +9,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 use vuma_core::workload::PAYLOAD_BYTES;
 
@@ -559,8 +562,12 @@ pub fn with_fenced_shared_uav_buffer<T: Send>(
 
 /// Aggregate local-memory cap for concurrent, fenced VUMA allocations.
 pub struct SharedAllocationPool {
+    budget: Mutex<PoolBudget>,
+}
+
+struct PoolBudget {
     cap: u64,
-    used: AtomicU64,
+    used: u64,
 }
 
 /// Keeps one named placed-resource heap alive between runtime calls.
@@ -855,15 +862,29 @@ impl SharedAllocationPool {
 
     pub fn new(local_cap: u64) -> Self {
         Self {
-            cap: local_cap,
-            used: AtomicU64::new(0),
+            budget: Mutex::new(PoolBudget {
+                cap: local_cap,
+                used: 0,
+            }),
         }
+    }
+
+    /// Change the cap for new reservations. Existing charges stay valid,
+    /// including when usage already exceeds the new cap.
+    pub fn set_cap(&self, cap: u64) {
+        self.budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cap = cap;
     }
 
     /// Bytes reserved for pending admissions, active allocations or
     /// allocations whose retirement could not be confirmed.
     pub fn used_bytes(&self) -> u64 {
-        self.used.load(Ordering::Relaxed)
+        self.budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .used
     }
 
     /// Reserve up to `allocation_cap` bytes before starting a worker. Charge
@@ -976,21 +997,32 @@ impl SharedAllocationPool {
     }
 
     fn reserve(&self, bytes: u64) -> io::Result<()> {
-        self.used
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|&next| next <= self.cap)
-            })
-            .map(|_| ())
-            .map_err(|_| {
+        let mut budget = self
+            .budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        budget.used = budget
+            .used
+            .checked_add(bytes)
+            .filter(|&next| next <= budget.cap)
+            .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "shared allocation pool budget unavailable",
                 )
-            })
+            })?;
+        Ok(())
     }
 
     fn release(&self, bytes: u64) {
-        self.used.fetch_sub(bytes, Ordering::Relaxed);
+        let mut budget = self
+            .budget
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        budget.used = budget
+            .used
+            .checked_sub(bytes)
+            .expect("release exceeds the reserved budget");
     }
 }
 
@@ -2229,6 +2261,24 @@ fn parse_shared_read(reply: &[u8], ready: u64) -> io::Result<(bool, u64, &[u8])>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reducing_pool_cap_preserves_charges_and_blocks_admission() {
+        let pool = SharedAllocationPool::new(64);
+        pool.reserve(48).unwrap();
+        pool.set_cap(32);
+        assert_eq!(pool.used_bytes(), 48);
+        assert_eq!(
+            pool.reserve(1).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        pool.release(24);
+        pool.reserve(8).unwrap();
+        assert_eq!(pool.used_bytes(), 32);
+        pool.set_cap(64);
+        pool.reserve(32).unwrap();
+        assert_eq!(pool.used_bytes(), 64);
+    }
 
     #[test]
     fn rejects_invalid_shared_descriptors_before_the_first_request() {

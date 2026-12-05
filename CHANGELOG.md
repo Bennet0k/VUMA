@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Allow runtimes to change the shared memory pool cap while allocations remain live.
+
 - Add an opt-in runtime allocation fallback to the packed mixed-heap example.
 
 - Allow a persistent heap close to be retried while the final GPU signal is pending.
