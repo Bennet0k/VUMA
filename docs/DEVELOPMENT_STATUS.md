@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The worker that owns a persistent heap now checks its consumer fence in
+response to the adapter's retryable close probe. The probe does not launch a
+second worker. Hardware verification remains open.
+
 The shared allocation pool accepts live changes to its cap via Rust and C.
 Cap changes and reservations are serialized. Existing charges stay valid,
 including when they exceed the new cap. The CPU test checks that admission

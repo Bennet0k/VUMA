@@ -370,7 +370,15 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     if (hardware.debug_layer) validate_debug_messages(device.Get());
     if (std::printf("VUMA-SHARED-HEAP/1\n%llu %u\n", bytes, unsigned(hardware.debug_layer)) < 0 ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report VUMA shared heap");
-    if (std::fgetc(stdin) != EOF || std::ferror(stdin))
+    for (int input; (input = std::fgetc(stdin)) != EOF;) {
+        if (input != 'P') throw std::runtime_error("Unexpected shared heap input");
+        const auto value = done->GetCompletedValue();
+        const char* reply = value > 1 || FAILED(device->GetDeviceRemovedReason())
+            ? "invalid-fence" : value == 1 ? "ready" : "pending";
+        if (std::puts(reply) == EOF || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report heap retirement status");
+    }
+    if (std::ferror(stdin))
         throw std::runtime_error("Unexpected shared heap input");
     // A runtime can queue its final signal immediately before requesting close.
     // Keep ownership during the wait and accept only the exact retirement value.
@@ -412,18 +420,6 @@ static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descr
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc == 3 && std::wstring_view(argv[1]) == L"--heap-retirement-status") {
-            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
-                throw std::runtime_error("Set heap retirement output binary");
-            const auto hardware = select_hardware();
-            const auto fence = open_shared<ID3D12Fence>(hardware.device.Get(), argv[2]);
-            const auto completed = fence->GetCompletedValue();
-            if (completed > 1 || FAILED(hardware.device->GetDeviceRemovedReason()))
-                throw std::runtime_error("Invalid shared heap retirement fence");
-            if (std::puts(completed == 1 ? "ready" : "pending") == EOF || std::fflush(stdout) != 0)
-                throw std::runtime_error("Report heap retirement status");
-            return 0;
-        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--rgba8-placement-info") {
             report_mixed_placement({rgba8_placement_desc(fence_value(std::wstring_view(argv[2])), fence_value(std::wstring_view(argv[3])))});
             return 0;

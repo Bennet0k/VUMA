@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Check a pending retirement fence in the worker that owns the heap.
+
 - Allow runtimes to change the shared memory pool cap while allocations remain live.
 
 - Add an opt-in runtime allocation fallback to the packed mixed-heap example.

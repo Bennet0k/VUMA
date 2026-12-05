@@ -9,9 +9,10 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
+    process::{ChildStdin, ChildStdout},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex,
+        mpsc, Arc, Mutex, Weak,
     },
 };
 use vuma_core::workload::PAYLOAD_BYTES;
@@ -574,28 +575,29 @@ struct PoolBudget {
 /// Clients must finish GPU access, signal the consumer fence to 1, and
 /// release their placed resources and heap imports before closing.
 pub struct PersistentPlacedHeap {
-    lifetime: std::sync::mpsc::Sender<()>,
+    lifetime: Arc<mpsc::Sender<RetirementRequest>>,
     thread: std::thread::JoinHandle<io::Result<()>>,
-    retirement_probe: HeapRetirementProbe,
     pub bytes: u64,
     pub debug_layer: bool,
 }
 
+type RetirementRequest = mpsc::Sender<io::Result<bool>>;
+
 /// Checks a live heap's consumer fence without asking the owner to exit.
 #[derive(Clone)]
 pub struct HeapRetirementProbe {
-    worker: std::path::PathBuf,
-    fence: String,
+    owner: Weak<mpsc::Sender<RetirementRequest>>,
 }
 
 impl HeapRetirementProbe {
     pub fn is_ready(&self) -> io::Result<bool> {
-        let reply = run_worker(&self.worker, ["--heap-retirement-status", &self.fence], &[])?;
-        match reply.as_slice() {
-            b"ready\n" => Ok(true),
-            b"pending\n" => Ok(false),
-            _ => Err(invalid_reply()),
-        }
+        let (reply, result) = mpsc::channel();
+        self.owner
+            .upgrade()
+            .ok_or_else(invalid_reply)?
+            .send(reply)
+            .map_err(|_| invalid_reply())?;
+        result.recv().map_err(|_| invalid_reply())?
     }
 }
 
@@ -690,12 +692,8 @@ impl PersistentPlacedHeap {
     ) -> io::Result<Self> {
         let worker = worker.to_owned();
         let [heap, consumer] = names.map(str::to_owned);
-        let retirement_probe = HeapRetirementProbe {
-            worker: worker.clone(),
-            fence: consumer.clone(),
-        };
-        let (lifetime, wait_for_close) = std::sync::mpsc::channel();
-        let (published, receipt) = std::sync::mpsc::channel();
+        let (lifetime, requests) = mpsc::channel::<RetirementRequest>();
+        let (published, receipt) = mpsc::channel();
         let thread = std::thread::Builder::new().spawn(move || {
             let progress = AtomicU64::new(0);
             let callback_progress = &progress;
@@ -710,24 +708,36 @@ impl PersistentPlacedHeap {
                 ],
                 bytes,
                 Some(&progress),
-                move |bytes, debug| {
+                move |bytes, debug, input, output| {
                     published
                         .send((bytes, debug))
                         .map_err(|_| invalid_reply())?;
-                    while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                        wait_for_close.recv_timeout(std::time::Duration::from_secs(5))
-                    {
+                    loop {
+                        match requests.recv_timeout(std::time::Duration::from_secs(5)) {
+                            Ok(reply) => {
+                                input.write_all(b"P")?;
+                                let response = match shared_line(output)?.as_slice() {
+                                    b"ready\n" => Ok(true),
+                                    b"pending\n" => Ok(false),
+                                    b"invalid-fence\n" => {
+                                        Err(io::Error::other("invalid heap retirement fence"))
+                                    }
+                                    _ => return Err(invalid_reply()),
+                                };
+                                let _ = reply.send(response);
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                        }
                         callback_progress.fetch_add(1, Ordering::Relaxed);
                     }
-                    Ok(())
                 },
             )
         })?;
         match receipt.recv() {
             Ok((bytes, debug_layer)) => Ok(Self {
-                lifetime,
+                lifetime: Arc::new(lifetime),
                 thread,
-                retirement_probe,
                 bytes,
                 debug_layer,
             }),
@@ -739,7 +749,9 @@ impl PersistentPlacedHeap {
     }
 
     pub fn retirement_probe(&self) -> HeapRetirementProbe {
-        self.retirement_probe.clone()
+        HeapRetirementProbe {
+            owner: Arc::downgrade(&self.lifetime),
+        }
     }
 
     /// Request retirement and wait for confirmation. A missing GPU signal
@@ -778,7 +790,7 @@ impl SharedAllocationPool {
             ],
             bytes,
             None,
-            use_heap,
+            |bytes, debug, _, _| use_heap(bytes, debug),
         )
     }
 
@@ -808,7 +820,7 @@ impl SharedAllocationPool {
             ],
             bytes,
             None,
-            use_heap,
+            |bytes, debug, _, _| use_heap(bytes, debug),
         )
     }
 
@@ -818,12 +830,13 @@ impl SharedAllocationPool {
         args: [&str; 5],
         bytes: u64,
         progress: Option<&AtomicU64>,
-        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
+        use_heap: impl FnOnce(u64, bool, &mut ChildStdin, &mut BufReader<ChildStdout>) -> io::Result<T>
+            + Send,
     ) -> io::Result<T> {
         self.reserve(bytes)?;
         let mut published = false;
         let result =
-            run_worker_conversation_with_progress(worker, args, progress, |input, output| {
+            run_worker_conversation_with_progress(worker, args, progress, |mut input, output| {
                 let mut reader = BufReader::new(output);
                 if shared_line(&mut reader)? != b"VUMA-SHARED-HEAP/1\n" {
                     return Err(invalid_reply());
@@ -846,7 +859,7 @@ impl SharedAllocationPool {
                     return Err(invalid_reply());
                 };
                 published = true;
-                let callback = use_heap(bytes, debug);
+                let callback = use_heap(bytes, debug, &mut input, &mut reader);
                 drop(input);
                 verify_retirement(&shared_line(&mut reader)?)?;
                 if !reader.fill_buf()?.is_empty() {
