@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+VUMA can assign and bind a monotonic completion fence value to each tracked
+buffer. The runtime still queues the signal after the buffer's GPU work.
+The native example requests both values from the adapter. GPU verification
+remains deferred.
+
 The native example includes a reusable-buffer mode with two placements
 at the same offset, distinct tokens and a readback for each submission.
 The executable builds on Windows x64. GPU execution remains deferred.

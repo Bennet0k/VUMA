@@ -267,6 +267,10 @@ uint32_t vuma_adapter_shared_buffer_arena_place_tracked(uint64_t handle,
     uint64_t width, vuma_arena_buffer* buffer);
 uint32_t vuma_adapter_shared_buffer_arena_release(uint64_t handle,
     vuma_arena_buffer buffer, uint64_t completed_at);
+/* Reserve a signal value for a buffer. Repeat calls return the same value.
+ * Queue assigned signals in increasing order and use the exact value to release. */
+uint32_t vuma_adapter_shared_buffer_arena_reserve_fence(uint64_t handle,
+    vuma_arena_buffer buffer, uint64_t* value);
 
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;

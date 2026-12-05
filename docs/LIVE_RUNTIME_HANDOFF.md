@@ -121,6 +121,11 @@ ID together. If release reports `VUMA_BUSY`, keep the token for a later
 retry. Signal `VUMA_BUFFER_ARENA_FINAL_FENCE` before closing the whole
 reusable heap through the existing close functions.
 
+Use `vuma_adapter_shared_buffer_arena_reserve_fence` to let VUMA assign the
+completion value for a tracked buffer. Enqueue assigned signals in
+increasing order after their buffers' last GPU use, then pass the
+assigned value back on release. The native reuse example uses this path.
+
 Run the standalone example with `--reuse-buffer` to exercise this route
 in the deferred hardware campaign. It places two successive buffers in a
 one-range heap, checks that a pending signal and a stale token cannot

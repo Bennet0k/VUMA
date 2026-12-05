@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Assign per-buffer retirement signal values and validate them on release.
+
 - Add a native example mode that reuses a VUMA buffer range between GPU submissions.
 
 - Expose tracked arena range reuse through the C adapter.

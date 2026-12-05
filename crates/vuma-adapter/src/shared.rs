@@ -990,6 +990,32 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_place_tracked(
     }))
 }
 
+/// Reserve a consumer fence value for the tracked buffer.
+///
+/// # Safety
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_reserve_fence(
+    handle: u64,
+    buffer: ArenaBuffer,
+    output: *mut u64,
+) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let arena = buffer_arena(handle)?;
+        let value = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .reserve_buffer_fence(buffer)
+            .map_err(persistent_error)?;
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { output.write(value) };
+        Ok(())
+    }))
+}
+
 /// Retire the range identified by a tracked buffer token.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_buffer_arena_release(

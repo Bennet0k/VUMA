@@ -178,6 +178,8 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
         "vuma_adapter_shared_buffer_arena_place_tracked");
     const auto release = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_release)>(
         "vuma_adapter_shared_buffer_arena_release");
+    const auto reserve = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_reserve_fence)>(
+        "vuma_adapter_shared_buffer_arena_reserve_fence");
     const auto close = adapter.load<decltype(&vuma_adapter_shared_heap_close)>("vuma_adapter_shared_heap_close");
     constexpr uint64_t capacity = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
     constexpr SIZE_T width = 4096;
@@ -195,18 +197,22 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
                                          D3D12_RESOURCE_FLAG_NONE, width);
             DirectBatch queue(device);
             vuma_arena_buffer previous{};
-            for (UINT64 fence = 1; fence <= 2; ++fence) {
+            uint64_t previous_fence = 0;
+            for (unsigned submission = 0; submission < 2; ++submission) {
                 vuma_arena_buffer range{};
                 require_status(place(arena, width, &range), "Place tracked VUMA buffer");
-                if (fence == 2) {
+                if (submission != 0) {
                     if (range.offset != previous.offset || range.id == previous.id ||
-                        release(arena, previous, 1) != VUMA_INVALID_ARGUMENT)
+                        release(arena, previous, previous_fence) != VUMA_INVALID_ARGUMENT)
                         throw std::runtime_error("VUMA did not isolate the reused range from its old token");
                     queue.reopen();
                 }
+                uint64_t fence = 0;
+                require_status(reserve(arena, range, &fence), "Reserve VUMA buffer fence");
+                if (fence <= previous_fence) throw std::runtime_error("VUMA fence failed to increase");
                 if (release(arena, range, fence) != VUMA_BUSY)
                     throw std::runtime_error("VUMA released the range before the final GPU signal");
-                const int pattern = fence == 1 ? 0x37 : 0xA6;
+                const int pattern = submission == 0 ? 0x37 : 0xA6;
                 const D3D12_RANGE empty{0, 0}, span{0, width};
                 void* mapped = nullptr;
                 check(upload->Map(0, &empty, &mapped), "Map reusable buffer upload");
@@ -237,6 +243,7 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
                 check(done->Signal(fence), "Signal completed VUMA buffer use");
                 require_status(release(arena, range, fence), "Return tracked VUMA range");
                 previous = range;
+                previous_fence = fence;
             }
             if (hardware.debug_layer) validate_debug_messages(device);
         }

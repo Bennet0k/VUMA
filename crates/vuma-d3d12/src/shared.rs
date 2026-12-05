@@ -627,6 +627,7 @@ pub struct PlacedBufferArena {
     ranges: BTreeMap<u64, ArenaRange>,
     reserved: u64,
     reusable: bool,
+    last_reserved_fence: u64,
 }
 
 /// Queue the final arena signal to this value after releasing all resources.
@@ -644,6 +645,7 @@ struct ArenaRange {
     bytes: u64,
     id: u64,
     fence_at_placement: u64,
+    retirement_fence: Option<u64>,
 }
 
 impl PlacedBufferArena {
@@ -695,6 +697,7 @@ impl PlacedBufferArena {
             ranges: BTreeMap::new(),
             reserved: 0,
             reusable,
+            last_reserved_fence: 0,
         })
     }
 
@@ -761,10 +764,34 @@ impl PlacedBufferArena {
                 bytes: info.bytes,
                 id,
                 fence_at_placement,
+                retirement_fence: None,
             },
         );
         self.reserved += info.bytes;
         Ok(ArenaBuffer { offset, id })
+    }
+
+    /// Assign a monotonic retirement signal to this buffer. Repeat calls
+    /// return the same value. Submit the assigned signals in order.
+    pub fn reserve_buffer_fence(&mut self, buffer: ArenaBuffer) -> io::Result<u64> {
+        let range = self
+            .ranges
+            .get_mut(&buffer.offset)
+            .filter(|range| range.id == buffer.id && self.reusable)
+            .ok_or_else(invalid_placement_offset)?;
+        if let Some(value) = range.retirement_fence {
+            return Ok(value);
+        }
+        let observed = self.lease.fence_value()?;
+        let next = observed
+            .max(range.fence_at_placement)
+            .max(self.last_reserved_fence)
+            .checked_add(1)
+            .filter(|&value| value < BUFFER_ARENA_FINAL_FENCE)
+            .ok_or_else(|| io::Error::other("arena retirement fence timeline exhausted"))?;
+        self.last_reserved_fence = next;
+        range.retirement_fence = Some(next);
+        Ok(next)
     }
 
     /// Return a tracked range after releasing all references and ordering all
@@ -779,6 +806,9 @@ impl PlacedBufferArena {
         if !self.reusable
             || completed_at <= range.fence_at_placement
             || completed_at >= BUFFER_ARENA_FINAL_FENCE
+            || range
+                .retirement_fence
+                .is_some_and(|assigned| assigned != completed_at)
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -2579,6 +2609,7 @@ mod tests {
                     bytes: tile,
                     id: index + 1,
                     fence_at_placement: 0,
+                    retirement_fence: None,
                 },
             );
         }
