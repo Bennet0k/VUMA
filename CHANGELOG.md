@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add an opt-in runtime allocation fallback to the packed mixed-heap example.
+
 - Allow a persistent heap close to be retried while the final GPU signal is pending.
 
 - Accept packed mixed-heap buffers below 4 KiB and charge their driver-reported allocation size.

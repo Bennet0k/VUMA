@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The standalone mixed-heap example can select ordinary D3D12 allocations
+after a pre-publication unsupported or budget denial. Both paths use the
+same transfer code. Hardware acceptance and adoption by the external
+runtime remain open.
+
 The C adapter offers a retryable heap close for a pending fence. It keeps
 the owner alive and charged until the fence can be confirmed. Hardware
 verification of this shutdown path remains open.

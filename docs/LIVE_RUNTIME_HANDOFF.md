@@ -100,6 +100,9 @@ Build-VumaGpuProgram -Source (Join-Path $PWD 'examples/native/packed_heap_bridge
 
 The executable takes the adapter DLL and paired shared worker paths. Running
 it requires a Tier 2 adapter and belongs to the deferred hardware campaign.
+With `--allow-fallback`, it accepts a pre-publication unsupported or budget
+denial and runs the same GPU work with resources allocated directly by the
+runtime. The default requires VUMA admission.
 
 1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
 2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.

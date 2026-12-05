@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <string_view>
 
 constexpr UINT texture_side = 4;
 constexpr UINT upload_bytes = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * texture_side;
@@ -44,58 +45,82 @@ static ComPtr<Object> import_object(ID3D12Device* device, const wchar_t* name) {
     return object;
 }
 
-static void use_placed_resources(ID3D12Device* device, const wchar_t* heap_name,
-                                 const wchar_t* done_name, const std::array<uint64_t, 2>& offsets,
-                                 bool hardware_debug) {
+static D3D12_RESOURCE_DESC texture_description() {
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = desc.Height = texture_side;
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    return desc;
+}
+
+static void upload_texture(const Hardware& hardware, ID3D12Resource* copy_buffer, ID3D12Resource* texture) {
+    auto* device = hardware.device.Get();
+    const auto texture_shape = texture->GetDesc();
+    const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, upload_bytes);
+    const D3D12_RANGE empty{0, 0}, written{0, upload_bytes};
+    void* mapped = nullptr;
+    check(upload->Map(0, &empty, &mapped), "Map texture upload");
+    std::memset(mapped, 0x7f, upload_bytes);
+    upload->Unmap(0, &written);
+
+    DirectBatch queue(device);
+    auto* list = queue.commands();
+    transition(list, copy_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyBufferRegion(copy_buffer, 0, upload.Get(), 0, upload_bytes);
+    transition(list, copy_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    queue.finish();
+
+    queue.reopen();
+    D3D12_TEXTURE_COPY_LOCATION source{};
+    source.pResource = copy_buffer;
+    source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    device->GetCopyableFootprints(&texture_shape, 0, 1, 0,
+                                 &source.PlacedFootprint, nullptr, nullptr, nullptr);
+    D3D12_TEXTURE_COPY_LOCATION destination{};
+    destination.pResource = texture;
+    destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    transition(list, copy_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    transition(list, texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    transition(list, copy_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+    queue.finish();
+    if (hardware.debug_layer) validate_debug_messages(device);
+}
+
+static void use_placed_resources(const Hardware& hardware, const wchar_t* heap_name,
+                                 const wchar_t* done_name, const std::array<uint64_t, 2>& offsets) {
+    auto* device = hardware.device.Get();
     const auto done = import_object<ID3D12Fence>(device, done_name);
     {
         const auto heap = import_object<ID3D12Heap>(device, heap_name);
         const auto buffer_shape = buffer_desc(upload_bytes, D3D12_RESOURCE_FLAG_NONE);
-        D3D12_RESOURCE_DESC texture_shape{};
-        texture_shape.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        texture_shape.Width = texture_shape.Height = texture_side;
-        texture_shape.DepthOrArraySize = texture_shape.MipLevels = 1;
-        texture_shape.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        texture_shape.SampleDesc.Count = 1;
+        const auto texture_shape = texture_description();
         ComPtr<ID3D12Resource> placed_buffer, placed_texture;
         check(device->CreatePlacedResource(heap.Get(), offsets[0], &buffer_shape,
               D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_buffer)), "Place buffer");
         check(device->CreatePlacedResource(heap.Get(), offsets[1], &texture_shape,
               D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_texture)), "Place texture");
-
-        const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
-            D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, buffer_shape.Width);
-        const D3D12_RANGE empty{0, 0}, written{0, upload_bytes};
-        void* mapped = nullptr;
-        check(upload->Map(0, &empty, &mapped), "Map texture upload");
-        std::memset(mapped, 0x7f, upload_bytes);
-        upload->Unmap(0, &written);
-
-        DirectBatch queue(device);
-        auto* list = queue.commands();
-        transition(list, placed_buffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->CopyBufferRegion(placed_buffer.Get(), 0, upload.Get(), 0, buffer_shape.Width);
-        transition(list, placed_buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        queue.finish();
-
-        queue.reopen();
-        D3D12_TEXTURE_COPY_LOCATION source{};
-        source.pResource = placed_buffer.Get();
-        source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-        device->GetCopyableFootprints(&texture_shape, 0, 1, 0,
-                                     &source.PlacedFootprint, nullptr, nullptr, nullptr);
-        D3D12_TEXTURE_COPY_LOCATION destination{};
-        destination.pResource = placed_texture.Get();
-        destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-        transition(list, placed_buffer.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        transition(list, placed_texture.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-        transition(list, placed_texture.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
-        transition(list, placed_buffer.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
-        queue.finish();
-        if (hardware_debug) validate_debug_messages(device);
+        upload_texture(hardware, placed_buffer.Get(), placed_texture.Get());
     }
     check(done->Signal(1), "Confirm VUMA heap retirement");
+}
+
+static void use_runtime_allocations(const Hardware& hardware) {
+    auto* device = hardware.device.Get();
+    const auto copy_buffer = buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                   D3D12_RESOURCE_FLAG_NONE, upload_bytes);
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heap.CreationNodeMask = heap.VisibleNodeMask = 1;
+    const auto desc = texture_description();
+    ComPtr<ID3D12Resource> texture;
+    check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+          D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)), "Allocate fallback texture");
+    upload_texture(hardware, copy_buffer.Get(), texture.Get());
 }
 
 static void require_status(uint32_t status, const char* operation) {
@@ -109,7 +134,9 @@ static vuma_shared_name name_view(const std::string& value) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        if (argc != 3) throw std::runtime_error("Usage: packed-heap-bridge ADAPTER_DLL SHARED_WORKER");
+        const bool allow_fallback = argc == 4 && std::wstring_view(argv[3]) == L"--allow-fallback";
+        if (argc != 3 && !allow_fallback)
+            throw std::runtime_error("Usage: packed-heap-bridge ADAPTER_DLL SHARED_WORKER [--allow-fallback]");
         const AdapterModule adapter(argv[1]);
         const auto abi = adapter.load<decltype(&vuma_adapter_abi_version)>("vuma_adapter_abi_version");
         if (abi() != 1) throw std::runtime_error("Expected VUMA adapter ABI 1");
@@ -139,10 +166,16 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t pool = 0, handle = 0, bytes = 0;
         std::array<uint64_t, 2> offsets{};
         require_status(pool_open(cap, &pool), "Open VUMA pool");
+        const auto admission = open(pool, &request, &handle, &bytes, offsets.data(), offsets.size());
+        if (allow_fallback && (admission == VUMA_UNSUPPORTED || admission == VUMA_BUDGET_DENIED)) {
+            require_status(pool_close(pool), "Close unused VUMA pool");
+            use_runtime_allocations(hardware);
+            std::printf("Used runtime allocations after VUMA admission status %u\n", admission);
+            return 0;
+        }
         try {
-            require_status(open(pool, &request, &handle, &bytes, offsets.data(), offsets.size()), "Open packed heap");
-            use_placed_resources(hardware.device.Get(), heap_wide.c_str(), done_wide.c_str(), offsets,
-                                 hardware.debug_layer);
+            require_status(admission, "Open packed heap");
+            use_placed_resources(hardware, heap_wide.c_str(), done_wide.c_str(), offsets);
         } catch (...) {
             if (handle) close(handle);
             pool_close(pool);
