@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Pack texture-only native requests in a dedicated heap without requiring D3D12 Resource Heap Tier 2.
+
 - Pack buffer-only native requests in a dedicated heap without requiring D3D12 Resource Heap Tier 2.
 
 - Accept texture-only requests in the automatic mixed-heap placement API.

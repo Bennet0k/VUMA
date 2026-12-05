@@ -338,11 +338,12 @@ static bool supports_mixed_heap(ID3D12Device* device) {
 }
 
 static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 cap,
-                                 const wchar_t* name, const wchar_t* done_name, bool mixed) {
+                                 const wchar_t* name, const wchar_t* done_name,
+                                 D3D12_HEAP_FLAGS restrictions) {
     if (!bytes || bytes % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
         throw std::runtime_error("Invalid shared heap size");
     const auto& device = hardware.device;
-    if (mixed && !supports_mixed_heap(device.Get())) {
+    if (restrictions == D3D12_HEAP_FLAG_NONE && !supports_mixed_heap(device.Get())) {
         no_data("VUMA-SHARED-HEAP/1", "unsupported");
         return;
     }
@@ -356,8 +357,7 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     desc.SizeInBytes = bytes;
     desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
-    desc.Flags = mixed ? D3D12_HEAP_FLAG_SHARED
-                       : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
+    desc.Flags = restrictions | D3D12_HEAP_FLAG_SHARED;
     ComPtr<ID3D12Heap> heap;
     ComPtr<ID3D12Fence> done;
     SharedHandle heap_handle, done_handle;
@@ -382,7 +382,8 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
         throw std::runtime_error("Unexpected shared heap input");
     // A runtime can queue its final signal immediately before requesting close.
     // Keep ownership during the wait and accept only the exact retirement value.
-    const auto completed = mixed ? wait_for_fence(done.Get(), 1) : done->GetCompletedValue();
+    const auto completed = restrictions == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS
+        ? done->GetCompletedValue() : wait_for_fence(done.Get(), 1);
     if (std::puts(completed == 1 ? "retired 1" : "consumer-incomplete") == EOF ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared heap retirement");
 }
@@ -445,16 +446,22 @@ int wmain(int argc, wchar_t** argv) {
                 const auto height = fence_value(std::wstring_view(argv[arg++]));
                 descriptions.push_back(rgba8_placement_desc(width, height));
             }
-            report_mixed_placement(descriptions, textures != 0);
+            report_mixed_placement(descriptions, buffers != 0 && textures != 0);
             return 0;
         }
-        const bool mixed = argc == 6 && std::wstring_view(argv[1]) == L"--allocate-mixed-heap";
-        if (mixed || (argc == 6 && std::wstring_view(argv[1]) == L"--allocate-heap")) {
+        std::optional<D3D12_HEAP_FLAGS> restrictions;
+        if (argc == 6) {
+            const auto command = std::wstring_view(argv[1]);
+            if (command == L"--allocate-heap") restrictions = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+            if (command == L"--allocate-texture-heap") restrictions = D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES;
+            if (command == L"--allocate-mixed-heap") restrictions = D3D12_HEAP_FLAG_NONE;
+        }
+        if (restrictions) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared heap output binary");
             allocate_shared_heap(select_hardware(), fence_value(std::wstring_view(argv[2])),
                                  fence_value(std::wstring_view(argv[3]), true),
-                                 argv[4], argv[5], mixed);
+                                 argv[4], argv[5], *restrictions);
             return 0;
         }
         const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";

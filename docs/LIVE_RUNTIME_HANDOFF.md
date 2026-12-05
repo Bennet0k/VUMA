@@ -69,6 +69,10 @@ success use the returned offsets to create placed resources, in buffer order
 followed by texture order. Retire the heap through the same shared fence and
 close call. Use explicit offsets for layouts that require aliasing.
 
+A packed request can supply only buffers or only sampled RGBA8 textures.
+Set the unused array's count to zero and its pointer to NULL. VUMA then
+uses the corresponding dedicated heap category, which is available on Tier 1.
+
 A mixed-heap open can return `VUMA_UNSUPPORTED` when the required feature is
 unavailable, or `VUMA_BUDGET_DENIED` when the allocation exceeds the budget.
 Both happen before the heap is published. A runtime with a fallback can

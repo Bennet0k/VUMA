@@ -230,8 +230,9 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 The automatic placement API accepts buffer-only groups and uses a
 buffer-only heap for them. Hardware execution remains to be verified.
 
-The automatic placement API accepts texture-only groups on Tier 2
-adapters. Hardware verification remains open.
+The automatic placement API uses a non-render-target texture heap for
+texture-only groups. Mixed groups still require Tier 2. Hardware execution
+on Tier 1 remains to be verified.
 
 The standalone mixed-heap example now includes a pixel-by-pixel
 readback check for both VUMA and direct allocation. The Windows build

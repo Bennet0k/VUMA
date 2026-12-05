@@ -658,6 +658,8 @@ impl PersistentPlacedHeap {
         let layout = plan_packed_mixed_heap(worker, buffers, textures, cap)?;
         let command = if textures.is_empty() {
             "--allocate-heap"
+        } else if buffers.is_empty() {
+            "--allocate-texture-heap"
         } else {
             "--allocate-mixed-heap"
         };
@@ -1521,6 +1523,12 @@ pub fn plan_packed_mixed_heap(
     }
     let (buffer_info, texture_info) = if buffers.len() <= 64 && textures.len() <= 64 {
         batch_mixed_placement_info(worker, buffers, textures)?
+    } else if buffers.is_empty() {
+        let mut info = Vec::with_capacity(textures.len());
+        for chunk in textures.chunks(64) {
+            info.extend(batch_mixed_placement_info(worker, &[], chunk)?.1);
+        }
+        (Vec::new(), info)
     } else {
         (
             buffers
