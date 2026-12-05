@@ -659,9 +659,7 @@ impl SharedAllocationPool {
         let [heap, consumer] = names;
         validate_handoff(heap, consumer, 1)?;
         let bytes = plan_placed_buffer_heap(worker, placements, cap)?;
-        self.reserve(bytes)?;
-        let mut published = false;
-        let result = run_worker_conversation_with_progress(
+        self.with_placed_heap(
             worker,
             [
                 "--allocate-heap",
@@ -670,8 +668,54 @@ impl SharedAllocationPool {
                 heap,
                 consumer,
             ],
+            bytes,
             progress,
-            |input, output| {
+            use_heap,
+        )
+    }
+
+    /// Allocate a Tier 2 heap for placed buffers and single-mip RGBA8 textures.
+    /// The client must sequence aliases, release imports, and signal the
+    /// consumer fence to 1 after the GPU finishes accessing the heap.
+    pub fn with_placed_mixed_heap<T: Send>(
+        &self,
+        worker: &Path,
+        names: [&str; 2],
+        buffers: &[(u64, usize)],
+        textures: &[(u64, [u32; 2])],
+        cap: u64,
+        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
+        let [heap, consumer] = names;
+        validate_handoff(heap, consumer, 1)?;
+        let bytes = plan_placed_mixed_heap(worker, buffers, textures, cap)?;
+        self.with_placed_heap(
+            worker,
+            [
+                "--allocate-mixed-heap",
+                &bytes.to_string(),
+                &cap.to_string(),
+                heap,
+                consumer,
+            ],
+            bytes,
+            None,
+            use_heap,
+        )
+    }
+
+    fn with_placed_heap<T: Send>(
+        &self,
+        worker: &Path,
+        args: [&str; 5],
+        bytes: u64,
+        progress: Option<&AtomicU64>,
+        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
+    ) -> io::Result<T> {
+        self.reserve(bytes)?;
+        let mut published = false;
+        let result =
+            run_worker_conversation_with_progress(worker, args, progress, |input, output| {
                 let mut reader = BufReader::new(output);
                 if shared_line(&mut reader)? != b"VUMA-SHARED-HEAP/1\n" {
                     return Err(invalid_reply());
@@ -698,8 +742,7 @@ impl SharedAllocationPool {
                     return Err(invalid_reply());
                 }
                 Ok(callback)
-            },
-        );
+            });
         if result.is_ok() || !published {
             self.release(bytes);
         }

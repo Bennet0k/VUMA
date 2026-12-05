@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Allocate a shared D3D12 Tier 2 heap from a mixed buffer and RGBA8 placement plan and retain its budget charge until the consumer confirms retirement.
+
 - Plan buffer and RGBA8 texture placement in a single D3D12 Tier 2 heap.
 
 - Verify allocation, tail aliasing, and retirement of a persistent 64 MiB D3D12 heap through the C adapter.

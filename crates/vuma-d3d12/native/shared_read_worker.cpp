@@ -325,8 +325,15 @@ static void allocate_shared(const Hardware& hardware, const wchar_t* resource_na
     }
 }
 
+static bool supports_mixed_heap(ID3D12Device* device) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    check(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)),
+          "Query resource heap tier");
+    return options.ResourceHeapTier == D3D12_RESOURCE_HEAP_TIER_2;
+}
+
 static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 cap,
-                                 const wchar_t* name, const wchar_t* done_name) {
+                                 const wchar_t* name, const wchar_t* done_name, bool mixed) {
     if (!bytes || bytes % D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT)
         throw std::runtime_error("Invalid shared heap size");
     ComPtr<IDXGIAdapter3> adapter;
@@ -339,8 +346,11 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     desc.SizeInBytes = bytes;
     desc.Properties.Type = D3D12_HEAP_TYPE_DEFAULT;
     desc.Properties.CreationNodeMask = desc.Properties.VisibleNodeMask = 1;
-    desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
     const auto& device = hardware.device;
+    if (mixed && !supports_mixed_heap(device.Get()))
+        throw std::runtime_error("Mixed heaps require D3D12 Resource Heap Tier 2");
+    desc.Flags = mixed ? D3D12_HEAP_FLAG_SHARED
+                       : D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_SHARED;
     ComPtr<ID3D12Heap> heap;
     ComPtr<ID3D12Fence> done;
     SharedHandle heap_handle, done_handle;
@@ -370,10 +380,7 @@ int wmain(int argc, wchar_t** argv) {
                 height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
                 throw std::runtime_error("Invalid placed texture dimensions");
             const auto hardware = select_hardware();
-            D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
-            check(hardware.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options,
-                                                       sizeof(options)), "Query resource heap tier");
-            if (options.ResourceHeapTier != D3D12_RESOURCE_HEAP_TIER_2) {
+            if (!supports_mixed_heap(hardware.device.Get())) {
                 if (std::puts("unsupported") == EOF || std::fflush(stdout) != 0)
                     throw std::runtime_error("Report unsupported mixed heap");
                 return 0;
@@ -391,12 +398,13 @@ int wmain(int argc, wchar_t** argv) {
                 std::fflush(stdout) != 0) throw std::runtime_error("Report texture placement info");
             return 0;
         }
-        if (argc == 6 && std::wstring_view(argv[1]) == L"--allocate-heap") {
+        const bool mixed = argc == 6 && std::wstring_view(argv[1]) == L"--allocate-mixed-heap";
+        if (mixed || (argc == 6 && std::wstring_view(argv[1]) == L"--allocate-heap")) {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared heap output binary");
             allocate_shared_heap(select_hardware(), fence_value(std::wstring_view(argv[2])),
                                  fence_value(std::wstring_view(argv[3]), true),
-                                 argv[4], argv[5]);
+                                 argv[4], argv[5], mixed);
             return 0;
         }
         const bool uav_size = argc == 3 && std::wstring_view(argv[1]) == L"--allocation-size-uav";
