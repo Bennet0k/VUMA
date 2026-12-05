@@ -227,6 +227,9 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Incremental placement queries use the heap owner's existing D3D12 device.
+Offsets and budget remain managed in Rust. GPU verification remains open.
+
 The Rust D3D12 backend can reserve a buffer heap upfront and assign offsets
 as allocation requests arrive. The C adapter exposes open and placement
 calls and uses the existing heap close operations. Offsets stay reserved

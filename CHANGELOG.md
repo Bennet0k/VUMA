@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Query incremental buffer sizes in the D3D12 worker that already owns the heap.
+
 - Expose incremental buffer placement through the native adapter.
 
 - Assign new buffer offsets incrementally inside a persistent VUMA heap.

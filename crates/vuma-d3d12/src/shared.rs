@@ -583,18 +583,21 @@ pub struct SharedPoolBudget {
 /// Clients must finish GPU access, signal the consumer fence to 1, and
 /// release their placed resources and heap imports before closing.
 pub struct PersistentPlacedHeap {
-    lifetime: Arc<mpsc::Sender<RetirementRequest>>,
+    lifetime: Arc<mpsc::Sender<HeapRequest>>,
     thread: std::thread::JoinHandle<io::Result<()>>,
     pub bytes: u64,
     pub debug_layer: bool,
 }
 
-type RetirementRequest = mpsc::Sender<io::Result<bool>>;
+enum HeapRequest {
+    Retirement(mpsc::Sender<io::Result<bool>>),
+    BufferPlacement(usize, mpsc::Sender<io::Result<PlacementInfo>>),
+}
 
 /// Checks a live heap's consumer fence without asking the owner to exit.
 #[derive(Clone)]
 pub struct HeapRetirementProbe {
-    owner: Weak<mpsc::Sender<RetirementRequest>>,
+    owner: Weak<mpsc::Sender<HeapRequest>>,
 }
 
 impl HeapRetirementProbe {
@@ -603,7 +606,7 @@ impl HeapRetirementProbe {
         self.owner
             .upgrade()
             .ok_or_else(invalid_reply)?
-            .send(reply)
+            .send(HeapRequest::Retirement(reply))
             .map_err(|_| invalid_reply())?;
         result.recv().map_err(|_| invalid_reply())?
     }
@@ -621,7 +624,6 @@ pub struct MixedHeapLayout {
 /// stay reserved until retirement of the entire heap.
 pub struct PlacedBufferArena {
     lease: PersistentPlacedHeap,
-    worker: std::path::PathBuf,
     end: u64,
 }
 
@@ -643,7 +645,6 @@ impl PlacedBufferArena {
         check_heap_cap(bytes, cap)?;
         Ok(Self {
             lease: PersistentPlacedHeap::start(pool, worker, names, "--allocate-heap", bytes, cap)?,
-            worker: worker.to_owned(),
             end: 0,
         })
     }
@@ -651,13 +652,14 @@ impl PlacedBufferArena {
     /// Reserve a non-overlapping offset for a buffer with no resource flags.
     /// A failed reservation leaves existing offsets and capacity unchanged.
     pub fn place_buffer(&mut self, width: usize) -> io::Result<u64> {
+        validate_placed_buffer_width(width)?;
         if u64::try_from(width).unwrap_or(u64::MAX) > self.available_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "placed buffer arena is full",
             ));
         }
-        let info = buffer_placement_info(&self.worker, width)?;
+        let info = self.lease.buffer_placement(width)?;
         let offset = info.align_offset(self.end)?;
         let end = info.end_at(offset)?;
         if end > self.lease.bytes {
@@ -771,7 +773,7 @@ impl PersistentPlacedHeap {
     ) -> io::Result<Self> {
         let worker = worker.to_owned();
         let [heap, consumer] = names.map(str::to_owned);
-        let (lifetime, requests) = mpsc::channel::<RetirementRequest>();
+        let (lifetime, requests) = mpsc::channel::<HeapRequest>();
         let (published, receipt) = mpsc::channel();
         let thread = std::thread::Builder::new().spawn(move || {
             let progress = AtomicU64::new(0);
@@ -793,7 +795,7 @@ impl PersistentPlacedHeap {
                         .map_err(|_| invalid_reply())?;
                     loop {
                         match requests.recv_timeout(std::time::Duration::from_secs(5)) {
-                            Ok(reply) => {
+                            Ok(HeapRequest::Retirement(reply)) => {
                                 input.write_all(b"P")?;
                                 let response = match shared_line(output)?.as_slice() {
                                     b"ready\n" => Ok(true),
@@ -804,6 +806,12 @@ impl PersistentPlacedHeap {
                                     _ => return Err(invalid_reply()),
                                 };
                                 let _ = reply.send(response);
+                            }
+                            Ok(HeapRequest::BufferPlacement(width, reply)) => {
+                                writeln!(input, "B{width}")?;
+                                let info =
+                                    parse_placement_info(&shared_line(output)?, width as u64);
+                                let _ = reply.send(info);
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -831,6 +839,14 @@ impl PersistentPlacedHeap {
         HeapRetirementProbe {
             owner: Arc::downgrade(&self.lifetime),
         }
+    }
+
+    fn buffer_placement(&self, width: usize) -> io::Result<PlacementInfo> {
+        let (reply, result) = mpsc::channel();
+        self.lifetime
+            .send(HeapRequest::BufferPlacement(width, reply))
+            .map_err(|_| invalid_reply())?;
+        result.recv().map_err(|_| invalid_reply())?
     }
 
     /// Request retirement and wait for confirmation. A missing GPU signal
@@ -1694,14 +1710,19 @@ fn check_heap_cap(bytes: u64, cap: u64) -> io::Result<()> {
 }
 
 fn buffer_placement_info(worker: &Path, width: usize) -> io::Result<PlacementInfo> {
+    validate_placed_buffer_width(width)?;
+    let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
+    parse_placement_info(&reply, width as u64)
+}
+
+fn validate_placed_buffer_width(width: usize) -> io::Result<()> {
     if !(1..=64 * 1024 * 1024).contains(&width) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid placed buffer width",
         ));
     }
-    let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
-    parse_placement_info(&reply, width as u64)
+    Ok(())
 }
 
 fn rgba8_placement_info(worker: &Path, [width, height]: [u32; 2]) -> io::Result<PlacementInfo> {

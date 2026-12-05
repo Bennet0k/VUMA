@@ -376,6 +376,23 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
     if (std::printf("VUMA-SHARED-HEAP/1\n%llu %u\n", bytes, unsigned(hardware.debug_layer)) < 0 ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report VUMA shared heap");
     for (int input; (input = std::fgetc(stdin)) != EOF;) {
+        if (input == 'B' && restrictions == D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS) {
+            char text[24]{};
+            if (!std::fgets(text, sizeof(text), stdin))
+                throw std::runtime_error("Missing placed buffer width");
+            auto width_text = std::string_view(text);
+            if (width_text.empty() || width_text.back() != '\n')
+                throw std::runtime_error("Invalid placed buffer width line");
+            width_text.remove_suffix(1);
+            const auto width = fence_value(width_text);
+            if (width > 64 * 1024 * 1024) throw std::runtime_error("Invalid placed buffer width");
+            const auto resource = buffer_desc(width, D3D12_RESOURCE_FLAG_NONE);
+            const auto info = device->GetResourceAllocationInfo(0, 1, &resource);
+            if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
+                std::printf("%llu %llu\n", info.SizeInBytes, info.Alignment) < 0 ||
+                std::fflush(stdout) != 0) throw std::runtime_error("Report live buffer placement");
+            continue;
+        }
         if (input != 'P') throw std::runtime_error("Unexpected shared heap input");
         const auto value = done->GetCompletedValue();
         const char* reply = value > 1 || FAILED(device->GetDeviceRemovedReason())
