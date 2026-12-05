@@ -55,6 +55,13 @@ GPU use, release the imported resources and heap, signal the consumer fence
 to 1, and call `vuma_adapter_shared_heap_close`. Hardware execution through
 these exports remains to be verified.
 
+When VUMA should choose the offsets, resolve
+`vuma_adapter_shared_packed_mixed_heap_open`. Initialize input offsets to
+zero and supply an output array with one entry per buffer and texture. On
+success use the returned offsets to create placed resources, in buffer order
+followed by texture order. Retire the heap through the same shared fence and
+close call. Use explicit offsets for layouts that require aliasing.
+
 1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
 2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.
 3. Import the buffer and fences for a submission. Wait for the producer value, record the work, return the buffer to COMMON, and signal the consumer fence to that ready value after GPU completion. Release the imports before calling `vuma_adapter_shared_buffer_reuse`. Store the returned ready value only on success.

@@ -560,7 +560,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_open(
     bytes: *mut u64,
 ) -> u32 {
     // SAFETY: the caller provides valid inputs and disjoint writable outputs.
-    unsafe { open_heap(pool_handle, request, &[], handle, bytes) }
+    unsafe { open_heap(pool_handle, request, &[], handle, bytes, None) }
 }
 
 /// Open a persistent Tier 2 heap for placed buffers and RGBA8 textures.
@@ -586,7 +586,51 @@ pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_open(
         Err(error) => return error,
     };
     // SAFETY: the caller provides valid inputs and disjoint writable outputs.
-    unsafe { open_heap(pool_handle, &request.heap, textures, handle, bytes) }
+    unsafe { open_heap(pool_handle, &request.heap, textures, handle, bytes, None) }
+}
+
+/// Open a persistent mixed heap and return VUMA-selected byte offsets.
+///
+/// # Safety
+/// The request and its arrays must be aligned, initialized and readable.
+/// The outputs must be aligned, writable, and disjoint from all other inputs
+/// and outputs. The offsets array must hold at least `offset_capacity` entries.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_packed_mixed_heap_open(
+    pool_handle: u64,
+    request: *const SharedMixedHeapRequest,
+    handle: *mut u64,
+    bytes: *mut u64,
+    offsets: *mut u64,
+    offset_capacity: usize,
+) -> u32 {
+    if request.is_null() || !request.is_aligned() || offsets.is_null() || !offsets.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller guarantees a readable initialized request.
+    let request = unsafe { &*request };
+    // SAFETY: the caller keeps the checked texture array live for this call.
+    let textures = match unsafe { request.textures() } {
+        Ok(textures) => textures,
+        Err(error) => return error,
+    };
+    if !(1..=64).contains(&request.heap.count)
+        || offset_capacity < request.heap.count + textures.len()
+    {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller provides valid inputs and disjoint writable outputs;
+    // capacity covers all the offsets this operation can write.
+    unsafe {
+        open_heap(
+            pool_handle,
+            &request.heap,
+            textures,
+            handle,
+            bytes,
+            Some(offsets),
+        )
+    }
 }
 
 unsafe fn open_heap(
@@ -595,6 +639,7 @@ unsafe fn open_heap(
     textures: &[PlacedRgba8Texture],
     handle: *mut u64,
     bytes: *mut u64,
+    offsets: Option<*mut u64>,
 ) -> u32 {
     if request.is_null()
         || !request.is_aligned()
@@ -620,8 +665,26 @@ unsafe fn open_heap(
             .map_err(|_| super::MEMORY_ERROR)?;
         let worker = Path::new(&request.worker);
         let names = [request.heap.as_str(), request.done.as_str()];
-        let lease = if textures.is_empty() {
+        let (lease, layout) = if offsets.is_some() {
+            let widths: Vec<_> = request.placements.iter().map(|&(_, width)| width).collect();
+            let dimensions: Vec<_> = textures
+                .iter()
+                .map(|texture| [texture.width, texture.height])
+                .collect();
+            let (lease, layout) = PersistentPlacedHeap::open_packed_mixed(
+                pool,
+                worker,
+                names,
+                &widths,
+                &dimensions,
+                request.cap,
+            )
+            .map_err(persistent_error)?;
+            (lease, Some(layout))
+        } else if textures.is_empty() {
             PersistentPlacedHeap::open(pool, worker, names, &request.placements, request.cap)
+                .map(|lease| (lease, None))
+                .map_err(persistent_error)?
         } else {
             PersistentPlacedHeap::open_mixed(
                 pool,
@@ -631,8 +694,9 @@ unsafe fn open_heap(
                 &texture_placements(textures),
                 request.cap,
             )
-        }
-        .map_err(persistent_error)?;
+            .map(|lease| (lease, None))
+            .map_err(persistent_error)?
+        };
         let size = lease.bytes;
         PERSISTENT_HEAPS
             .lock()
@@ -642,6 +706,16 @@ unsafe fn open_heap(
         unsafe {
             handle.write(id);
             bytes.write(size);
+            if let (Some(offsets), Some(layout)) = (offsets, layout) {
+                for (index, offset) in layout
+                    .buffer_offsets
+                    .into_iter()
+                    .chain(layout.texture_offsets)
+                    .enumerate()
+                {
+                    offsets.add(index).write(offset);
+                }
+            }
         }
         Ok(())
     }))

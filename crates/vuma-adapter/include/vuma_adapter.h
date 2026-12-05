@@ -206,6 +206,14 @@ uint32_t vuma_adapter_shared_heap_open(uint64_t pool,
 /* Persistent Tier 2 mixed heap. Use vuma_adapter_shared_heap_close for retirement. */
 uint32_t vuma_adapter_shared_mixed_heap_open(uint64_t pool,
     const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes);
+/* VUMA assigns non-overlapping offsets. Initialize input offset fields to zero.
+ * The output array needs heap.count + texture_count entries. On success
+ * the first entries correspond to buffers and the rest to textures, both in
+ * input order. All output ranges must be disjoint from each other and inputs.
+ * On failure outputs are unchanged. Retire with vuma_adapter_shared_heap_close. */
+uint32_t vuma_adapter_shared_packed_mixed_heap_open(uint64_t pool,
+    const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes,
+    uint64_t* offsets, size_t offset_capacity);
 uint32_t vuma_adapter_shared_heap_close(uint64_t handle);
 
 typedef struct vuma_shared_render_target_request {

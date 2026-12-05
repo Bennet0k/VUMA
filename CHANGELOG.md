@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Return VUMA-assigned buffer and texture offsets when a native runtime opens a packed mixed heap.
+
 - Assign non-overlapping buffer and texture offsets in Rust when opening a persistent mixed D3D12 heap.
 
 - Keep native mixed-heap leases alive across submissions and retire them through the shared heap close operation.
