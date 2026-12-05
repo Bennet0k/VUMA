@@ -154,6 +154,30 @@ static std::optional<UINT> requested_adapter() {
     return index;
 }
 
+static std::optional<UINT64> requested_adapter_luid() {
+    constexpr DWORD digits = 16;
+    wchar_t text[digits + 1]{};
+    SetLastError(ERROR_SUCCESS);
+    const auto length = GetEnvironmentVariableW(L"VUMA_D3D12_ADAPTER_LUID", text, digits + 1);
+    if (!length && GetLastError() == ERROR_ENVVAR_NOT_FOUND) return std::nullopt;
+    if (length != digits) throw std::runtime_error("Invalid VUMA_D3D12_ADAPTER_LUID");
+    UINT64 luid = 0;
+    for (DWORD i = 0; i < digits; ++i) {
+        const wchar_t digit = text[i];
+        unsigned value;
+        if (digit >= L'0' && digit <= L'9') value = unsigned(digit - L'0');
+        else if (digit >= L'a' && digit <= L'f') value = unsigned(digit - L'a') + 10;
+        else if (digit >= L'A' && digit <= L'F') value = unsigned(digit - L'A') + 10;
+        else throw std::runtime_error("Invalid VUMA_D3D12_ADAPTER_LUID");
+        luid = (luid << 4) | value;
+    }
+    return luid;
+}
+
+static UINT64 adapter_luid_bits(LUID luid) {
+    return (UINT64(static_cast<UINT32>(luid.HighPart)) << 32) | luid.LowPart;
+}
+
 static Hardware select_hardware(bool warp = false) {
     ComPtr<ID3D12Debug> debug;
     if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) {
@@ -175,12 +199,16 @@ static Hardware select_hardware(bool warp = false) {
         return {device, selected_adapter, selected, debug != nullptr};
     }
     const auto requested = requested_adapter();
+    const auto luid = requested_adapter_luid();
+    if (requested && luid)
+        throw std::runtime_error("Set either VUMA_D3D12_ADAPTER_INDEX or VUMA_D3D12_ADAPTER_LUID");
     for (const auto& candidate : physical_adapters(factory.Get())) {
         if (requested && candidate.index != *requested) continue;
+        if (luid && adapter_luid_bits(candidate.desc.AdapterLuid) != *luid) continue;
         if (SUCCEEDED(D3D12CreateDevice(candidate.adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
             return {device, candidate.adapter, candidate.desc, debug != nullptr};
     }
-    throw std::runtime_error(requested ? "Requested DXGI adapter is unavailable for D3D12" :
+    throw std::runtime_error(requested || luid ? "Requested DXGI adapter is unavailable for D3D12" :
                                         "No hardware D3D12 adapter found");
 }
 

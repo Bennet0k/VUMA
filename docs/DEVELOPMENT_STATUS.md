@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Physical D3D12 workers can select the adapter by the device LUID supplied
+by their parent process. The worker build covers the selection code.
+Matching a live runtime device on a multi-adapter system remains to be verified.
+
 The Rust mixed-heap API can now assign offsets using the driver's size and
 alignment for each resource. This packing path places buffers first and
 textures second, preserves order within each group, and charges the aligned

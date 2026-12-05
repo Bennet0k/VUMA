@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Allow physical D3D12 workers to select the same adapter by LUID as an independent runtime.
+
 - Add a native integration example that submits work using a buffer and texture placed in one VUMA heap.
 
 - Return VUMA-assigned buffer and texture offsets when a native runtime opens a packed mixed heap.

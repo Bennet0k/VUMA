@@ -32,6 +32,13 @@ For dispatches that need multiple buffers, resolve both `vuma_adapter_shared_sha
 
 ## Normal resource lifetime
 
+For a runtime with an existing physical D3D12 device, set
+`VUMA_D3D12_ADAPTER_LUID` in the process environment before starting VUMA
+workers. Format the device's adapter LUID as 16 hexadecimal digits, with
+the high 32 bits followed by the low 32 bits and no prefix. Leave
+`VUMA_D3D12_ADAPTER_INDEX` unset. Keep the selection fixed while VUMA is in
+use so placement probes and allocation workers select the same device.
+
 The verified callbacks are synchronous and scoped. A normal runtime can keep a resource alive across multiple command submissions, retain descriptors to it, and create overlapping resources that alias the same address range. Replacing such allocations requires a persistent VUMA lease that survives the creation call and remains available until the final GPU fence and the runtime's resource references are retired. Placement must preserve the runtime's address-range aliasing and its synchronization of CPU writes to sampled textures. The current callback interface does not establish those properties.
 
 The shared-buffer worker supports a resident reuse handoff with increasing fence values. The live shader scheduler uses that handoff within a synchronous session. A persistent interface must also handle abandoned clients and keep allocation charges when GPU completion is unknown.
