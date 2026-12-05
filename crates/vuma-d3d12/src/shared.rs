@@ -616,6 +616,76 @@ pub struct MixedHeapLayout {
     pub bytes: u64,
 }
 
+/// A persistent buffer heap whose placements are assigned as requests arrive.
+/// The runtime may keep earlier buffers live while adding new ones. Offsets
+/// stay reserved until retirement of the entire heap.
+pub struct PlacedBufferArena {
+    lease: PersistentPlacedHeap,
+    worker: std::path::PathBuf,
+    end: u64,
+}
+
+impl PlacedBufferArena {
+    pub fn open(
+        pool: Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        bytes: u64,
+        cap: u64,
+    ) -> io::Result<Self> {
+        validate_handoff(names[0], names[1], 1)?;
+        if bytes == 0 || !bytes.is_multiple_of(64 * 1024) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a nonzero 64 KiB-aligned heap size",
+            ));
+        }
+        check_heap_cap(bytes, cap)?;
+        Ok(Self {
+            lease: PersistentPlacedHeap::start(pool, worker, names, "--allocate-heap", bytes, cap)?,
+            worker: worker.to_owned(),
+            end: 0,
+        })
+    }
+
+    /// Reserve a non-overlapping offset for a buffer with no resource flags.
+    /// A failed reservation leaves existing offsets and capacity unchanged.
+    pub fn place_buffer(&mut self, width: usize) -> io::Result<u64> {
+        if u64::try_from(width).unwrap_or(u64::MAX) > self.available_bytes() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "placed buffer arena is full",
+            ));
+        }
+        let info = buffer_placement_info(&self.worker, width)?;
+        let offset = info.align_offset(self.end)?;
+        let end = info.end_at(offset)?;
+        if end > self.lease.bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "placed buffer arena is full",
+            ));
+        }
+        self.end = end;
+        Ok(offset)
+    }
+
+    /// Unassigned bytes before alignment and allocation padding for the next buffer.
+    pub fn available_bytes(&self) -> u64 {
+        self.lease.bytes - self.end
+    }
+
+    pub fn retirement_probe(&self) -> HeapRetirementProbe {
+        self.lease.retirement_probe()
+    }
+
+    /// Retire the whole heap after all buffers are released and the consumer
+    /// fence reaches 1. Unconfirmed retirement retains the budget charge.
+    pub fn retire(self) -> io::Result<()> {
+        self.lease.retire()
+    }
+}
+
 impl PersistentPlacedHeap {
     pub fn open(
         pool: std::sync::Arc<SharedAllocationPool>,

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Assign new buffer offsets incrementally inside a persistent VUMA heap.
+
 - Reject impossible packed requests before launching a worker and treat memory exhaustion during heap creation as a pre-publication budget denial.
 
 - Keep native example resources under VUMA by using dedicated heaps when a mixed heap is unsupported.
