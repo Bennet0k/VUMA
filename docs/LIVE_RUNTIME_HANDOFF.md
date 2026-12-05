@@ -121,6 +121,11 @@ ID together. If release reports `VUMA_BUSY`, keep the token for a later
 retry. Signal `VUMA_BUFFER_ARENA_FINAL_FENCE` before closing the whole
 reusable heap through the existing close functions.
 
+Run the standalone example with `--reuse-buffer` to exercise this route
+in the deferred hardware campaign. It places two successive buffers in a
+one-range heap, checks that a pending signal and a stale token cannot
+release a live range, and compares the two GPU readbacks.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue

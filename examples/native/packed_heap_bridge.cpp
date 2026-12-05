@@ -169,11 +169,92 @@ static vuma_shared_name name_view(const std::string& value) {
     return {reinterpret_cast<const uint8_t*>(value.data()), value.size()};
 }
 
+static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& adapter,
+                                 uint64_t pool, const vuma_shared_heap_request& request,
+                                 const std::wstring& heap_name, const std::wstring& done_name) {
+    const auto open = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_open_reusable)>(
+        "vuma_adapter_shared_buffer_arena_open_reusable");
+    const auto place = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_place_tracked)>(
+        "vuma_adapter_shared_buffer_arena_place_tracked");
+    const auto release = adapter.load<decltype(&vuma_adapter_shared_buffer_arena_release)>(
+        "vuma_adapter_shared_buffer_arena_release");
+    const auto close = adapter.load<decltype(&vuma_adapter_shared_heap_close)>("vuma_adapter_shared_heap_close");
+    constexpr uint64_t capacity = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    constexpr SIZE_T width = 4096;
+    uint64_t arena = 0;
+    require_status(open(pool, &request, capacity, &arena), "Open reusable VUMA buffer heap");
+    bool matches = true;
+    try {
+        auto* device = hardware.device.Get();
+        const auto done = import_object<ID3D12Fence>(device, done_name.c_str());
+        {
+            const auto heap = import_object<ID3D12Heap>(device, heap_name.c_str());
+            const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                       D3D12_RESOURCE_FLAG_NONE, width);
+            const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                         D3D12_RESOURCE_FLAG_NONE, width);
+            DirectBatch queue(device);
+            vuma_arena_buffer previous{};
+            for (UINT64 fence = 1; fence <= 2; ++fence) {
+                vuma_arena_buffer range{};
+                require_status(place(arena, width, &range), "Place tracked VUMA buffer");
+                if (fence == 2) {
+                    if (range.offset != previous.offset || range.id == previous.id ||
+                        release(arena, previous, 1) != VUMA_INVALID_ARGUMENT)
+                        throw std::runtime_error("VUMA did not isolate the reused range from its old token");
+                    queue.reopen();
+                }
+                if (release(arena, range, fence) != VUMA_BUSY)
+                    throw std::runtime_error("VUMA released the range before the final GPU signal");
+                const int pattern = fence == 1 ? 0x37 : 0xA6;
+                const D3D12_RANGE empty{0, 0}, span{0, width};
+                void* mapped = nullptr;
+                check(upload->Map(0, &empty, &mapped), "Map reusable buffer upload");
+                std::memset(mapped, pattern, width);
+                upload->Unmap(0, &span);
+                {
+                    const auto desc = buffer_desc(width, D3D12_RESOURCE_FLAG_NONE);
+                    ComPtr<ID3D12Resource> target;
+                    check(device->CreatePlacedResource(heap.Get(), range.offset, &desc,
+                        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&target)), "Create arena buffer");
+                    auto* list = queue.commands();
+                    D3D12_RESOURCE_BARRIER alias{};
+                    alias.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+                    alias.Aliasing.pResourceAfter = target.Get();
+                    list->ResourceBarrier(1, &alias);
+                    transition(list, target.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+                    list->CopyBufferRegion(target.Get(), 0, upload.Get(), 0, width);
+                    transition(list, target.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+                    list->CopyBufferRegion(readback.Get(), 0, target.Get(), 0, width);
+                    transition(list, target.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
+                    queue.finish();
+                }
+                std::array<uint8_t, width> expected{};
+                expected.fill(static_cast<uint8_t>(pattern));
+                check(readback->Map(0, &span, &mapped), "Map reusable buffer readback");
+                matches = (std::memcmp(mapped, expected.data(), width) == 0) && matches;
+                readback->Unmap(0, &empty);
+                check(done->Signal(fence), "Signal completed VUMA buffer use");
+                require_status(release(arena, range, fence), "Return tracked VUMA range");
+                previous = range;
+            }
+            if (hardware.debug_layer) validate_debug_messages(device);
+        }
+        check(done->Signal(VUMA_BUFFER_ARENA_FINAL_FENCE), "Signal whole VUMA arena retirement");
+    } catch (...) {
+        close(arena);
+        throw;
+    }
+    require_status(close(arena), "Retire reusable VUMA heap");
+    return matches;
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         const bool allow_fallback = argc == 4 && std::wstring_view(argv[3]) == L"--allow-fallback";
-        if (argc != 3 && !allow_fallback)
-            throw std::runtime_error("Usage: packed-heap-bridge ADAPTER_DLL SHARED_WORKER [--allow-fallback]");
+        const bool reuse_buffer = argc == 4 && std::wstring_view(argv[3]) == L"--reuse-buffer";
+        if (argc != 3 && !allow_fallback && !reuse_buffer)
+            throw std::runtime_error("Usage: packed-heap-bridge ADAPTER_DLL SHARED_WORKER [--allow-fallback | --reuse-buffer]");
         const AdapterModule adapter(argv[1]);
         const auto abi = adapter.load<decltype(&vuma_adapter_abi_version)>("vuma_adapter_abi_version");
         if (abi() != 1) throw std::runtime_error("Expected VUMA adapter ABI 1");
@@ -208,6 +289,16 @@ int wmain(int argc, wchar_t** argv) {
         uint64_t pool = 0, handle = 0, bytes = 0, texture_handle = 0, texture_bytes = 0;
         std::array<uint64_t, 2> offsets{};
         require_status(pool_open(cap, &pool), "Open VUMA pool");
+        if (reuse_buffer) {
+            const vuma_shared_heap_request arena_request{
+                name_view(worker), name_view(heap_name), name_view(done_name), nullptr, 0, cap
+            };
+            const bool matches = run_reusable_buffers(hardware, adapter, pool, arena_request, heap_wide, done_wide);
+            require_status(pool_close(pool), "Close VUMA pool");
+            if (!matches) throw std::runtime_error("VUMA reusable buffer readback mismatch");
+            std::puts("Verified two buffers through one reusable VUMA range");
+            return 0;
+        }
         bool matches;
         try {
             auto admission = open(pool, &request, &handle, &bytes, offsets.data(), offsets.size());

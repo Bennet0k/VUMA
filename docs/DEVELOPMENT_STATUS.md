@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The native example includes a reusable-buffer mode with two placements
+at the same offset, distinct tokens and a readback for each submission.
+The executable builds on Windows x64. GPU execution remains deferred.
+
 Incremental placement queries use the heap owner's existing D3D12 device.
 Offsets and budget remain managed in Rust. GPU verification remains open.
 

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Add a native example mode that reuses a VUMA buffer range between GPU submissions.
+
 - Expose tracked arena range reuse through the C adapter.
 
 - Reuse individual ranges in Rust buffer arenas after the owning worker confirms the GPU fence.
