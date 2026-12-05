@@ -573,6 +573,13 @@ pub struct PersistentPlacedHeap {
     pub debug_layer: bool,
 }
 
+/// Non-overlapping offsets in the order of the requested resources.
+pub struct MixedHeapLayout {
+    pub buffer_offsets: Vec<u64>,
+    pub texture_offsets: Vec<u64>,
+    pub bytes: u64,
+}
+
 impl PersistentPlacedHeap {
     pub fn open(
         pool: std::sync::Arc<SharedAllocationPool>,
@@ -602,6 +609,28 @@ impl PersistentPlacedHeap {
         Self::open_layout(pool, worker, names, buffers, textures, cap)
     }
 
+    /// Assign offsets and keep the resulting mixed heap alive across submissions.
+    pub fn open_packed_mixed(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        buffers: &[usize],
+        textures: &[[u32; 2]],
+        cap: u64,
+    ) -> io::Result<(Self, MixedHeapLayout)> {
+        validate_handoff(names[0], names[1], 1)?;
+        let layout = plan_packed_mixed_heap(worker, buffers, textures, cap)?;
+        let lease = Self::start(
+            pool,
+            worker,
+            names,
+            "--allocate-mixed-heap",
+            layout.bytes,
+            cap,
+        )?;
+        Ok((lease, layout))
+    }
+
     fn open_layout(
         pool: std::sync::Arc<SharedAllocationPool>,
         worker: &Path,
@@ -622,6 +651,17 @@ impl PersistentPlacedHeap {
                 plan_placed_mixed_heap(worker, buffers, textures, cap)?,
             )
         };
+        Self::start(pool, worker, names, command, bytes, cap)
+    }
+
+    fn start(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        command: &'static str,
+        bytes: u64,
+        cap: u64,
+    ) -> io::Result<Self> {
         let worker = worker.to_owned();
         let [heap, consumer] = names.map(str::to_owned);
         let (lifetime, wait_for_close) = std::sync::mpsc::channel();
@@ -1326,8 +1366,7 @@ pub fn plan_placed_buffer_heap(
     }
     let mut heap_size = 0;
     for &(offset, width) in placements {
-        let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
-        heap_size = heap_size.max(placed_end(&reply, offset, width as u64)?);
+        heap_size = heap_size.max(buffer_placement_info(worker, width)?.end_at(offset)?);
     }
     if heap_size > cap {
         return Err(io::Error::new(
@@ -1359,37 +1398,132 @@ pub fn plan_placed_mixed_heap(
     }
     let mut size = plan_placed_buffer_heap(worker, buffers, cap)?;
     for &(offset, [width, height]) in textures {
-        let reply = run_worker(
-            worker,
-            [
-                "--rgba8-placement-info",
-                &width.to_string(),
-                &height.to_string(),
-            ],
-            &[],
-        )?;
-        if reply == b"unsupported\n" {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "mixed heaps require D3D12 Resource Heap Tier 2",
-            ));
-        }
-        size = size.max(placed_end(
-            &reply,
-            offset,
-            u64::from(width) * u64::from(height) * 4,
-        )?);
-        if size > cap {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "placed mixed heap exceeds cap",
-            ));
-        }
+        size = size.max(rgba8_placement_info(worker, [width, height])?.end_at(offset)?);
+        check_heap_cap(size, cap)?;
     }
     Ok(size)
 }
 
-fn placed_end(reply: &[u8], offset: u64, minimum: u64) -> io::Result<u64> {
+/// Assign consecutive, aligned placements without aliasing. Buffers precede
+/// textures, and offsets preserve the order of each input slice.
+pub fn plan_packed_mixed_heap(
+    worker: &Path,
+    buffers: &[usize],
+    textures: &[[u32; 2]],
+    cap: u64,
+) -> io::Result<MixedHeapLayout> {
+    if buffers.is_empty() || textures.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected buffers and textures",
+        ));
+    }
+    let mut end = 0;
+    let mut place = |info: PlacementInfo| {
+        let offset = info.align_offset(end)?;
+        end = info.end_at(offset)?;
+        check_heap_cap(end, cap)?;
+        Ok::<u64, io::Error>(offset)
+    };
+    let buffer_offsets = buffers
+        .iter()
+        .map(|&width| place(buffer_placement_info(worker, width)?))
+        .collect::<io::Result<_>>()?;
+    let texture_offsets = textures
+        .iter()
+        .map(|&dims| place(rgba8_placement_info(worker, dims)?))
+        .collect::<io::Result<_>>()?;
+    // The native worker creates heaps with D3D12's default 64 KiB alignment.
+    let bytes = align_placement(end, 64 * 1024)?;
+    check_heap_cap(bytes, cap)?;
+    Ok(MixedHeapLayout {
+        buffer_offsets,
+        texture_offsets,
+        bytes,
+    })
+}
+
+fn check_heap_cap(bytes: u64, cap: u64) -> io::Result<()> {
+    if bytes > cap {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "placed mixed heap exceeds cap",
+        ));
+    }
+    Ok(())
+}
+
+fn buffer_placement_info(worker: &Path, width: usize) -> io::Result<PlacementInfo> {
+    if !(PAYLOAD_BYTES..=64 * 1024 * 1024).contains(&width) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid placed buffer width",
+        ));
+    }
+    let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
+    parse_placement_info(&reply, width as u64)
+}
+
+fn rgba8_placement_info(worker: &Path, [width, height]: [u32; 2]) -> io::Result<PlacementInfo> {
+    if [width, height]
+        .into_iter()
+        .any(|size| !(1..=16384).contains(&size))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid placed texture dimensions",
+        ));
+    }
+    let reply = run_worker(
+        worker,
+        [
+            "--rgba8-placement-info",
+            &width.to_string(),
+            &height.to_string(),
+        ],
+        &[],
+    )?;
+    if reply == b"unsupported\n" {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "mixed heaps require D3D12 Resource Heap Tier 2",
+        ));
+    }
+    parse_placement_info(&reply, u64::from(width) * u64::from(height) * 4)
+}
+
+struct PlacementInfo {
+    bytes: u64,
+    alignment: u64,
+}
+
+impl PlacementInfo {
+    fn align_offset(&self, end: u64) -> io::Result<u64> {
+        align_placement(end, self.alignment)
+    }
+
+    fn end_at(&self, offset: u64) -> io::Result<u64> {
+        offset
+            .checked_add(self.bytes)
+            .filter(|_| offset.is_multiple_of(self.alignment))
+            .ok_or_else(invalid_placement_offset)
+    }
+}
+
+fn align_placement(end: u64, alignment: u64) -> io::Result<u64> {
+    let padding = (alignment - end % alignment) % alignment;
+    end.checked_add(padding)
+        .ok_or_else(invalid_placement_offset)
+}
+
+fn invalid_placement_offset() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid placed resource offset",
+    )
+}
+
+fn parse_placement_info(reply: &[u8], minimum: u64) -> io::Result<PlacementInfo> {
     let text = std::str::from_utf8(reply).map_err(|_| invalid_reply())?;
     let (bytes, alignment) = text
         .strip_suffix('\n')
@@ -1400,15 +1534,7 @@ fn placed_end(reply: &[u8], offset: u64, minimum: u64) -> io::Result<u64> {
     if !alignment.is_power_of_two() || bytes < minimum || !bytes.is_multiple_of(alignment) {
         return Err(invalid_reply());
     }
-    offset
-        .checked_add(bytes)
-        .filter(|_| offset.is_multiple_of(alignment))
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid placed resource offset",
-            )
-        })
+    Ok(PlacementInfo { bytes, alignment })
 }
 
 fn probe_shared_allocation(worker: &Path, size: usize, access: MigrationAccess) -> io::Result<u64> {

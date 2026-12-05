@@ -227,6 +227,12 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The Rust mixed-heap API can now assign offsets using the driver's size and
+alignment for each resource. This packing path places buffers first and
+textures second, preserves order within each group, and charges the aligned
+heap size. The native adapter still takes explicit offsets. Exposing the
+assigned offsets to the C runtime and exercising that path on hardware remain open.
+
 The C adapter offers a persistent mixed-heap lease for a runtime that keeps
 buffers and single-mip RGBA8 textures alive across submissions. Its close
 operation shares the existing consumer-fence retirement path. Runtime

@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Assign non-overlapping buffer and texture offsets in Rust when opening a persistent mixed D3D12 heap.
+
 - Keep native mixed-heap leases alive across submissions and retire them through the shared heap close operation.
 
 - Expose scoped mixed buffer and RGBA8 heap leases through an optional C adapter export.
