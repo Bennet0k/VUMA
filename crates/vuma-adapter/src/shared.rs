@@ -467,6 +467,20 @@ pub struct SharedHeapRequest {
     pub local_cap: u64,
 }
 
+#[repr(C)]
+pub struct PlacedRgba8Texture {
+    pub offset: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[repr(C)]
+pub struct SharedMixedHeapRequest {
+    pub heap: SharedHeapRequest,
+    pub textures: *const PlacedRgba8Texture,
+    pub texture_count: usize,
+}
+
 struct OwnedHeapRequest {
     worker: String,
     heap: String,
@@ -595,6 +609,58 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_allocate(
     consumer: Option<SharedConsumer>,
     context: usize,
 ) -> u32 {
+    // SAFETY: the caller keeps the request, placements and callback valid.
+    unsafe { allocate_heap(mode, pool_handle, request, &[], consumer, context) }
+}
+
+/// Lease one heap for buffers and single-mip sampled RGBA8 textures.
+///
+/// # Safety
+/// The request and its arrays must be aligned, initialized and readable
+/// throughout the call. The callback and context must be valid on the
+/// exchange thread. The callback must not unwind.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_allocate(
+    mode: u32,
+    pool_handle: u64,
+    request: *const SharedMixedHeapRequest,
+    consumer: Option<SharedConsumer>,
+    context: usize,
+) -> u32 {
+    if request.is_null() || !request.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller provides a readable, initialized request.
+    let request = unsafe { &*request };
+    if request.textures.is_null()
+        || !request.textures.is_aligned()
+        || !(1..=64).contains(&request.texture_count)
+    {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller guarantees readable initialized entries for the checked count.
+    let textures = unsafe { std::slice::from_raw_parts(request.textures, request.texture_count) };
+    // SAFETY: all borrowed inputs and the callback remain valid for this call.
+    unsafe {
+        allocate_heap(
+            mode,
+            pool_handle,
+            &request.heap,
+            textures,
+            consumer,
+            context,
+        )
+    }
+}
+
+unsafe fn allocate_heap(
+    mode: u32,
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    textures: &[PlacedRgba8Texture],
+    consumer: Option<SharedConsumer>,
+    context: usize,
+) -> u32 {
     let Some(consumer) = consumer else {
         return INVALID_ARGUMENT;
     };
@@ -610,27 +676,39 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_allocate(
             .ok_or(INVALID_ARGUMENT)?;
         // SAFETY: the caller guarantees readable initialized input ranges.
         let request = unsafe { OwnedHeapRequest::copy(&*request) }?;
-        pool.with_placed_buffer_heap(
-            Path::new(&request.worker),
-            [&request.heap, &request.done],
-            &request.placements,
-            request.cap,
-            |bytes, debug| {
-                if mode == D3D12_REQUIRE_DEBUG && !debug {
-                    return Err(io::Error::other("D3D12 debug layer required"));
-                }
-                // SAFETY: the caller keeps the callback valid on this exchange thread.
-                if unsafe { consumer(context, 1, bytes) } == 0 {
-                    Ok(())
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "native heap consumer rejected the handoff",
-                    ))
-                }
-            },
-        )
-        .map_err(|error| {
+        let worker = Path::new(&request.worker);
+        let names = [request.heap.as_str(), request.done.as_str()];
+        let use_heap = |bytes, debug: bool| {
+            if mode == D3D12_REQUIRE_DEBUG && !debug {
+                return Err(io::Error::other("D3D12 debug layer required"));
+            }
+            // SAFETY: the caller keeps the callback valid on this exchange thread.
+            if unsafe { consumer(context, 1, bytes) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "native heap consumer rejected the handoff",
+                ))
+            }
+        };
+        let result = if textures.is_empty() {
+            pool.with_placed_buffer_heap(worker, names, &request.placements, request.cap, use_heap)
+        } else {
+            let textures: Vec<_> = textures
+                .iter()
+                .map(|texture| (texture.offset, [texture.width, texture.height]))
+                .collect();
+            pool.with_placed_mixed_heap(
+                worker,
+                names,
+                &request.placements,
+                &textures,
+                request.cap,
+                use_heap,
+            )
+        };
+        result.map_err(|error| {
             if error.kind() == io::ErrorKind::Interrupted {
                 CALLBACK_ERROR
             } else {

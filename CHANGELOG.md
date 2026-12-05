@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Expose scoped mixed buffer and RGBA8 heap leases through an optional C adapter export.
+
 - Allocate a shared D3D12 Tier 2 heap from a mixed buffer and RGBA8 placement plan and retain its budget charge until the consumer confirms retirement.
 
 - Plan buffer and RGBA8 texture placement in a single D3D12 Tier 2 heap.

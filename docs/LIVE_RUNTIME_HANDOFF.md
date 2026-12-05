@@ -42,6 +42,14 @@ The Rust `PersistentSharedBuffer` and C shared buffer handles retain a shader bu
 
 For placed buffers that live across calls, resolve `vuma_adapter_shared_heap_open` and `vuma_adapter_shared_heap_close`. Supply offsets and widths, the named heap and consumer fence, and the pool handle. Keep the returned handle until all work using the heap finishes. Sequence overlapping accesses, release imported heap and resource references, and signal consumer fence 1 before closing. For a scoped heap, use `vuma_adapter_shared_heap_allocate` and apply the same rules within its callback.
 
+On a D3D12 Resource Heap Tier 2 adapter, an independent runtime can resolve
+`vuma_adapter_shared_mixed_heap_allocate` to lease one heap for both buffers
+and single-mip RGBA8 textures. Provide each resource's byte offset and its
+width or texture dimensions. Within the callback, import the named heap and
+create the resources with the submitted descriptions and offsets. Finish all
+GPU access, release the imports, and signal the shared consumer fence to 1
+before returning. Hardware execution through this export remains to be verified.
+
 1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
 2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.
 3. Import the buffer and fences for a submission. Wait for the producer value, record the work, return the buffer to COMMON, and signal the consumer fence to that ready value after GPU completion. Release the imports before calling `vuma_adapter_shared_buffer_reuse`. Store the returned ready value only on success.

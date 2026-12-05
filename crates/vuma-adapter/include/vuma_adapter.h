@@ -180,6 +180,24 @@ typedef struct vuma_shared_heap_request {
 uint32_t vuma_adapter_shared_heap_allocate(uint32_t mode, uint64_t pool,
     const vuma_shared_heap_request* request, vuma_shared_consumer consumer, uintptr_t context);
 
+typedef struct vuma_placed_rgba8_texture {
+    uint64_t offset;
+    uint32_t width;
+    uint32_t height;
+} vuma_placed_rgba8_texture;
+
+typedef struct vuma_shared_mixed_heap_request {
+    vuma_shared_heap_request heap;
+    const vuma_placed_rgba8_texture* textures;
+    size_t texture_count;
+} vuma_shared_mixed_heap_request;
+
+/* Optional ABI 1 export for D3D12 Resource Heap Tier 2. Supply 1..64 buffers
+ * and 1..64 single-mip, non-render-target RGBA8 textures. Use the same
+ * callback and fence contract as vuma_adapter_shared_heap_allocate. */
+uint32_t vuma_adapter_shared_mixed_heap_allocate(uint32_t mode, uint64_t pool,
+    const vuma_shared_mixed_heap_request* request, vuma_shared_consumer consumer, uintptr_t context);
+
 /* Persistent heap. Before close, finish all GPU accesses, release imported
  * resources and heaps, and signal the consumer fence to 1. Close consumes the
  * handle even when retirement fails. Close all heaps before unloading the DLL. */
