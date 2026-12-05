@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Plan placed-buffer widths up to 64 MiB using the D3D12 driver.
+
 - Verify an independent runtime's normal placed-resource entry point on a persistent VUMA heap.
 
 - Verify GPU data inheritance in placed buffers opened through the persistent native heap API.

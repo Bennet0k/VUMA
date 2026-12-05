@@ -1233,7 +1233,7 @@ pub(crate) fn staging_allocation_bytes(worker: &Path, size: usize) -> io::Result
 }
 
 /// Plan a buffer-only D3D12 heap with caller-selected offsets and 4 KiB to
-/// 1 MiB buffer widths. Overlapping ranges count once toward heap capacity.
+/// 64 MiB buffer widths. Overlapping ranges count once toward heap capacity.
 /// The caller must sequence GPU access to aliases and confirm retirement.
 pub fn plan_placed_buffer_heap(
     worker: &Path,
@@ -1244,7 +1244,7 @@ pub fn plan_placed_buffer_heap(
     if placements.is_empty()
         || placements
             .iter()
-            .any(|&(_, width)| !(PAYLOAD_BYTES..=1024 * 1024).contains(&width))
+            .any(|&(_, width)| !(PAYLOAD_BYTES..=64 * 1024 * 1024).contains(&width))
     {
         return Err(invalid());
     }
@@ -2895,6 +2895,11 @@ mod tests {
         let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
         let worker = Path::new(&worker);
         let placements = [(0, 131072), (65536, 131072)];
+        const LARGE: usize = 64 * 1024 * 1024;
+        assert_eq!(
+            plan_placed_buffer_heap(worker, &[(0, LARGE)], LARGE as u64).unwrap(),
+            LARGE as u64
+        );
         let heap_bytes = plan_placed_buffer_heap(worker, &placements, 196608).unwrap();
         assert_eq!(heap_bytes, 196608);
         if let Some(overlap) = std::env::var_os("VUMA_PLACED_OVERLAP_PROBE") {
