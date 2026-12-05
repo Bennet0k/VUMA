@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Packed mixed-heap requests through the C adapter now query sizes and alignments
+in one paired worker process, then open the heap in the allocation worker.
+Per-resource compatibility queries remain available. No timing comparison
+has been collected for the batched path.
+
 The mixed-heap adapter distinguishes unsupported configurations from
 budget denials and other failures. Both admission statuses precede
 publication. The native worker reports an unsupported Tier 2 request

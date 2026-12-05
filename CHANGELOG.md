@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Query all packed mixed-heap resource sizes and alignments in one worker launch for native requests.
+
 - Report unsupported mixed heaps separately from budget denials and hardware failures.
 
 - Give the final queued GPU fence signal a bounded wait before retiring a mixed D3D12 heap.

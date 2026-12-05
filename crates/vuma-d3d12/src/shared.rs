@@ -1415,12 +1415,35 @@ pub fn plan_packed_mixed_heap(
     textures: &[[u32; 2]],
     cap: u64,
 ) -> io::Result<MixedHeapLayout> {
-    if buffers.is_empty() || textures.is_empty() {
+    if buffers.is_empty()
+        || buffers
+            .iter()
+            .any(|width| !(PAYLOAD_BYTES..=64 * 1024 * 1024).contains(width))
+        || textures.is_empty()
+        || textures
+            .iter()
+            .flatten()
+            .any(|size| !(1..=16384).contains(size))
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "expected buffers and textures",
+            "invalid packed mixed heap layout",
         ));
     }
+    let (buffer_info, texture_info) = if buffers.len() <= 64 && textures.len() <= 64 {
+        batch_mixed_placement_info(worker, buffers, textures)?
+    } else {
+        (
+            buffers
+                .iter()
+                .map(|&width| buffer_placement_info(worker, width))
+                .collect::<io::Result<_>>()?,
+            textures
+                .iter()
+                .map(|&dims| rgba8_placement_info(worker, dims))
+                .collect::<io::Result<_>>()?,
+        )
+    };
     let mut end = 0;
     let mut place = |info: PlacementInfo| {
         let offset = info.align_offset(end)?;
@@ -1428,13 +1451,13 @@ pub fn plan_packed_mixed_heap(
         check_heap_cap(end, cap)?;
         Ok::<u64, io::Error>(offset)
     };
-    let buffer_offsets = buffers
-        .iter()
-        .map(|&width| place(buffer_placement_info(worker, width)?))
+    let buffer_offsets = buffer_info
+        .into_iter()
+        .map(&mut place)
         .collect::<io::Result<_>>()?;
-    let texture_offsets = textures
-        .iter()
-        .map(|&dims| place(rgba8_placement_info(worker, dims)?))
+    let texture_offsets = texture_info
+        .into_iter()
+        .map(place)
         .collect::<io::Result<_>>()?;
     // The native worker creates heaps with D3D12's default 64 KiB alignment.
     let bytes = align_placement(end, 64 * 1024)?;
@@ -1444,6 +1467,40 @@ pub fn plan_packed_mixed_heap(
         texture_offsets,
         bytes,
     })
+}
+
+fn batch_mixed_placement_info(
+    worker: &Path,
+    buffers: &[usize],
+    textures: &[[u32; 2]],
+) -> io::Result<(Vec<PlacementInfo>, Vec<PlacementInfo>)> {
+    let mut args = vec![
+        "--mixed-placement-info".to_owned(),
+        buffers.len().to_string(),
+        textures.len().to_string(),
+    ];
+    args.extend(buffers.iter().map(usize::to_string));
+    args.extend(textures.iter().flatten().map(u32::to_string));
+    let reply = run_worker(worker, args, &[])?;
+    if reply == b"unsupported\n" {
+        return Err(mixed_heap_unsupported());
+    }
+
+    let mut lines = reply.split_inclusive(|&byte| byte == b'\n');
+    let mut parse =
+        |minimum| parse_placement_info(lines.next().ok_or_else(invalid_reply)?, minimum);
+    let buffer_info = buffers
+        .iter()
+        .map(|&width| parse(width as u64))
+        .collect::<io::Result<_>>()?;
+    let texture_info = textures
+        .iter()
+        .map(|&[width, height]| parse(u64::from(width) * u64::from(height) * 4))
+        .collect::<io::Result<_>>()?;
+    if lines.next().is_some() {
+        return Err(invalid_reply());
+    }
+    Ok((buffer_info, texture_info))
 }
 
 fn check_heap_cap(bytes: u64, cap: u64) -> io::Result<()> {

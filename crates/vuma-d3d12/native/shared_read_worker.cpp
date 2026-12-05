@@ -379,33 +379,63 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared heap retirement");
 }
 
+static D3D12_RESOURCE_DESC rgba8_placement_desc(UINT64 width, UINT64 height) {
+    if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+        throw std::runtime_error("Invalid placed texture dimensions");
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = static_cast<UINT>(height);
+    desc.DepthOrArraySize = desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    return desc;
+}
+
+static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descriptions) {
+    if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+        throw std::runtime_error("Set mixed placement output binary");
+    const auto hardware = select_hardware();
+    if (!supports_mixed_heap(hardware.device.Get())) {
+        if (std::puts("unsupported") == EOF || std::fflush(stdout) != 0)
+            throw std::runtime_error("Report unsupported mixed heap");
+        return;
+    }
+    for (const auto& desc : descriptions) {
+        const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
+        if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
+            std::printf("%llu %llu\n", info.SizeInBytes, info.Alignment) < 0)
+            throw std::runtime_error("Report mixed placement info");
+    }
+    if (std::fflush(stdout) != 0) throw std::runtime_error("Flush mixed placement info");
+}
+
 int wmain(int argc, wchar_t** argv) {
     try {
         if (argc == 4 && std::wstring_view(argv[1]) == L"--rgba8-placement-info") {
-            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
-                throw std::runtime_error("Set texture placement output binary");
-            const auto width = fence_value(std::wstring_view(argv[2]));
-            const auto height = fence_value(std::wstring_view(argv[3]));
-            if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
-                height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
-                throw std::runtime_error("Invalid placed texture dimensions");
-            const auto hardware = select_hardware();
-            if (!supports_mixed_heap(hardware.device.Get())) {
-                if (std::puts("unsupported") == EOF || std::fflush(stdout) != 0)
-                    throw std::runtime_error("Report unsupported mixed heap");
-                return 0;
+            report_mixed_placement({rgba8_placement_desc(fence_value(std::wstring_view(argv[2])), fence_value(std::wstring_view(argv[3])))});
+            return 0;
+        }
+        if (argc >= 4 && std::wstring_view(argv[1]) == L"--mixed-placement-info") {
+            const auto buffers = fence_value(std::wstring_view(argv[2]));
+            const auto textures = fence_value(std::wstring_view(argv[3]));
+            if (buffers > 64 || textures > 64 || static_cast<UINT64>(argc) != 4 + buffers + 2 * textures)
+                throw std::runtime_error("Invalid mixed placement count");
+            std::vector<D3D12_RESOURCE_DESC> descriptions;
+            descriptions.reserve(static_cast<size_t>(buffers + textures));
+            int arg = 4;
+            for (UINT64 i = 0; i < buffers; ++i) {
+                const auto width = fence_value(std::wstring_view(argv[arg++]));
+                if (width < Payload || width > 64 * 1024 * 1024)
+                    throw std::runtime_error("Invalid placed buffer width");
+                descriptions.push_back(buffer_desc(width, D3D12_RESOURCE_FLAG_NONE));
             }
-            D3D12_RESOURCE_DESC desc{};
-            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-            desc.Width = width;
-            desc.Height = static_cast<UINT>(height);
-            desc.DepthOrArraySize = desc.MipLevels = 1;
-            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-            desc.SampleDesc.Count = 1;
-            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
-            if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
-                std::printf("%llu %llu\n", info.SizeInBytes, info.Alignment) < 0 ||
-                std::fflush(stdout) != 0) throw std::runtime_error("Report texture placement info");
+            for (UINT64 i = 0; i < textures; ++i) {
+                const auto width = fence_value(std::wstring_view(argv[arg++]));
+                const auto height = fence_value(std::wstring_view(argv[arg++]));
+                descriptions.push_back(rgba8_placement_desc(width, height));
+            }
+            report_mixed_placement(descriptions);
             return 0;
         }
         const bool mixed = argc == 6 && std::wstring_view(argv[1]) == L"--allocate-mixed-heap";
