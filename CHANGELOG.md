@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Accept packed mixed-heap buffers below 4 KiB and charge their driver-reported allocation size.
+
 - Query all packed mixed-heap resource sizes and alignments in one worker launch for native requests.
 
 - Report unsupported mixed heaps separately from budget denials and hardware failures.

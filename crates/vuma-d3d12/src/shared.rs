@@ -1408,7 +1408,8 @@ pub fn plan_placed_mixed_heap(
 }
 
 /// Assign consecutive, aligned placements without aliasing. Buffers precede
-/// textures, and offsets preserve the order of each input slice.
+/// textures, and offsets preserve the order of each input slice. Buffer
+/// widths can range from 1 byte to 64 MiB.
 pub fn plan_packed_mixed_heap(
     worker: &Path,
     buffers: &[usize],
@@ -1418,7 +1419,7 @@ pub fn plan_packed_mixed_heap(
     if buffers.is_empty()
         || buffers
             .iter()
-            .any(|width| !(PAYLOAD_BYTES..=64 * 1024 * 1024).contains(width))
+            .any(|width| !(1..=64 * 1024 * 1024).contains(width))
         || textures.is_empty()
         || textures
             .iter()
@@ -1514,7 +1515,7 @@ fn check_heap_cap(bytes: u64, cap: u64) -> io::Result<()> {
 }
 
 fn buffer_placement_info(worker: &Path, width: usize) -> io::Result<PlacementInfo> {
-    if !(PAYLOAD_BYTES..=64 * 1024 * 1024).contains(&width) {
+    if !(1..=64 * 1024 * 1024).contains(&width) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid placed buffer width",

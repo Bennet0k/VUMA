@@ -7,6 +7,9 @@
 #include <cstring>
 #include <string>
 
+constexpr UINT texture_side = 4;
+constexpr UINT upload_bytes = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT * texture_side;
+
 class AdapterModule {
 public:
     explicit AdapterModule(const wchar_t* path) : module(LoadLibraryW(path)) {
@@ -47,10 +50,10 @@ static void use_placed_resources(ID3D12Device* device, const wchar_t* heap_name,
     const auto done = import_object<ID3D12Fence>(device, done_name);
     {
         const auto heap = import_object<ID3D12Heap>(device, heap_name);
-        const auto buffer_shape = buffer_desc(4096, D3D12_RESOURCE_FLAG_NONE);
+        const auto buffer_shape = buffer_desc(upload_bytes, D3D12_RESOURCE_FLAG_NONE);
         D3D12_RESOURCE_DESC texture_shape{};
         texture_shape.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        texture_shape.Width = texture_shape.Height = 16;
+        texture_shape.Width = texture_shape.Height = texture_side;
         texture_shape.DepthOrArraySize = texture_shape.MipLevels = 1;
         texture_shape.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
         texture_shape.SampleDesc.Count = 1;
@@ -62,10 +65,10 @@ static void use_placed_resources(ID3D12Device* device, const wchar_t* heap_name,
 
         const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
             D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, buffer_shape.Width);
-        const D3D12_RANGE empty{0, 0}, written{0, 4096};
+        const D3D12_RANGE empty{0, 0}, written{0, upload_bytes};
         void* mapped = nullptr;
         check(upload->Map(0, &empty, &mapped), "Map texture upload");
-        std::memset(mapped, 0x7f, 4096);
+        std::memset(mapped, 0x7f, upload_bytes);
         upload->Unmap(0, &written);
 
         DirectBatch queue(device);
@@ -127,8 +130,8 @@ int wmain(int argc, wchar_t** argv) {
         const std::wstring heap_wide(heap_name.begin(), heap_name.end());
         const std::wstring done_wide(done_name.begin(), done_name.end());
         constexpr uint64_t cap = 1024 * 1024;
-        const vuma_placed_buffer buffer_request{0, 4096};
-        const vuma_placed_rgba8_texture texture_request{0, 16, 16};
+        const vuma_placed_buffer buffer_request{0, upload_bytes};
+        const vuma_placed_rgba8_texture texture_request{0, texture_side, texture_side};
         const vuma_shared_mixed_heap_request request{
             {name_view(worker), name_view(heap_name), name_view(done_name), &buffer_request, 1, cap},
             &texture_request, 1

@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Packed mixed heaps accept buffers from 1 byte to 64 MiB. The budget and
+offsets use the driver's allocation size and alignment. The example uses
+a 1 KiB placed upload source. Hardware validation of small buffers remains open.
+
 Packed mixed-heap requests through the C adapter now query sizes and alignments
 in one paired worker process, then open the heap in the allocation worker.
 Per-resource compatibility queries remain available. No timing comparison

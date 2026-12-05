@@ -426,7 +426,7 @@ int wmain(int argc, wchar_t** argv) {
             int arg = 4;
             for (UINT64 i = 0; i < buffers; ++i) {
                 const auto width = fence_value(std::wstring_view(argv[arg++]));
-                if (width < Payload || width > 64 * 1024 * 1024)
+                if (width > 64 * 1024 * 1024)
                     throw std::runtime_error("Invalid placed buffer width");
                 descriptions.push_back(buffer_desc(width, D3D12_RESOURCE_FLAG_NONE));
             }
@@ -454,7 +454,8 @@ int wmain(int argc, wchar_t** argv) {
                 throw std::runtime_error("Set allocation size output binary");
             const auto size = fence_value(std::wstring_view(argv[2]));
             const UINT64 max_size = (placement ? 64 : 1) * 1024 * 1024;
-            if (size < Payload || size > max_size) throw std::runtime_error("Invalid shared allocation length");
+            if ((!placement && size < Payload) || size > max_size)
+                throw std::runtime_error("Invalid shared allocation length");
             const auto hardware = select_hardware();
             const auto desc = buffer_desc(size, uav_size ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE);
             const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
