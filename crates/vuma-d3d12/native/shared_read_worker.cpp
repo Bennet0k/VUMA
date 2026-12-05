@@ -56,6 +56,16 @@ static void no_data(const char* protocol, const char* status) {
         throw std::runtime_error("Report shared transfer status");
 }
 
+static UINT64 wait_for_fence(ID3D12Fence* fence, UINT64 expected) {
+    const auto started = GetTickCount64();
+    auto completed = fence->GetCompletedValue();
+    while (completed < expected && GetTickCount64() - started < 250) {
+        Sleep(1);
+        completed = fence->GetCompletedValue();
+    }
+    return completed;
+}
+
 struct CopyResources {
     explicit CopyResources(ID3D12Device* device, UINT64 read_size = Payload)
         : batch(device),
@@ -73,17 +83,12 @@ static void transfer(const Hardware& hardware, CopyResources& copies, const wcha
     const char* protocol = patch ? "VUMA-SHARED-PATCH/1" : (write ? "VUMA-SHARED-WRITE/1" : "VUMA-SHARED-READ/1");
     const auto& device = hardware.device;
     const auto fence = open_shared<ID3D12Fence>(device.Get(), owner_name);
-    auto completed = fence->GetCompletedValue();
-    const auto started = GetTickCount64();
-    while (completed < ready) {
-        if (GetTickCount64() - started >= 250) {
-            no_data(protocol, "not-ready");
-            return;
-        }
-        Sleep(1);
-        completed = fence->GetCompletedValue();
+    const auto completed = wait_for_fence(fence.Get(), ready);
+    if (completed < ready) {
+        no_data(protocol, "not-ready");
+        return;
     }
-    if (completed < ready || completed == UINT64_MAX) throw std::runtime_error("Invalid owner fence completion");
+    if (completed == UINT64_MAX) throw std::runtime_error("Invalid owner fence completion");
     ComPtr<ID3D12Fence> returned;
     if (write) {
         if (completed != ready || std::wstring_view(owner_name) == return_name)
@@ -365,7 +370,10 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
         std::fflush(stdout) != 0) throw std::runtime_error("Report VUMA shared heap");
     if (std::fgetc(stdin) != EOF || std::ferror(stdin))
         throw std::runtime_error("Unexpected shared heap input");
-    if (std::puts(done->GetCompletedValue() == 1 ? "retired 1" : "consumer-incomplete") == EOF ||
+    // A runtime can queue its final signal immediately before requesting close.
+    // Keep ownership during the wait and accept only the exact retirement value.
+    const auto completed = mixed ? wait_for_fence(done.Get(), 1) : done->GetCompletedValue();
+    if (std::puts(completed == 1 ? "retired 1" : "consumer-incomplete") == EOF ||
         std::fflush(stdout) != 0) throw std::runtime_error("Report shared heap retirement");
 }
 

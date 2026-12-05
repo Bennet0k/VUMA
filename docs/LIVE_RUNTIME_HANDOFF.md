@@ -69,6 +69,11 @@ success use the returned offsets to create placed resources, in buffer order
 followed by texture order. Retire the heap through the same shared fence and
 close call. Use explicit offsets for layouts that require aliasing.
 
+The mixed-heap worker gives a pending final consumer fence signal up to
+250 ms to arrive after close begins. It releases the budget only for fence
+value 1. Keep the existing runtime completion wait on critical paths where a
+longer GPU submission could exceed that interval.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue

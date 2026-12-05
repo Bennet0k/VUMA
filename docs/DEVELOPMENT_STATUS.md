@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The mixed-heap worker now waits briefly for the last queued GPU signal
+when closing a lease. An exact signal releases the budget. A timeout or
+unexpected fence value keeps the charge. Hardware verification remains open.
+
 Physical D3D12 workers can select the adapter by the device LUID supplied
 by their parent process. The worker build covers the selection code.
 Matching a live runtime device on a multi-adapter system remains to be verified.

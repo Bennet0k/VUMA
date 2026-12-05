@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Give the final queued GPU fence signal a bounded wait before retiring a mixed D3D12 heap.
+
 - Allow physical D3D12 workers to select the same adapter by LUID as an independent runtime.
 
 - Add a native integration example that submits work using a buffer and texture placed in one VUMA heap.
