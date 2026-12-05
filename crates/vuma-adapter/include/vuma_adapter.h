@@ -221,6 +221,10 @@ uint32_t vuma_adapter_shared_packed_mixed_heap_open(uint64_t pool,
     const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes,
     uint64_t* offsets, size_t offset_capacity);
 uint32_t vuma_adapter_shared_heap_close(uint64_t handle);
+/* VUMA_BUSY leaves a pending heap live for a later retry. A probe failure
+ * leaves it live as well. If the fence confirms retirement, the normal
+ * consuming close begins. Serialize retirement calls for the same handle. */
+uint32_t vuma_adapter_shared_heap_try_close(uint64_t handle);
 
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;

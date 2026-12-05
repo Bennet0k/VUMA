@@ -569,8 +569,27 @@ pub struct SharedAllocationPool {
 pub struct PersistentPlacedHeap {
     lifetime: std::sync::mpsc::Sender<()>,
     thread: std::thread::JoinHandle<io::Result<()>>,
+    retirement_probe: HeapRetirementProbe,
     pub bytes: u64,
     pub debug_layer: bool,
+}
+
+/// Checks a live heap's consumer fence without asking the owner to exit.
+#[derive(Clone)]
+pub struct HeapRetirementProbe {
+    worker: std::path::PathBuf,
+    fence: String,
+}
+
+impl HeapRetirementProbe {
+    pub fn is_ready(&self) -> io::Result<bool> {
+        let reply = run_worker(&self.worker, ["--heap-retirement-status", &self.fence], &[])?;
+        match reply.as_slice() {
+            b"ready\n" => Ok(true),
+            b"pending\n" => Ok(false),
+            _ => Err(invalid_reply()),
+        }
+    }
 }
 
 /// Non-overlapping offsets in the order of the requested resources.
@@ -664,6 +683,10 @@ impl PersistentPlacedHeap {
     ) -> io::Result<Self> {
         let worker = worker.to_owned();
         let [heap, consumer] = names.map(str::to_owned);
+        let retirement_probe = HeapRetirementProbe {
+            worker: worker.clone(),
+            fence: consumer.clone(),
+        };
         let (lifetime, wait_for_close) = std::sync::mpsc::channel();
         let (published, receipt) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new().spawn(move || {
@@ -697,6 +720,7 @@ impl PersistentPlacedHeap {
             Ok((bytes, debug_layer)) => Ok(Self {
                 lifetime,
                 thread,
+                retirement_probe,
                 bytes,
                 debug_layer,
             }),
@@ -705,6 +729,10 @@ impl PersistentPlacedHeap {
                 _ => Err(invalid_reply()),
             },
         }
+    }
+
+    pub fn retirement_probe(&self) -> HeapRetirementProbe {
+        self.retirement_probe.clone()
     }
 
     /// Request retirement and wait for confirmation. A missing GPU signal

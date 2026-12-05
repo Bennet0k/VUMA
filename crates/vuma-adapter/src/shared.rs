@@ -76,7 +76,7 @@ pub extern "C" fn vuma_adapter_shared_pool_close(handle: u64) -> u32 {
         let mut pools = SHARED_POOLS.lock().map_err(|_| super::PANIC)?;
         let pool = pools.get(&handle).ok_or(INVALID_ARGUMENT)?;
         if Arc::strong_count(pool) != 1 || pool.used_bytes() != 0 {
-            return Err(6);
+            return Err(BUSY);
         }
         pools.remove(&handle);
         Ok(())
@@ -115,6 +115,7 @@ mod persistent_pool_tests {
     }
 }
 
+const BUSY: u32 = 6;
 const BUDGET_DENIED: u32 = 7;
 const CALLBACK_ERROR: u32 = 8;
 const UNSUPPORTED: u32 = 9;
@@ -268,7 +269,7 @@ pub extern "C" fn vuma_adapter_shared_buffer_close(handle: u64) -> u32 {
             let mut buffers = PERSISTENT_BUFFERS.lock().map_err(|_| super::PANIC)?;
             let entry = buffers.get(&handle).ok_or(INVALID_ARGUMENT)?;
             if Arc::strong_count(entry) != 1 {
-                return Err(6);
+                return Err(BUSY);
             }
             buffers.remove(&handle).ok_or(INVALID_ARGUMENT)?
         };
@@ -732,13 +733,32 @@ unsafe fn open_heap(
 /// Retire the heap. This consumes the handle even if confirmation fails.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_heap_close(handle: u64) -> u32 {
+    status(catch_unwind(|| retire_heap(handle)))
+}
+
+fn retire_heap(handle: u64) -> Result<(), u32> {
+    let lease = PERSISTENT_HEAPS
+        .lock()
+        .map_err(|_| super::PANIC)?
+        .remove(&handle)
+        .ok_or(INVALID_ARGUMENT)?;
+    lease.retire().map_err(persistent_error)
+}
+
+/// Keep the heap live while the consumer fence is pending.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_heap_try_close(handle: u64) -> u32 {
     status(catch_unwind(|| {
-        let lease = PERSISTENT_HEAPS
+        let probe = PERSISTENT_HEAPS
             .lock()
             .map_err(|_| super::PANIC)?
-            .remove(&handle)
-            .ok_or(INVALID_ARGUMENT)?;
-        lease.retire().map_err(persistent_error)
+            .get(&handle)
+            .ok_or(INVALID_ARGUMENT)?
+            .retirement_probe();
+        if !probe.is_ready().map_err(persistent_error)? {
+            return Err(BUSY);
+        }
+        retire_heap(handle)
     }))
 }
 

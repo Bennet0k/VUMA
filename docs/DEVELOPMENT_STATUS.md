@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The C adapter offers a retryable heap close for a pending fence. It keeps
+the owner alive and charged until the fence can be confirmed. Hardware
+verification of this shutdown path remains open.
+
 Packed mixed heaps accept buffers from 1 byte to 64 MiB. The budget and
 offsets use the driver's allocation size and alignment. The example uses
 a 1 KiB placed upload source. Hardware validation of small buffers remains open.

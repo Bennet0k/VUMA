@@ -412,6 +412,18 @@ static void report_mixed_placement(const std::vector<D3D12_RESOURCE_DESC>& descr
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--heap-retirement-status") {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set heap retirement output binary");
+            const auto hardware = select_hardware();
+            const auto fence = open_shared<ID3D12Fence>(hardware.device.Get(), argv[2]);
+            const auto completed = fence->GetCompletedValue();
+            if (completed > 1 || FAILED(hardware.device->GetDeviceRemovedReason()))
+                throw std::runtime_error("Invalid shared heap retirement fence");
+            if (std::puts(completed == 1 ? "ready" : "pending") == EOF || std::fflush(stdout) != 0)
+                throw std::runtime_error("Report heap retirement status");
+            return 0;
+        }
         if (argc == 4 && std::wstring_view(argv[1]) == L"--rgba8-placement-info") {
             report_mixed_placement({rgba8_placement_desc(fence_value(std::wstring_view(argv[2])), fence_value(std::wstring_view(argv[3])))});
             return 0;

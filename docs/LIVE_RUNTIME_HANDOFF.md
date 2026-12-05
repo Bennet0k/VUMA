@@ -80,6 +80,12 @@ The mixed-heap worker gives a pending final consumer fence signal up to
 value 1. Keep the existing runtime completion wait on critical paths where a
 longer GPU submission could exceed that interval.
 
+For asynchronous shutdown, release the imports and resolve
+`vuma_adapter_shared_heap_try_close`. A busy reply leaves the handle
+and its budget charge live. Retry once the runtime has evidence the final
+signal completed. After the probe confirms the signal, the ordinary
+consuming close runs.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue
