@@ -228,9 +228,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 ## Boundaries and next checkpoint
 
 The Rust D3D12 backend can reserve a buffer heap upfront and assign offsets
-as allocation requests arrive. Offsets stay reserved until the whole heap
-retires. Exposing runtime calls for this allocator and reclaiming individual
-regions after their GPU fences remain open.
+as allocation requests arrive. The C adapter exposes open and placement
+calls and uses the existing heap close operations. Offsets stay reserved
+until the whole heap retires. Runtime adoption and reclamation of individual
+regions remain open.
 
 Packed admission checks a logical size lower bound against the request cap
 and current pool headroom before starting the placement worker. The final

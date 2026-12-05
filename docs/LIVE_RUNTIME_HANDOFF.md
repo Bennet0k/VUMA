@@ -99,6 +99,13 @@ charges and available bytes in one call. Available bytes are advisory
 because concurrent reservations or an updated cap can change the next
 admission result.
 
+To assign buffer offsets as the runtime encounters new allocations, use
+`vuma_adapter_shared_buffer_arena_open` and
+`vuma_adapter_shared_buffer_arena_place`. Open the named heap once, then
+create each buffer at its returned offset. Stop placing buffers before
+signaling the final consumer fence and close through the existing heap
+functions. The whole reserved capacity counts toward the pool budget.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue

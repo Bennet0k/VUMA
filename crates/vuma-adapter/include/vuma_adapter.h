@@ -239,6 +239,15 @@ uint32_t vuma_adapter_shared_heap_close(uint64_t handle);
  * consuming close begins. Serialize retirement calls for the same handle
  * and use the worker paired with this adapter. */
 uint32_t vuma_adapter_shared_heap_try_close(uint64_t handle);
+/* Open a buffer heap whose offsets are assigned on demand. Set request count
+ * to zero, placements to NULL, and bytes to a nonzero multiple of 64 KiB.
+ * The full heap is charged to the pool. Offsets stay reserved until close.
+ * Stop requesting offsets before signaling the consumer fence and close
+ * with the same shared heap functions. A close racing an active placement
+ * returns VUMA_BUSY and keeps the handle live. */
+uint32_t vuma_adapter_shared_buffer_arena_open(uint64_t pool,
+    const vuma_shared_heap_request* request, uint64_t bytes, uint64_t* handle);
+uint32_t vuma_adapter_shared_buffer_arena_place(uint64_t handle, uint64_t width, uint64_t* offset);
 
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;

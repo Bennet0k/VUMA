@@ -16,13 +16,20 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
-use vuma_d3d12::shared::{PersistentPlacedHeap, PersistentSharedBuffer, SharedAllocationPool};
+use vuma_d3d12::shared::{
+    PersistentPlacedHeap, PersistentSharedBuffer, PlacedBufferArena, SharedAllocationPool,
+};
 
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
 static SHARED_POOLS: Mutex<BTreeMap<u64, Arc<SharedAllocationPool>>> = Mutex::new(BTreeMap::new());
 static NEXT_BUFFER: AtomicU64 = AtomicU64::new(1);
 static NEXT_HEAP: AtomicU64 = AtomicU64::new(1);
-static PERSISTENT_HEAPS: Mutex<BTreeMap<u64, PersistentPlacedHeap>> = Mutex::new(BTreeMap::new());
+enum NativeHeap {
+    Fixed(PersistentPlacedHeap),
+    Arena(Arc<Mutex<PlacedBufferArena>>),
+}
+
+static PERSISTENT_HEAPS: Mutex<BTreeMap<u64, NativeHeap>> = Mutex::new(BTreeMap::new());
 static PERSISTENT_BUFFERS: Mutex<BTreeMap<u64, Arc<Mutex<PersistentSharedBuffer>>>> =
     Mutex::new(BTreeMap::new());
 
@@ -767,7 +774,7 @@ unsafe fn open_heap(
         PERSISTENT_HEAPS
             .lock()
             .map_err(|_| super::PANIC)?
-            .insert(id, lease);
+            .insert(id, NativeHeap::Fixed(lease));
         // SAFETY: the caller provides disjoint aligned writable outputs.
         unsafe {
             handle.write(id);
@@ -794,28 +801,130 @@ pub extern "C" fn vuma_adapter_shared_heap_close(handle: u64) -> u32 {
 }
 
 fn retire_heap(handle: u64) -> Result<(), u32> {
-    let lease = PERSISTENT_HEAPS
-        .lock()
-        .map_err(|_| super::PANIC)?
-        .remove(&handle)
-        .ok_or(INVALID_ARGUMENT)?;
-    lease.retire().map_err(persistent_error)
+    let heap = {
+        let mut heaps = PERSISTENT_HEAPS.lock().map_err(|_| super::PANIC)?;
+        if let Some(NativeHeap::Arena(arena)) = heaps.get(&handle) {
+            if Arc::strong_count(arena) != 1 {
+                return Err(BUSY);
+            }
+        }
+        heaps.remove(&handle).ok_or(INVALID_ARGUMENT)?
+    };
+    match heap {
+        NativeHeap::Fixed(lease) => lease.retire(),
+        NativeHeap::Arena(arena) => Arc::into_inner(arena)
+            .expect("exclusive arena removed from registry")
+            .into_inner()
+            .map_err(|_| super::PANIC)?
+            .retire(),
+    }
+    .map_err(persistent_error)
 }
 
 /// Keep the heap live while the consumer fence is pending.
 #[unsafe(no_mangle)]
 pub extern "C" fn vuma_adapter_shared_heap_try_close(handle: u64) -> u32 {
     status(catch_unwind(|| {
-        let probe = PERSISTENT_HEAPS
-            .lock()
-            .map_err(|_| super::PANIC)?
-            .get(&handle)
-            .ok_or(INVALID_ARGUMENT)?
-            .retirement_probe();
+        let probe = {
+            let heaps = PERSISTENT_HEAPS.lock().map_err(|_| super::PANIC)?;
+            match heaps.get(&handle).ok_or(INVALID_ARGUMENT)? {
+                NativeHeap::Fixed(lease) => lease.retirement_probe(),
+                NativeHeap::Arena(arena) => arena
+                    .try_lock()
+                    .map_err(|error| match error {
+                        std::sync::TryLockError::WouldBlock => BUSY,
+                        std::sync::TryLockError::Poisoned(_) => super::PANIC,
+                    })?
+                    .retirement_probe(),
+            }
+        };
         if !probe.is_ready().map_err(persistent_error)? {
             return Err(BUSY);
         }
         retire_heap(handle)
+    }))
+}
+
+/// Open a heap for incrementally placed buffers.
+///
+/// # Safety
+/// The request and referenced names must be aligned, initialized and readable.
+/// The output must be aligned, writable, and disjoint from all inputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_open(
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    bytes: u64,
+    handle: *mut u64,
+) -> u32 {
+    if request.is_null() || !request.is_aligned() || handle.is_null() || !handle.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        // SAFETY: the caller keeps the initialized request readable.
+        let request = unsafe { &*request };
+        if request.count != 0 {
+            return Err(INVALID_ARGUMENT);
+        }
+        // SAFETY: the caller keeps all referenced name ranges readable.
+        let request = unsafe { OwnedHeapRequest::copy(request, true) }?;
+        let pool = SHARED_POOLS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .get(&pool_handle)
+            .cloned()
+            .ok_or(INVALID_ARGUMENT)?;
+        let id = NEXT_HEAP
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| super::MEMORY_ERROR)?;
+        let arena = PlacedBufferArena::open(
+            pool,
+            Path::new(&request.worker),
+            [&request.heap, &request.done],
+            bytes,
+            request.cap,
+        )
+        .map_err(persistent_error)?;
+        PERSISTENT_HEAPS
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .insert(id, NativeHeap::Arena(Arc::new(Mutex::new(arena))));
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { handle.write(id) };
+        Ok(())
+    }))
+}
+
+/// Assign an offset to a new buffer in an open arena.
+///
+/// # Safety
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_place(
+    handle: u64,
+    width: u64,
+    offset: *mut u64,
+) -> u32 {
+    if offset.is_null() || !offset.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let arena = {
+            let heaps = PERSISTENT_HEAPS.lock().map_err(|_| super::PANIC)?;
+            match heaps.get(&handle) {
+                Some(NativeHeap::Arena(arena)) => Arc::clone(arena),
+                _ => return Err(INVALID_ARGUMENT),
+            }
+        };
+        let width = usize::try_from(width).map_err(|_| INVALID_ARGUMENT)?;
+        let value = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .place_buffer(width)
+            .map_err(persistent_error)?;
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { offset.write(value) };
+        Ok(())
     }))
 }
 
