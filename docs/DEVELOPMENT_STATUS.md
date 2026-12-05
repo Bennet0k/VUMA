@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+Tracked placement now reclaims completed queued ranges using the fence
+value it already reads. The native example relies on this behavior when it
+requests its second buffer. Hardware verification remains deferred.
+
 The reusable buffer arena collects queued ranges in one fence query.
 A CPU test checks that unqueued and pending ranges stay live even when
 other ranges return to the allocator. GPU verification remains deferred.

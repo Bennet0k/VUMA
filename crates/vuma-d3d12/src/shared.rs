@@ -626,6 +626,7 @@ pub struct PlacedBufferArena {
     lease: PersistentPlacedHeap,
     ranges: BTreeMap<u64, ArenaRange>,
     reserved: u64,
+    pending_releases: u64,
     reusable: bool,
     last_reserved_fence: u64,
 }
@@ -697,6 +698,7 @@ impl PlacedBufferArena {
             lease: PersistentPlacedHeap::start(pool, worker, names, command, bytes, cap)?,
             ranges: BTreeMap::new(),
             reserved: 0,
+            pending_releases: 0,
             reusable,
             last_reserved_fence: 0,
         })
@@ -716,6 +718,7 @@ impl PlacedBufferArena {
 
     /// Place a buffer whose range can later be returned independently.
     pub fn place_tracked_buffer(&mut self, width: usize) -> io::Result<ArenaBuffer> {
+        validate_placed_buffer_width(width)?;
         if !self.reusable {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -729,6 +732,7 @@ impl PlacedBufferArena {
                 "arena already signaled final retirement",
             ));
         }
+        self.collect_observed_ranges(observed);
         self.place_range(width, observed)
     }
 
@@ -804,13 +808,16 @@ impl PlacedBufferArena {
             .get_mut(&buffer.offset)
             .filter(|range| range.id == buffer.id && range.retirement_fence.is_some())
             .ok_or_else(invalid_placement_offset)?;
-        range.queued_for_release = true;
+        if !range.queued_for_release {
+            range.queued_for_release = true;
+            self.pending_releases += 1;
+        }
         Ok(())
     }
 
     /// Return all deferred ranges covered by one observed consumer fence value.
     pub fn collect_completed_buffers(&mut self) -> io::Result<u64> {
-        if !self.ranges.values().any(|range| range.queued_for_release) {
+        if self.pending_releases == 0 {
             return Ok(0);
         }
         let observed = self.lease.fence_value()?;
@@ -820,9 +827,17 @@ impl PlacedBufferArena {
                 "arena already signaled final retirement",
             ));
         }
+        Ok(self.collect_observed_ranges(observed))
+    }
+
+    fn collect_observed_ranges(&mut self, observed: u64) -> u64 {
+        if self.pending_releases == 0 {
+            return 0;
+        }
         let (count, bytes) = collect_arena_ranges(&mut self.ranges, observed);
         self.reserved -= bytes;
-        Ok(count)
+        self.pending_releases -= count;
+        count
     }
 
     /// Return a tracked range after releasing all references and ordering all
@@ -860,6 +875,7 @@ impl PlacedBufferArena {
             ));
         }
         self.reserved -= range.bytes;
+        self.pending_releases -= u64::from(range.queued_for_release);
         self.ranges.remove(&buffer.offset);
         Ok(())
     }

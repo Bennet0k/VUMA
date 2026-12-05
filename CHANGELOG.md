@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Reclaim completed queued ranges automatically when placing a new tracked buffer.
+
 - Collect multiple retired buffer ranges with one consumer fence query.
 
 - Assign per-buffer retirement signal values and validate them on release.

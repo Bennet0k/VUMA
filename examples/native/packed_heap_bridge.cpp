@@ -246,9 +246,11 @@ static bool run_reusable_buffers(const Hardware& hardware, const AdapterModule& 
                 readback->Unmap(0, &empty);
                 check(done->Signal(fence), "Signal completed VUMA buffer use");
                 require_status(defer_release(arena, range), "Queue tracked VUMA range for return");
-                uint64_t collected = 0;
-                require_status(collect(arena, &collected), "Collect completed VUMA ranges");
-                if (collected != 1) throw std::runtime_error("VUMA did not return the completed range");
+                if (submission != 0) {
+                    uint64_t collected = 0;
+                    require_status(collect(arena, &collected), "Collect final VUMA range");
+                    if (collected != 1) throw std::runtime_error("VUMA did not return the completed range");
+                }
                 previous = range;
                 previous_fence = fence;
             }
