@@ -361,6 +361,36 @@ static void allocate_shared_heap(const Hardware& hardware, UINT64 bytes, UINT64 
 
 int wmain(int argc, wchar_t** argv) {
     try {
+        if (argc == 4 && std::wstring_view(argv[1]) == L"--rgba8-placement-info") {
+            if (_setmode(_fileno(stdout), _O_BINARY) < 0)
+                throw std::runtime_error("Set texture placement output binary");
+            const auto width = fence_value(std::wstring_view(argv[2]));
+            const auto height = fence_value(std::wstring_view(argv[3]));
+            if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+                height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+                throw std::runtime_error("Invalid placed texture dimensions");
+            const auto hardware = select_hardware();
+            D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+            check(hardware.device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options,
+                                                       sizeof(options)), "Query resource heap tier");
+            if (options.ResourceHeapTier != D3D12_RESOURCE_HEAP_TIER_2) {
+                if (std::puts("unsupported") == EOF || std::fflush(stdout) != 0)
+                    throw std::runtime_error("Report unsupported mixed heap");
+                return 0;
+            }
+            D3D12_RESOURCE_DESC desc{};
+            desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+            desc.Width = width;
+            desc.Height = static_cast<UINT>(height);
+            desc.DepthOrArraySize = desc.MipLevels = 1;
+            desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            const auto info = hardware.device->GetResourceAllocationInfo(0, 1, &desc);
+            if (!info.SizeInBytes || info.SizeInBytes == UINT64_MAX ||
+                std::printf("%llu %llu\n", info.SizeInBytes, info.Alignment) < 0 ||
+                std::fflush(stdout) != 0) throw std::runtime_error("Report texture placement info");
+            return 0;
+        }
         if (argc == 6 && std::wstring_view(argv[1]) == L"--allocate-heap") {
             if (_setmode(_fileno(stdout), _O_BINARY) < 0)
                 throw std::runtime_error("Set shared heap output binary");

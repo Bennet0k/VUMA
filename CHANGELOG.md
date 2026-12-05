@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Plan buffer and RGBA8 texture placement in a single D3D12 Tier 2 heap.
+
 - Verify allocation, tail aliasing, and retirement of a persistent 64 MiB D3D12 heap through the C adapter.
 
 - Plan placed-buffer widths up to 64 MiB using the D3D12 driver.

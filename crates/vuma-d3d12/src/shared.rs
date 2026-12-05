@@ -1251,21 +1251,7 @@ pub fn plan_placed_buffer_heap(
     let mut heap_size = 0;
     for &(offset, width) in placements {
         let reply = run_worker(worker, ["--placement-info", &width.to_string()], &[])?;
-        let text = std::str::from_utf8(&reply).map_err(|_| invalid_reply())?;
-        let (bytes, alignment) = text
-            .strip_suffix('\n')
-            .and_then(|line| line.split_once(' '))
-            .ok_or_else(invalid_reply)?;
-        let bytes = bytes.parse::<u64>().map_err(|_| invalid_reply())?;
-        let alignment = alignment.parse::<u64>().map_err(|_| invalid_reply())?;
-        if !alignment.is_power_of_two() || bytes < width as u64 || !bytes.is_multiple_of(alignment)
-        {
-            return Err(invalid_reply());
-        }
-        if !offset.is_multiple_of(alignment) {
-            return Err(invalid());
-        }
-        heap_size = heap_size.max(offset.checked_add(bytes).ok_or_else(invalid)?);
+        heap_size = heap_size.max(placed_end(&reply, offset, width as u64)?);
     }
     if heap_size > cap {
         return Err(io::Error::new(
@@ -1274,6 +1260,79 @@ pub fn plan_placed_buffer_heap(
         ));
     }
     Ok(heap_size)
+}
+
+/// Plan one heap containing buffers and single-mip, non-render-target RGBA8
+/// textures on a Tier 2 adapter. The caller supplies the offsets and must
+/// sequence access and initialize overlapping resources appropriately.
+pub fn plan_placed_mixed_heap(
+    worker: &Path,
+    buffers: &[(u64, usize)],
+    textures: &[(u64, [u32; 2])],
+    cap: u64,
+) -> io::Result<u64> {
+    if textures.is_empty()
+        || textures
+            .iter()
+            .any(|&(_, dims)| dims.into_iter().any(|size| !(1..=16384).contains(&size)))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid placed texture layout",
+        ));
+    }
+    let mut size = plan_placed_buffer_heap(worker, buffers, cap)?;
+    for &(offset, [width, height]) in textures {
+        let reply = run_worker(
+            worker,
+            [
+                "--rgba8-placement-info",
+                &width.to_string(),
+                &height.to_string(),
+            ],
+            &[],
+        )?;
+        if reply == b"unsupported\n" {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "mixed heaps require D3D12 Resource Heap Tier 2",
+            ));
+        }
+        size = size.max(placed_end(
+            &reply,
+            offset,
+            u64::from(width) * u64::from(height) * 4,
+        )?);
+        if size > cap {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "placed mixed heap exceeds cap",
+            ));
+        }
+    }
+    Ok(size)
+}
+
+fn placed_end(reply: &[u8], offset: u64, minimum: u64) -> io::Result<u64> {
+    let text = std::str::from_utf8(reply).map_err(|_| invalid_reply())?;
+    let (bytes, alignment) = text
+        .strip_suffix('\n')
+        .and_then(|line| line.split_once(' '))
+        .ok_or_else(invalid_reply)?;
+    let bytes = bytes.parse::<u64>().map_err(|_| invalid_reply())?;
+    let alignment = alignment.parse::<u64>().map_err(|_| invalid_reply())?;
+    if !alignment.is_power_of_two() || bytes < minimum || !bytes.is_multiple_of(alignment) {
+        return Err(invalid_reply());
+    }
+    offset
+        .checked_add(bytes)
+        .filter(|_| offset.is_multiple_of(alignment))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid placed resource offset",
+            )
+        })
 }
 
 fn probe_shared_allocation(worker: &Path, size: usize, access: MigrationAccess) -> io::Result<u64> {
@@ -2895,6 +2954,24 @@ mod tests {
         let worker = std::env::var_os("VUMA_SHARED_WORKER").unwrap();
         let worker = Path::new(&worker);
         let placements = [(0, 131072), (65536, 131072)];
+        let buffers = [(0, 65536)];
+        let textures = [(65536, [32, 32])];
+        match plan_placed_mixed_heap(worker, &buffers, &textures, u64::MAX) {
+            Ok(bytes) => {
+                assert!(bytes >= 65536 + 32 * 32 * 4);
+                assert_eq!(
+                    plan_placed_mixed_heap(worker, &buffers, &textures, bytes - 1)
+                        .unwrap_err()
+                        .kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                println!("VUMA mixed heap plan | heap_bytes={bytes} | smaller_cap_denied");
+            }
+            Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                println!("VUMA mixed heap plan | skipped | Resource Heap Tier 2 unavailable");
+            }
+            Err(error) => panic!("mixed heap planning failed: {error}"),
+        }
         const LARGE: usize = 64 * 1024 * 1024;
         assert_eq!(
             plan_placed_buffer_heap(worker, &[(0, LARGE)], LARGE as u64).unwrap(),
