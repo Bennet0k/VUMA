@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Check the same RGBA8 texture round trip in both allocation paths of the native example.
+
 - Expose a consistent shared-pool budget snapshot to native runtimes.
 
 - Check a pending retirement fence in the worker that owns the heap.

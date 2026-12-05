@@ -55,15 +55,35 @@ static D3D12_RESOURCE_DESC texture_description() {
     return desc;
 }
 
-static void upload_texture(const Hardware& hardware, ID3D12Resource* copy_buffer, ID3D12Resource* texture) {
+static bool round_trip_texture(const Hardware& hardware, ID3D12Resource* copy_buffer, ID3D12Resource* texture) {
     auto* device = hardware.device.Get();
     const auto texture_shape = texture->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+    UINT rows = 0;
+    UINT64 row_bytes = 0, staging_bytes = 0;
+    device->GetCopyableFootprints(&texture_shape, 0, 1, 0, &footprint, &rows, &row_bytes, &staging_bytes);
+    constexpr size_t pixel_row_bytes = texture_side * 4;
+    if (rows != texture_side || row_bytes != pixel_row_bytes || staging_bytes > upload_bytes ||
+        footprint.Offset != 0 || footprint.Footprint.RowPitch < pixel_row_bytes ||
+        UINT64{rows - 1} * footprint.Footprint.RowPitch + row_bytes > staging_bytes)
+        throw std::runtime_error("Unexpected RGBA8 copy footprint");
+
+    std::array<std::array<uint8_t, pixel_row_bytes>, texture_side> expected{};
+    for (size_t y = 0; y < expected.size(); ++y)
+        for (size_t x = 0; x < expected[y].size(); ++x)
+            expected[y][x] = static_cast<uint8_t>(y * 41 + x * 7);
     const auto upload = buffer(device, D3D12_HEAP_TYPE_UPLOAD,
         D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE, upload_bytes);
+    const auto readback = buffer(device, D3D12_HEAP_TYPE_READBACK,
+        D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE, staging_bytes);
     const D3D12_RANGE empty{0, 0}, written{0, upload_bytes};
     void* mapped = nullptr;
     check(upload->Map(0, &empty, &mapped), "Map texture upload");
-    std::memset(mapped, 0x7f, upload_bytes);
+    std::memset(mapped, 0, upload_bytes);
+    for (size_t row = 0; row < expected.size(); ++row) {
+        auto* start = static_cast<uint8_t*>(mapped) + row * footprint.Footprint.RowPitch;
+        std::memcpy(start, expected[row].data(), pixel_row_bytes);
+    }
     upload->Unmap(0, &written);
 
     DirectBatch queue(device);
@@ -77,24 +97,38 @@ static void upload_texture(const Hardware& hardware, ID3D12Resource* copy_buffer
     D3D12_TEXTURE_COPY_LOCATION source{};
     source.pResource = copy_buffer;
     source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    device->GetCopyableFootprints(&texture_shape, 0, 1, 0,
-                                 &source.PlacedFootprint, nullptr, nullptr, nullptr);
+    source.PlacedFootprint = footprint;
     D3D12_TEXTURE_COPY_LOCATION destination{};
     destination.pResource = texture;
     destination.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     transition(list, copy_buffer, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE);
     transition(list, texture, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
     list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
-    transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    transition(list, texture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    auto readback_location = source;
+    readback_location.pResource = readback.Get();
+    list->CopyTextureRegion(&readback_location, 0, 0, 0, &destination, nullptr);
+    transition(list, texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     transition(list, copy_buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
     queue.finish();
     if (hardware.debug_layer) validate_debug_messages(device);
+
+    const D3D12_RANGE read_range{0, static_cast<SIZE_T>(staging_bytes)};
+    check(readback->Map(0, &read_range, &mapped), "Map texture readback");
+    bool matches = true;
+    for (size_t row = 0; row < expected.size() && matches; ++row) {
+        const auto* start = static_cast<const uint8_t*>(mapped) + row * footprint.Footprint.RowPitch;
+        matches = std::memcmp(start, expected[row].data(), pixel_row_bytes) == 0;
+    }
+    readback->Unmap(0, &empty);
+    return matches;
 }
 
-static void use_placed_resources(const Hardware& hardware, const wchar_t* heap_name,
+static bool use_placed_resources(const Hardware& hardware, const wchar_t* heap_name,
                                  const wchar_t* done_name, const std::array<uint64_t, 2>& offsets) {
     auto* device = hardware.device.Get();
     const auto done = import_object<ID3D12Fence>(device, done_name);
+    bool matches;
     {
         const auto heap = import_object<ID3D12Heap>(device, heap_name);
         const auto buffer_shape = buffer_desc(upload_bytes, D3D12_RESOURCE_FLAG_NONE);
@@ -104,12 +138,13 @@ static void use_placed_resources(const Hardware& hardware, const wchar_t* heap_n
               D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_buffer)), "Place buffer");
         check(device->CreatePlacedResource(heap.Get(), offsets[1], &texture_shape,
               D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&placed_texture)), "Place texture");
-        upload_texture(hardware, placed_buffer.Get(), placed_texture.Get());
+        matches = round_trip_texture(hardware, placed_buffer.Get(), placed_texture.Get());
     }
     check(done->Signal(1), "Confirm VUMA heap retirement");
+    return matches;
 }
 
-static void use_runtime_allocations(const Hardware& hardware) {
+static bool use_runtime_allocations(const Hardware& hardware) {
     auto* device = hardware.device.Get();
     const auto copy_buffer = buffer(device, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                    D3D12_RESOURCE_FLAG_NONE, upload_bytes);
@@ -120,7 +155,7 @@ static void use_runtime_allocations(const Hardware& hardware) {
     ComPtr<ID3D12Resource> texture;
     check(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
           D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&texture)), "Allocate fallback texture");
-    upload_texture(hardware, copy_buffer.Get(), texture.Get());
+    return round_trip_texture(hardware, copy_buffer.Get(), texture.Get());
 }
 
 static void require_status(uint32_t status, const char* operation) {
@@ -170,13 +205,14 @@ int wmain(int argc, wchar_t** argv) {
         const auto admission = open(pool, &request, &handle, &bytes, offsets.data(), offsets.size());
         if (allow_fallback && (admission == VUMA_UNSUPPORTED || admission == VUMA_BUDGET_DENIED)) {
             require_status(pool_close(pool), "Close unused VUMA pool");
-            use_runtime_allocations(hardware);
-            std::printf("Used runtime allocations after VUMA admission status %u\n", admission);
+            if (!use_runtime_allocations(hardware)) throw std::runtime_error("Fallback texture readback mismatch");
+            std::printf("Verified texture using runtime allocations after VUMA admission status %u\n", admission);
             return 0;
         }
+        bool matches;
         try {
             require_status(admission, "Open packed heap");
-            use_placed_resources(hardware, heap_wide.c_str(), done_wide.c_str(), offsets);
+            matches = use_placed_resources(hardware, heap_wide.c_str(), done_wide.c_str(), offsets);
         } catch (...) {
             if (handle) close(handle);
             pool_close(pool);
@@ -186,7 +222,8 @@ int wmain(int argc, wchar_t** argv) {
         vuma_shared_pool_budget_receipt budget{};
         require_status(pool_budget(pool, &budget), "Read VUMA pool budget");
         require_status(pool_close(pool), "Close VUMA pool");
-        std::printf("Placed one buffer and one RGBA8 texture in %llu bytes\n", bytes);
+        if (!matches) throw std::runtime_error("VUMA texture readback mismatch");
+        std::printf("Verified RGBA8 texture using a %llu-byte VUMA heap\n", bytes);
         std::printf("VUMA budget after retirement: %llu of %llu bytes available\n",
                     budget.available, budget.cap);
         return 0;

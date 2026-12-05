@@ -227,6 +227,10 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The standalone mixed-heap example now includes a pixel-by-pixel
+readback check for both VUMA and direct allocation. The Windows build
+passes. The GPU run is deferred.
+
 The shared pool exposes a single snapshot of cap, outstanding charges and
 available bytes. Availability is zero when charges exceed the cap, and
 the native example reports the snapshot after retirement.

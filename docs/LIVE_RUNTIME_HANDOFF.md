@@ -99,7 +99,9 @@ admission result.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue
 submissions. It shows the order for releasing resources and signaling the
-heap's retirement fence. On Windows, build it from the repository root:
+heap's retirement fence. Both allocation paths compare the GPU readback
+with the same expected RGBA8 bytes, using the driver's row pitch to skip
+padding. On Windows, build it from the repository root:
 
 ```powershell
 . ./scripts/gpu-build.ps1
