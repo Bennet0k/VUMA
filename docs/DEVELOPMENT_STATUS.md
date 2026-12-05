@@ -232,9 +232,10 @@ Offsets and budget remain managed in Rust. GPU verification remains open.
 
 The Rust D3D12 backend can reserve a buffer heap upfront and assign offsets
 as allocation requests arrive. The C adapter exposes open and placement
-calls and uses the existing heap close operations. Offsets stay reserved
-until the whole heap retires. Runtime adoption and reclamation of individual
-regions remain open.
+calls and uses the existing heap close operations. A separate Rust arena
+mode can reclaim individual ranges using a monotonic consumer fence and
+generation-checked allocations. The current C entry point keeps offsets
+until whole-heap retirement. Native adoption and GPU verification remain open.
 
 Packed admission checks a logical size lower bound against the request cap
 and current pool headroom before starting the placement worker. The final

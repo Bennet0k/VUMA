@@ -5,7 +5,7 @@ use crate::{
     run_worker_with_reply_limit,
 };
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{self, BufRead, BufReader, Read, Write},
     ops::Range,
     path::Path,
@@ -592,6 +592,7 @@ pub struct PersistentPlacedHeap {
 enum HeapRequest {
     Retirement(mpsc::Sender<io::Result<bool>>),
     BufferPlacement(usize, mpsc::Sender<io::Result<PlacementInfo>>),
+    FenceValue(mpsc::Sender<io::Result<u64>>),
 }
 
 /// Checks a live heap's consumer fence without asking the owner to exit.
@@ -620,11 +621,28 @@ pub struct MixedHeapLayout {
 }
 
 /// A persistent buffer heap whose placements are assigned as requests arrive.
-/// The runtime may keep earlier buffers live while adding new ones. Offsets
-/// stay reserved until retirement of the entire heap.
+/// The runtime may keep earlier buffers live while adding new ones.
 pub struct PlacedBufferArena {
     lease: PersistentPlacedHeap,
-    end: u64,
+    ranges: BTreeMap<u64, ArenaRange>,
+    reserved: u64,
+    reusable: bool,
+}
+
+/// Queue the final arena signal to this value after releasing all resources.
+pub const BUFFER_ARENA_FINAL_FENCE: u64 = u64::MAX - 1;
+static NEXT_ARENA_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArenaBuffer {
+    pub offset: u64,
+    id: u64,
+}
+
+struct ArenaRange {
+    bytes: u64,
+    id: u64,
+    fence_at_placement: u64,
 }
 
 impl PlacedBufferArena {
@@ -635,6 +653,29 @@ impl PlacedBufferArena {
         bytes: u64,
         cap: u64,
     ) -> io::Result<Self> {
+        Self::open_kind(pool, worker, names, bytes, cap, false)
+    }
+
+    /// Open an arena with an increasing consumer fence for individual buffers.
+    /// Use BUFFER_ARENA_FINAL_FENCE only for whole-heap retirement.
+    pub fn open_reusable(
+        pool: Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        bytes: u64,
+        cap: u64,
+    ) -> io::Result<Self> {
+        Self::open_kind(pool, worker, names, bytes, cap, true)
+    }
+
+    fn open_kind(
+        pool: Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        bytes: u64,
+        cap: u64,
+        reusable: bool,
+    ) -> io::Result<Self> {
         validate_handoff(names[0], names[1], 1)?;
         if bytes == 0 || !bytes.is_multiple_of(64 * 1024) {
             return Err(io::Error::new(
@@ -643,15 +684,44 @@ impl PlacedBufferArena {
             ));
         }
         check_heap_cap(bytes, cap)?;
+        let command = if reusable {
+            "--allocate-buffer-arena"
+        } else {
+            "--allocate-heap"
+        };
         Ok(Self {
-            lease: PersistentPlacedHeap::start(pool, worker, names, "--allocate-heap", bytes, cap)?,
-            end: 0,
+            lease: PersistentPlacedHeap::start(pool, worker, names, command, bytes, cap)?,
+            ranges: BTreeMap::new(),
+            reserved: 0,
+            reusable,
         })
     }
 
     /// Reserve a non-overlapping offset for a buffer with no resource flags.
     /// A failed reservation leaves existing offsets and capacity unchanged.
     pub fn place_buffer(&mut self, width: usize) -> io::Result<u64> {
+        Ok(self.place_range(width, 0)?.offset)
+    }
+
+    /// Place a buffer whose range can later be returned independently.
+    pub fn place_tracked_buffer(&mut self, width: usize) -> io::Result<ArenaBuffer> {
+        if !self.reusable {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "arena does not track individual retirement",
+            ));
+        }
+        let observed = self.lease.fence_value()?;
+        if observed >= BUFFER_ARENA_FINAL_FENCE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "arena already signaled final retirement",
+            ));
+        }
+        self.place_range(width, observed)
+    }
+
+    fn place_range(&mut self, width: usize, fence_at_placement: u64) -> io::Result<ArenaBuffer> {
         validate_placed_buffer_width(width)?;
         if u64::try_from(width).unwrap_or(u64::MAX) > self.available_bytes() {
             return Err(io::Error::new(
@@ -660,21 +730,75 @@ impl PlacedBufferArena {
             ));
         }
         let info = self.lease.buffer_placement(width)?;
-        let offset = info.align_offset(self.end)?;
-        let end = info.end_at(offset)?;
-        if end > self.lease.bytes {
+        let offset = if self.reusable {
+            available_arena_offset(&self.ranges, &info)?
+        } else {
+            let end = self
+                .ranges
+                .last_key_value()
+                .map_or(0, |(&offset, range)| offset + range.bytes);
+            info.align_offset(end)?
+        };
+        if info.end_at(offset)? > self.lease.bytes {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "placed buffer arena is full",
+                "no aligned range in placed buffer arena",
             ));
         }
-        self.end = end;
-        Ok(offset)
+        let id = NEXT_ARENA_BUFFER_ID
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| invalid_placement_offset())?;
+        self.ranges.insert(
+            offset,
+            ArenaRange {
+                bytes: info.bytes,
+                id,
+                fence_at_placement,
+            },
+        );
+        self.reserved += info.bytes;
+        Ok(ArenaBuffer { offset, id })
+    }
+
+    /// Return a tracked range after releasing all references and ordering all
+    /// GPU use before the supplied signal. The caller must sequence alias
+    /// accesses when creating a resource over a previously occupied range.
+    pub fn release_buffer(&mut self, buffer: ArenaBuffer, completed_at: u64) -> io::Result<()> {
+        let range = self
+            .ranges
+            .get(&buffer.offset)
+            .filter(|range| range.id == buffer.id)
+            .ok_or_else(invalid_placement_offset)?;
+        if !self.reusable
+            || completed_at <= range.fence_at_placement
+            || completed_at >= BUFFER_ARENA_FINAL_FENCE
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid arena completion fence",
+            ));
+        }
+        let observed = self.lease.fence_value()?;
+        if observed >= BUFFER_ARENA_FINAL_FENCE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "arena already signaled final retirement",
+            ));
+        }
+        if observed < completed_at {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "arena buffer is still in use",
+            ));
+        }
+        self.reserved -= range.bytes;
+        self.ranges.remove(&buffer.offset);
+        Ok(())
     }
 
     /// Unassigned bytes before alignment and allocation padding for the next buffer.
     pub fn available_bytes(&self) -> u64 {
-        self.lease.bytes - self.end
+        self.lease.bytes - self.reserved
     }
 
     pub fn retirement_probe(&self) -> HeapRetirementProbe {
@@ -682,10 +806,26 @@ impl PlacedBufferArena {
     }
 
     /// Retire the whole heap after all buffers are released and the consumer
-    /// fence reaches 1. Unconfirmed retirement retains the budget charge.
+    /// fence reaches 1 for a linear arena or BUFFER_ARENA_FINAL_FENCE for a
+    /// reusable arena. Unconfirmed retirement retains the budget charge.
     pub fn retire(self) -> io::Result<()> {
         self.lease.retire()
     }
+}
+
+fn available_arena_offset(
+    ranges: &BTreeMap<u64, ArenaRange>,
+    info: &PlacementInfo,
+) -> io::Result<u64> {
+    let mut start = 0;
+    for (&next, range) in ranges {
+        let candidate = info.align_offset(start)?;
+        if info.end_at(candidate)? <= next {
+            return Ok(candidate);
+        }
+        start = next + range.bytes;
+    }
+    info.align_offset(start)
 }
 
 impl PersistentPlacedHeap {
@@ -813,6 +953,17 @@ impl PersistentPlacedHeap {
                                     parse_placement_info(&shared_line(output)?, width as u64);
                                 let _ = reply.send(info);
                             }
+                            Ok(HeapRequest::FenceValue(reply)) => {
+                                input.write_all(b"F")?;
+                                let line = shared_line(output)?;
+                                let value = std::str::from_utf8(&line)
+                                    .ok()
+                                    .and_then(|line| line.strip_suffix('\n'))
+                                    .and_then(|line| line.parse::<u64>().ok())
+                                    .filter(|&value| value != u64::MAX)
+                                    .ok_or_else(invalid_reply);
+                                let _ = reply.send(value);
+                            }
                             Err(mpsc::RecvTimeoutError::Timeout) => {}
                             Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
                         }
@@ -845,6 +996,14 @@ impl PersistentPlacedHeap {
         let (reply, result) = mpsc::channel();
         self.lifetime
             .send(HeapRequest::BufferPlacement(width, reply))
+            .map_err(|_| invalid_reply())?;
+        result.recv().map_err(|_| invalid_reply())?
+    }
+
+    fn fence_value(&self) -> io::Result<u64> {
+        let (reply, result) = mpsc::channel();
+        self.lifetime
+            .send(HeapRequest::FenceValue(reply))
             .map_err(|_| invalid_reply())?;
         result.recv().map_err(|_| invalid_reply())?
     }
@@ -2401,6 +2560,34 @@ fn parse_shared_read(reply: &[u8], ready: u64) -> io::Result<(bool, u64, &[u8])>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reusable_arena_skips_live_ranges_and_fills_an_aligned_gap() {
+        let tile = 64 * 1024;
+        let mut ranges = BTreeMap::new();
+        for index in 0..3 {
+            ranges.insert(
+                index * tile,
+                ArenaRange {
+                    bytes: tile,
+                    id: index + 1,
+                    fence_at_placement: 0,
+                },
+            );
+        }
+        let info = PlacementInfo {
+            bytes: tile,
+            alignment: tile,
+        };
+        assert_eq!(available_arena_offset(&ranges, &info).unwrap(), 3 * tile);
+        ranges.remove(&tile);
+        assert_eq!(available_arena_offset(&ranges, &info).unwrap(), tile);
+        let larger = PlacementInfo {
+            bytes: 2 * tile,
+            alignment: tile,
+        };
+        assert_eq!(available_arena_offset(&ranges, &larger).unwrap(), 3 * tile);
+    }
 
     #[test]
     fn packed_heap_denies_insufficient_logical_capacity_before_starting_a_worker() {

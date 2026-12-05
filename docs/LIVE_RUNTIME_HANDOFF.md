@@ -106,6 +106,13 @@ create each buffer at its returned offset. Stop placing buffers before
 signaling the final consumer fence and close through the existing heap
 functions. The whole reserved capacity counts toward the pool budget.
 
+The Rust API also offers `PlacedBufferArena::open_reusable`. Keep the token
+returned by `place_tracked_buffer` in the runtime's resource record. After
+releasing the buffer references, pass that token and the queue's completion
+value to `release_buffer`. VUMA checks the shared fence before the range
+becomes available again. Order aliasing accesses when creating a resource
+over an old range, and reserve `BUFFER_ARENA_FINAL_FENCE` for the whole heap.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue
