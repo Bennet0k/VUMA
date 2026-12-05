@@ -633,6 +633,7 @@ pub struct PlacedBufferArena {
 pub const BUFFER_ARENA_FINAL_FENCE: u64 = u64::MAX - 1;
 static NEXT_ARENA_BUFFER_ID: AtomicU64 = AtomicU64::new(1);
 
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArenaBuffer {
     pub offset: u64,
@@ -700,6 +701,12 @@ impl PlacedBufferArena {
     /// Reserve a non-overlapping offset for a buffer with no resource flags.
     /// A failed reservation leaves existing offsets and capacity unchanged.
     pub fn place_buffer(&mut self, width: usize) -> io::Result<u64> {
+        if self.reusable {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "reusable arena requires a tracked allocation",
+            ));
+        }
         Ok(self.place_range(width, 0)?.offset)
     }
 

@@ -249,6 +249,25 @@ uint32_t vuma_adapter_shared_buffer_arena_open(uint64_t pool,
     const vuma_shared_heap_request* request, uint64_t bytes, uint64_t* handle);
 uint32_t vuma_adapter_shared_buffer_arena_place(uint64_t handle, uint64_t width, uint64_t* offset);
 
+typedef struct vuma_arena_buffer {
+    uint64_t offset;
+    uint64_t id;
+} vuma_arena_buffer;
+
+#define VUMA_BUFFER_ARENA_FINAL_FENCE (UINT64_MAX - UINT64_C(1))
+
+/* Preserve the entire token. Queue each retirement signal after the buffer's
+ * last GPU access and release its references before requesting release.
+ * The consumer fence must increase monotonically. VUMA_BUSY leaves the
+ * range reserved. Order aliasing accesses when reusing an old range.
+ * Use VUMA_BUFFER_ARENA_FINAL_FENCE for whole-heap retirement only. */
+uint32_t vuma_adapter_shared_buffer_arena_open_reusable(uint64_t pool,
+    const vuma_shared_heap_request* request, uint64_t bytes, uint64_t* handle);
+uint32_t vuma_adapter_shared_buffer_arena_place_tracked(uint64_t handle,
+    uint64_t width, vuma_arena_buffer* buffer);
+uint32_t vuma_adapter_shared_buffer_arena_release(uint64_t handle,
+    vuma_arena_buffer buffer, uint64_t completed_at);
+
 typedef struct vuma_shared_render_target_request {
     vuma_shared_name worker;
     vuma_shared_name resource;

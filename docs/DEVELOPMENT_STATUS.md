@@ -234,8 +234,8 @@ The Rust D3D12 backend can reserve a buffer heap upfront and assign offsets
 as allocation requests arrive. The C adapter exposes open and placement
 calls and uses the existing heap close operations. A separate Rust arena
 mode can reclaim individual ranges using a monotonic consumer fence and
-generation-checked allocations. The current C entry point keeps offsets
-until whole-heap retirement. Native adoption and GPU verification remain open.
+generation-checked allocations. The C adapter offers matching tracked
+placement and release calls. Native adoption and GPU verification remain open.
 
 Packed admission checks a logical size lower bound against the request cap
 and current pool headroom before starting the placement worker. The final

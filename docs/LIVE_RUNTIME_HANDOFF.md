@@ -113,6 +113,14 @@ value to `release_buffer`. VUMA checks the shared fence before the range
 becomes available again. Order aliasing accesses when creating a resource
 over an old range, and reserve `BUFFER_ARENA_FINAL_FENCE` for the whole heap.
 
+The corresponding C exports are
+`vuma_adapter_shared_buffer_arena_open_reusable`,
+`vuma_adapter_shared_buffer_arena_place_tracked`, and
+`vuma_adapter_shared_buffer_arena_release`. Keep the returned offset and
+ID together. If release reports `VUMA_BUSY`, keep the token for a later
+retry. Signal `VUMA_BUFFER_ARENA_FINAL_FENCE` before closing the whole
+reusable heap through the existing close functions.
+
 `examples/native/packed_heap_bridge.cpp` is a standalone integration example.
 It opens the adapter DLL, places a buffer and a texture in the same VUMA
 heap, and uses the buffer to upload pixels to the texture across two queue

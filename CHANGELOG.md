@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Expose tracked arena range reuse through the C adapter.
+
 - Reuse individual ranges in Rust buffer arenas after the owning worker confirms the GPU fence.
 
 - Query incremental buffer sizes in the D3D12 worker that already owns the heap.

@@ -16,6 +16,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
+pub use vuma_d3d12::shared::ArenaBuffer;
 use vuma_d3d12::shared::{
     PersistentPlacedHeap, PersistentSharedBuffer, PlacedBufferArena, SharedAllocationPool,
 };
@@ -857,6 +858,33 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_open(
     bytes: u64,
     handle: *mut u64,
 ) -> u32 {
+    // SAFETY: the caller keeps the request and all output storage valid.
+    unsafe { open_buffer_arena(pool_handle, request, bytes, handle, false) }
+}
+
+/// Open an arena with generation-checked buffer retirement.
+///
+/// # Safety
+/// The request and referenced names must be aligned, initialized and readable.
+/// The output must be aligned, writable, and disjoint from all inputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_open_reusable(
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    bytes: u64,
+    handle: *mut u64,
+) -> u32 {
+    // SAFETY: the caller keeps the request and all output storage valid.
+    unsafe { open_buffer_arena(pool_handle, request, bytes, handle, true) }
+}
+
+unsafe fn open_buffer_arena(
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    bytes: u64,
+    handle: *mut u64,
+    reusable: bool,
+) -> u32 {
     if request.is_null() || !request.is_aligned() || handle.is_null() || !handle.is_aligned() {
         return INVALID_ARGUMENT;
     }
@@ -877,7 +905,12 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_open(
         let id = NEXT_HEAP
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| super::MEMORY_ERROR)?;
-        let arena = PlacedBufferArena::open(
+        let open = if reusable {
+            PlacedBufferArena::open_reusable
+        } else {
+            PlacedBufferArena::open
+        };
+        let arena = open(
             pool,
             Path::new(&request.worker),
             [&request.heap, &request.done],
@@ -909,13 +942,7 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_place(
         return INVALID_ARGUMENT;
     }
     status(catch_unwind(|| {
-        let arena = {
-            let heaps = PERSISTENT_HEAPS.lock().map_err(|_| super::PANIC)?;
-            match heaps.get(&handle) {
-                Some(NativeHeap::Arena(arena)) => Arc::clone(arena),
-                _ => return Err(INVALID_ARGUMENT),
-            }
-        };
+        let arena = buffer_arena(handle)?;
         let width = usize::try_from(width).map_err(|_| INVALID_ARGUMENT)?;
         let value = arena
             .lock()
@@ -925,6 +952,64 @@ pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_place(
         // SAFETY: the caller provides aligned, exclusive writable storage.
         unsafe { offset.write(value) };
         Ok(())
+    }))
+}
+
+fn buffer_arena(handle: u64) -> Result<Arc<Mutex<PlacedBufferArena>>, u32> {
+    let heaps = PERSISTENT_HEAPS.lock().map_err(|_| super::PANIC)?;
+    match heaps.get(&handle) {
+        Some(NativeHeap::Arena(arena)) => Ok(Arc::clone(arena)),
+        _ => Err(INVALID_ARGUMENT),
+    }
+}
+
+/// Assign an offset and token in a reusable arena.
+///
+/// # Safety
+/// The output pointer is aligned, writable, and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_buffer_arena_place_tracked(
+    handle: u64,
+    width: u64,
+    output: *mut ArenaBuffer,
+) -> u32 {
+    if output.is_null() || !output.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    status(catch_unwind(|| {
+        let arena = buffer_arena(handle)?;
+        let width = usize::try_from(width).map_err(|_| INVALID_ARGUMENT)?;
+        let buffer = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .place_tracked_buffer(width)
+            .map_err(persistent_error)?;
+        // SAFETY: the caller provides aligned, exclusive writable storage.
+        unsafe { output.write(buffer) };
+        Ok(())
+    }))
+}
+
+/// Retire the range identified by a tracked buffer token.
+#[unsafe(no_mangle)]
+pub extern "C" fn vuma_adapter_shared_buffer_arena_release(
+    handle: u64,
+    buffer: ArenaBuffer,
+    completed_at: u64,
+) -> u32 {
+    status(catch_unwind(|| {
+        let arena = buffer_arena(handle)?;
+        let result = arena
+            .lock()
+            .map_err(|_| super::PANIC)?
+            .release_buffer(buffer, completed_at);
+        result.map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                BUSY
+            } else {
+                persistent_error(error)
+            }
+        })
     }))
 }
 
