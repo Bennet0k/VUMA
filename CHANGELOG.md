@@ -2,6 +2,8 @@
 
 ## 0.0.1-alpha
 
+- Keep native mixed-heap leases alive across submissions and retire them through the shared heap close operation.
+
 - Expose scoped mixed buffer and RGBA8 heap leases through an optional C adapter export.
 
 - Allocate a shared D3D12 Tier 2 heap from a mixed buffer and RGBA8 placement plan and retain its budget charge until the consumer confirms retirement.

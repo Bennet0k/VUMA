@@ -481,6 +481,28 @@ pub struct SharedMixedHeapRequest {
     pub texture_count: usize,
 }
 
+impl SharedMixedHeapRequest {
+    /// # Safety
+    /// The caller must keep the texture array readable and initialized.
+    unsafe fn textures(&self) -> Result<&[PlacedRgba8Texture], u32> {
+        if self.textures.is_null()
+            || !self.textures.is_aligned()
+            || !(1..=64).contains(&self.texture_count)
+        {
+            return Err(INVALID_ARGUMENT);
+        }
+        // SAFETY: the caller keeps the checked range live and initialized.
+        Ok(unsafe { std::slice::from_raw_parts(self.textures, self.texture_count) })
+    }
+}
+
+fn texture_placements(textures: &[PlacedRgba8Texture]) -> Vec<(u64, [u32; 2])> {
+    textures
+        .iter()
+        .map(|texture| (texture.offset, [texture.width, texture.height]))
+        .collect()
+}
+
 struct OwnedHeapRequest {
     worker: String,
     heap: String,
@@ -537,6 +559,43 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_open(
     handle: *mut u64,
     bytes: *mut u64,
 ) -> u32 {
+    // SAFETY: the caller provides valid inputs and disjoint writable outputs.
+    unsafe { open_heap(pool_handle, request, &[], handle, bytes) }
+}
+
+/// Open a persistent Tier 2 heap for placed buffers and RGBA8 textures.
+///
+/// # Safety
+/// The request and its arrays must be aligned, initialized and readable.
+/// The outputs must be aligned, writable, and disjoint from all other inputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_open(
+    pool_handle: u64,
+    request: *const SharedMixedHeapRequest,
+    handle: *mut u64,
+    bytes: *mut u64,
+) -> u32 {
+    if request.is_null() || !request.is_aligned() {
+        return INVALID_ARGUMENT;
+    }
+    // SAFETY: the caller guarantees a readable request and texture array.
+    let request = unsafe { &*request };
+    // SAFETY: the caller keeps the checked texture array live for this call.
+    let textures = match unsafe { request.textures() } {
+        Ok(textures) => textures,
+        Err(error) => return error,
+    };
+    // SAFETY: the caller provides valid inputs and disjoint writable outputs.
+    unsafe { open_heap(pool_handle, &request.heap, textures, handle, bytes) }
+}
+
+unsafe fn open_heap(
+    pool_handle: u64,
+    request: *const SharedHeapRequest,
+    textures: &[PlacedRgba8Texture],
+    handle: *mut u64,
+    bytes: *mut u64,
+) -> u32 {
     if request.is_null()
         || !request.is_aligned()
         || handle.is_null()
@@ -559,13 +618,20 @@ pub unsafe extern "C" fn vuma_adapter_shared_heap_open(
         let id = NEXT_HEAP
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| super::MEMORY_ERROR)?;
-        let lease = PersistentPlacedHeap::open(
-            pool,
-            Path::new(&request.worker),
-            [&request.heap, &request.done],
-            &request.placements,
-            request.cap,
-        )
+        let worker = Path::new(&request.worker);
+        let names = [request.heap.as_str(), request.done.as_str()];
+        let lease = if textures.is_empty() {
+            PersistentPlacedHeap::open(pool, worker, names, &request.placements, request.cap)
+        } else {
+            PersistentPlacedHeap::open_mixed(
+                pool,
+                worker,
+                names,
+                &request.placements,
+                &texture_placements(textures),
+                request.cap,
+            )
+        }
         .map_err(persistent_error)?;
         let size = lease.bytes;
         PERSISTENT_HEAPS
@@ -632,14 +698,11 @@ pub unsafe extern "C" fn vuma_adapter_shared_mixed_heap_allocate(
     }
     // SAFETY: the caller provides a readable, initialized request.
     let request = unsafe { &*request };
-    if request.textures.is_null()
-        || !request.textures.is_aligned()
-        || !(1..=64).contains(&request.texture_count)
-    {
-        return INVALID_ARGUMENT;
-    }
-    // SAFETY: the caller guarantees readable initialized entries for the checked count.
-    let textures = unsafe { std::slice::from_raw_parts(request.textures, request.texture_count) };
+    // SAFETY: the caller keeps the checked texture array live for this call.
+    let textures = match unsafe { request.textures() } {
+        Ok(textures) => textures,
+        Err(error) => return error,
+    };
     // SAFETY: all borrowed inputs and the callback remain valid for this call.
     unsafe {
         allocate_heap(
@@ -695,15 +758,11 @@ unsafe fn allocate_heap(
         let result = if textures.is_empty() {
             pool.with_placed_buffer_heap(worker, names, &request.placements, request.cap, use_heap)
         } else {
-            let textures: Vec<_> = textures
-                .iter()
-                .map(|texture| (texture.offset, [texture.width, texture.height]))
-                .collect();
             pool.with_placed_mixed_heap(
                 worker,
                 names,
                 &request.placements,
-                &textures,
+                &texture_placements(textures),
                 request.cap,
                 use_heap,
             )

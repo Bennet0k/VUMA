@@ -563,7 +563,7 @@ pub struct SharedAllocationPool {
     used: AtomicU64,
 }
 
-/// Keeps one named placed-buffer heap alive between runtime calls.
+/// Keeps one named placed-resource heap alive between runtime calls.
 /// Clients must finish GPU access, signal the consumer fence to 1, and
 /// release their placed resources and heap imports before closing.
 pub struct PersistentPlacedHeap {
@@ -581,19 +581,64 @@ impl PersistentPlacedHeap {
         placements: &[(u64, usize)],
         cap: u64,
     ) -> io::Result<Self> {
+        Self::open_layout(pool, worker, names, placements, &[], cap)
+    }
+
+    /// Keep a named Tier 2 heap alive across calls for buffers and RGBA8 textures.
+    pub fn open_mixed(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        buffers: &[(u64, usize)],
+        textures: &[(u64, [u32; 2])],
+        cap: u64,
+    ) -> io::Result<Self> {
+        if textures.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "missing placed textures",
+            ));
+        }
+        Self::open_layout(pool, worker, names, buffers, textures, cap)
+    }
+
+    fn open_layout(
+        pool: std::sync::Arc<SharedAllocationPool>,
+        worker: &Path,
+        names: [&str; 2],
+        buffers: &[(u64, usize)],
+        textures: &[(u64, [u32; 2])],
+        cap: u64,
+    ) -> io::Result<Self> {
+        validate_handoff(names[0], names[1], 1)?;
+        let (command, bytes) = if textures.is_empty() {
+            (
+                "--allocate-heap",
+                plan_placed_buffer_heap(worker, buffers, cap)?,
+            )
+        } else {
+            (
+                "--allocate-mixed-heap",
+                plan_placed_mixed_heap(worker, buffers, textures, cap)?,
+            )
+        };
         let worker = worker.to_owned();
-        let names = names.map(str::to_owned);
-        let placements = placements.to_vec();
+        let [heap, consumer] = names.map(str::to_owned);
         let (lifetime, wait_for_close) = std::sync::mpsc::channel();
         let (published, receipt) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new().spawn(move || {
             let progress = AtomicU64::new(0);
             let callback_progress = &progress;
-            pool.with_placed_buffer_heap_progress(
+            pool.with_placed_heap(
                 &worker,
-                names.each_ref().map(String::as_str),
-                &placements,
-                cap,
+                [
+                    command,
+                    &bytes.to_string(),
+                    &cap.to_string(),
+                    &heap,
+                    &consumer,
+                ],
+                bytes,
                 Some(&progress),
                 move |bytes, debug| {
                     published
@@ -644,18 +689,6 @@ impl SharedAllocationPool {
         cap: u64,
         use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
     ) -> io::Result<T> {
-        self.with_placed_buffer_heap_progress(worker, names, placements, cap, None, use_heap)
-    }
-
-    fn with_placed_buffer_heap_progress<T: Send>(
-        &self,
-        worker: &Path,
-        names: [&str; 2],
-        placements: &[(u64, usize)],
-        cap: u64,
-        progress: Option<&AtomicU64>,
-        use_heap: impl FnOnce(u64, bool) -> io::Result<T> + Send,
-    ) -> io::Result<T> {
         let [heap, consumer] = names;
         validate_handoff(heap, consumer, 1)?;
         let bytes = plan_placed_buffer_heap(worker, placements, cap)?;
@@ -669,7 +702,7 @@ impl SharedAllocationPool {
                 consumer,
             ],
             bytes,
-            progress,
+            None,
             use_heap,
         )
     }

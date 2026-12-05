@@ -203,6 +203,9 @@ uint32_t vuma_adapter_shared_mixed_heap_allocate(uint32_t mode, uint64_t pool,
  * handle even when retirement fails. Close all heaps before unloading the DLL. */
 uint32_t vuma_adapter_shared_heap_open(uint64_t pool,
     const vuma_shared_heap_request* request, uint64_t* handle, uint64_t* bytes);
+/* Persistent Tier 2 mixed heap. Use vuma_adapter_shared_heap_close for retirement. */
+uint32_t vuma_adapter_shared_mixed_heap_open(uint64_t pool,
+    const vuma_shared_mixed_heap_request* request, uint64_t* handle, uint64_t* bytes);
 uint32_t vuma_adapter_shared_heap_close(uint64_t handle);
 
 typedef struct vuma_shared_render_target_request {

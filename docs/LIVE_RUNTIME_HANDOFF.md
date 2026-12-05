@@ -48,7 +48,12 @@ and single-mip RGBA8 textures. Provide each resource's byte offset and its
 width or texture dimensions. Within the callback, import the named heap and
 create the resources with the submitted descriptions and offsets. Finish all
 GPU access, release the imports, and signal the shared consumer fence to 1
-before returning. Hardware execution through this export remains to be verified.
+before returning. To keep these resources across submissions, call
+`vuma_adapter_shared_mixed_heap_open` with the same description and retain
+the returned heap handle in the runtime's allocation record. After the last
+GPU use, release the imported resources and heap, signal the consumer fence
+to 1, and call `vuma_adapter_shared_heap_close`. Hardware execution through
+these exports remains to be verified.
 
 1. Load the adapter DLL and resolve the pool and buffer exports together. Keep the paired shared worker and use the same D3D12 adapter for the worker and the runtime.
 2. Open one pool with `vuma_adapter_shared_pool_open`. For each buffer, call `vuma_adapter_shared_buffer_open` with its per-buffer cap, initial payload of 4 KiB to 1 MiB, and three distinct names for the resource and its producer and consumer fences. Store the returned handle and ready value in the runtime's resource record.

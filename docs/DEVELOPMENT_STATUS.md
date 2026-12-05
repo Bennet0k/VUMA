@@ -227,6 +227,11 @@ During development, Clippy flagged alignment syntax and a deprecated atomic meth
 
 ## Boundaries and next checkpoint
 
+The C adapter offers a persistent mixed-heap lease for a runtime that keeps
+buffers and single-mip RGBA8 textures alive across submissions. Its close
+operation shares the existing consumer-fence retirement path. Runtime
+adoption and hardware verification remain open.
+
 The cross-process overlap probe verifies a shared producer fence before reading and signals completion after verified readback. The owner checks that signal before releasing the heap handle.
 The producer sizes the heap from D3D12 allocation information, and the importing process checks alignment and heap capacity before placing its buffer.
 
